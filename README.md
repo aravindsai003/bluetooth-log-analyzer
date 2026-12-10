@@ -16,7 +16,7 @@ Work in progress. Implemented so far:
 - [x] Bluetooth failure detectors (`src/detectors.py`)
 - [x] Summary statistics and MAC redaction (`src/stats.py`, `src/privacy.py`)
 - [x] Report generator (`src/report.py`)
-- [ ] Command-line interface
+- [x] Command-line interface (`python -m src.analyzer`)
 - [ ] Intelligent classification / AI-assisted troubleshooting
 
 ## Project structure
