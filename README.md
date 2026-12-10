@@ -1,0 +1,64 @@
+# Bluetooth Log Analyzer
+
+A Python tool that reads Linux Bluetooth logs (`dmesg`, `journalctl`, syslog),
+classifies each entry as ERROR, WARNING or INFO, and will eventually detect
+Bluetooth failure patterns and generate a readable analysis report.
+
+Built as a learning project: Python, Linux, Git and network automation.
+
+## Status
+
+Work in progress. Implemented so far:
+
+- [x] Log line parser (`src/parser.py`) for `dmesg` and `journalctl` formats
+- [x] Keyword-based severity classification
+- [ ] Safe log file reader
+- [ ] Bluetooth failure detectors
+- [ ] Summary statistics
+- [ ] Report generator
+- [ ] Command-line interface
+- [ ] Intelligent classification / AI-assisted troubleshooting
+
+## Project structure
+
+```
+bluetooth-log-analyzer/
+├── src/
+│   ├── analyzer.py     # will coordinate the pipeline (not implemented yet)
+│   └── parser.py       # raw log line -> structured LogEntry
+├── tests/
+│   └── test_parser.py  # pytest tests for the parser
+├── sample_logs/        # synthetic, sanitized example logs
+└── reports/            # generated reports (git-ignored)
+```
+
+## Setup (Fedora / Linux)
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install pytest
+```
+
+## Run the tests
+
+From the project root, with the virtual environment active:
+
+```bash
+python -m pytest -v
+```
+
+## Supported log formats
+
+| Format | Example |
+|--------|---------|
+| `dmesg` (default) | `[   12.883301] Bluetooth: hci0: command 0x0c03 tx timeout` |
+| `dmesg -T` | `[Tue Dec  9 06:40:01 2026] Bluetooth: Core ver 2.22` |
+| `journalctl` (short) | `Dec 09 06:42:10 fedora bluetoothd[1234]: Failed to set mode` |
+| `journalctl -o short-iso` | `2026-12-09T06:42:10+0530 fedora bluetoothd[1234]: ...` |
+
+## Privacy note
+
+Real Bluetooth logs contain device MAC addresses. The files in `sample_logs/`
+are synthetic. Save your own logs as `sample_logs/<name>.private.log` so they
+are never committed.

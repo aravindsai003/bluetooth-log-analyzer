@@ -1,0 +1,13 @@
+[    3.512345] Bluetooth: Core ver 2.22
+[    3.512367] NET: Registered PF_BLUETOOTH protocol family
+[    3.512369] Bluetooth: HCI device and connection manager initialized
+[    3.512377] Bluetooth: HCI socket layer initialized
+[    4.101820] Bluetooth: hci0: Bootloader revision 0.4 build 0 week 30 2018
+[    4.150002] Bluetooth: hci0: Warning: firmware version is older than expected
+[    4.220114] Bluetooth: hci0: Direct firmware load for intel/ibt-19-0-4.sfi failed with error -2
+[   12.883301] Bluetooth: hci0: command 0x0c03 tx timeout
+[   14.901122] Bluetooth: hci0: Opcode 0x0c03 failed: -110
+
+[   20.004455] Bluetooth: hci0: Retrying controller reset
+[   22.310987] Bluetooth: hci0: Controller reset complete
+[   25.000001] Bluetooth: MGMT ver 1.22

@@ -1,0 +1,11 @@
+Dec 09 06:40:01 fedora systemd[1]: Starting bluetooth.service - Bluetooth service...
+Dec 09 06:40:01 fedora bluetoothd[1234]: Bluetooth daemon 5.79
+Dec 09 06:40:01 fedora systemd[1]: Started bluetooth.service - Bluetooth service.
+Dec 09 06:40:02 fedora bluetoothd[1234]: Starting SDP server
+Dec 09 06:40:02 fedora bluetoothd[1234]: Bluetooth management interface 1.23 initialized
+Dec 09 06:41:15 fedora bluetoothd[1234]: Battery Provider Manager is deprecated
+Dec 09 06:42:10 fedora bluetoothd[1234]: Failed to set mode: Failed (0x03)
+Dec 09 06:43:05 fedora bluetoothd[1234]: connect error: Connection refused (111)
+Dec 09 06:43:40 fedora bluetoothd[1234]: Device AA:BB:CC:DD:EE:FF connected
+Dec 09 06:44:02 fedora bluetoothd[1234]: Retrying pairing with AA:BB:CC:DD:EE:FF
+this line is in no known format

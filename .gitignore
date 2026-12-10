@@ -1,0 +1,27 @@
+# Python virtual environment
+.venv/
+venv/
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Packaging artefacts
+*.egg-info/
+build/
+dist/
+
+# Editor settings
+.vscode/
+
+# Secrets and local configuration
+.env
+
+# Generated reports (keep the folder, ignore its contents)
+reports/*
+!reports/.gitkeep
+
+# Real logs may contain MAC addresses and other private data.
+# Name them *.private.log and they will never be committed.
+sample_logs/*.private.log
