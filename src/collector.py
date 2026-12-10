@@ -84,7 +84,9 @@ def collect_journal(
     """
     if not _UNIT_RE.match(unit):
         raise CollectorError(f"Invalid unit name: {unit!r}")
-    command = ["journalctl", "-u", unit, "--no-pager", "-o", "short-iso"]
+    # "-o json" keeps journald's real PRIORITY field, which the parser uses
+    # for severity instead of guessing from the message text.
+    command = ["journalctl", "-u", unit, "--no-pager", "-o", "json"]
     if since is not None:
         if not _SINCE_RE.match(since):
             raise CollectorError(f"Invalid --since value: {since!r}")
@@ -111,5 +113,7 @@ def collect_dmesg() -> List[str]:
         CollectorError: If dmesg fails (reading the kernel log needs root
             when the ``kernel.dmesg_restrict`` setting is 1).
     """
-    lines = _run(["dmesg"]).splitlines()
+    # "--decode" prefixes each line with "facility:level:", the real kernel
+    # log level, which the parser uses for severity.
+    lines = _run(["dmesg", "--decode"]).splitlines()
     return [line for line in lines if _DMESG_BLUETOOTH_RE.search(line)]

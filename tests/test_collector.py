@@ -37,17 +37,19 @@ def fake_run(monkeypatch):
 
 
 JOURNAL_OUTPUT = (
-    "2026-12-10T06:42:10+0530 fedora bluetoothd[1234]: Failed to set mode: Failed (0x03)\n"
-    "2026-12-10T06:42:11+0530 fedora bluetoothd[1234]: Bluetooth daemon 5.79\n"
+    '{"PRIORITY":"3","SYSLOG_IDENTIFIER":"bluetoothd","_HOSTNAME":"fedora",'
+    '"MESSAGE":"Failed to set mode: Failed (0x03)","__REALTIME_TIMESTAMP":"1765329600000000"}\n'
+    '{"PRIORITY":"6","SYSLOG_IDENTIFIER":"bluetoothd","_HOSTNAME":"fedora",'
+    '"MESSAGE":"Bluetooth daemon 5.79","__REALTIME_TIMESTAMP":"1765329601000000"}\n'
 )
 
 DMESG_OUTPUT = (
-    "[    1.000000] Linux version 6.0\n"
-    "[    3.512345] Bluetooth: Core ver 2.22\n"
-    "[    4.000000] usb 1-1: new device\n"
-    "[   12.883301] Bluetooth: hci0: command 0x0c03 tx timeout\n"
-    "[   13.000000] btusb 1-1:1.0: probe failed\n"
-    "[   14.000000] hci1: something\n"
+    "kern  :info  : [    1.000000] Linux version 6.0\n"
+    "kern  :info  : [    3.512345] Bluetooth: Core ver 2.22\n"
+    "kern  :info  : [    4.000000] usb 1-1: new device\n"
+    "kern  :err   : [   12.883301] Bluetooth: hci0: command 0x0c03 tx timeout\n"
+    "kern  :err   : [   13.000000] btusb 1-1:1.0: probe failed\n"
+    "kern  :info  : [   14.000000] hci1: something\n"
 )
 
 
@@ -59,7 +61,7 @@ def test_collect_journal_builds_a_safe_command(fake_run):
     lines = collect_journal()
 
     command, kwargs = fake.calls[0]
-    assert command == ["journalctl", "-u", "bluetooth", "--no-pager", "-o", "short-iso"]
+    assert command == ["journalctl", "-u", "bluetooth", "--no-pager", "-o", "json"]
     assert kwargs["timeout"] == collector.DEFAULT_TIMEOUT_SECONDS
     assert "shell" not in kwargs  # never run through a shell
     assert len(lines) == 2
@@ -131,7 +133,7 @@ def test_collect_dmesg_keeps_only_bluetooth_lines(fake_run):
 
     lines = collect_dmesg()
 
-    assert fake.calls[0][0] == ["dmesg"]
+    assert fake.calls[0][0] == ["dmesg", "--decode"]
     assert [line.split("] ", 1)[1] for line in lines] == [
         "Bluetooth: Core ver 2.22",
         "Bluetooth: hci0: command 0x0c03 tx timeout",
@@ -202,6 +204,20 @@ def test_cli_journal_source(fake_run, capsys):
     assert code == EXIT_FINDINGS
     assert "- **Source:** `journalctl -u bluetooth`" in out
     assert "Adapter mode change failed" in out
+
+
+def test_cli_journal_uses_the_real_priority_not_keywords(fake_run, capsys):
+    # The text says "failed", but journald recorded it as info (PRIORITY 6).
+    fake_run(
+        stdout='{"PRIORITY":"6","SYSLOG_IDENTIFIER":"bluetoothd",'
+        '"MESSAGE":"connect failed, handled by retry"}\n'
+    )
+
+    main(["--journal"])
+    out = capsys.readouterr().out
+
+    assert "| ERROR | 0 |" in out
+    assert "| INFO | 1 |" in out
 
 
 def test_cli_journal_passes_unit_and_since(fake_run, capsys):
