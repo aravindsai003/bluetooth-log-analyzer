@@ -12,7 +12,7 @@ Work in progress. Implemented so far:
 
 - [x] Log line parser (`src/parser.py`) for `dmesg` and `journalctl` formats
 - [x] Keyword-based severity classification
-- [ ] Safe log file reader
+- [x] Safe log file reader (`src/reader.py`)
 - [ ] Bluetooth failure detectors
 - [ ] Summary statistics
 - [ ] Report generator
@@ -25,9 +25,11 @@ Work in progress. Implemented so far:
 bluetooth-log-analyzer/
 ├── src/
 │   ├── analyzer.py     # will coordinate the pipeline (not implemented yet)
-│   └── parser.py       # raw log line -> structured LogEntry
+│   ├── parser.py       # raw log line -> structured LogEntry
+│   └── reader.py       # log file on disk -> list of LogEntry, with safe errors
 ├── tests/
-│   └── test_parser.py  # pytest tests for the parser
+│   ├── test_parser.py  # pytest tests for the parser
+│   └── test_reader.py  # pytest tests for the file reader
 ├── sample_logs/        # synthetic, sanitized example logs
 └── reports/            # generated reports (git-ignored)
 ```
@@ -47,6 +49,24 @@ From the project root, with the virtual environment active:
 ```bash
 python -m pytest -v
 ```
+
+## Quick usage
+
+```python
+from src.reader import LogReadError, read_log_file
+
+try:
+    entries = read_log_file("sample_logs/dmesg_sample.log")
+except LogReadError as error:
+    print(f"Could not read log: {error}")
+else:
+    for entry in entries:
+        print(entry.severity.value, entry.source, entry.message)
+```
+
+`read_log_file` raises one exception type, `LogReadError`, for a missing file,
+a directory, a permission problem or an invalid path. Corrupted bytes are
+replaced rather than stopping the analysis.
 
 ## Supported log formats
 
