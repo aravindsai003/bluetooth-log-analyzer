@@ -2,16 +2,19 @@
 
 Pipeline::
 
-    log file --> read_log_file --> detect_failures --> summarize --> render_report
+    log file / journalctl / dmesg --> parse --> detect_failures --> summarize
+                                                     --> render_report
 
 Run it from the project root::
 
     python -m src.analyzer sample_logs/dmesg_sample.log
     python -m src.analyzer sample_logs/dmesg_sample.log -o reports/out.md
     python -m src.analyzer my.private.log --fail-on-findings
+    python -m src.analyzer --journal --since "1 hour ago"
+    sudo python -m src.analyzer --dmesg
 
 Exit codes: 0 success, 1 failures found (only with ``--fail-on-findings``),
-2 the log could not be read or the report could not be written.
+2 the log could not be read/collected or the report could not be written.
 """
 
 import argparse
@@ -19,10 +22,11 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence
+from typing import Iterable, List, Optional, Sequence, Tuple
 
+from src.collector import CollectorError, DEFAULT_UNIT, collect_dmesg, collect_journal
 from src.detectors import Finding, detect_failures
-from src.parser import LogEntry
+from src.parser import LogEntry, parse_lines
 from src.reader import LogReadError, read_log_file
 from src.report import ReportWriteError, render_report, write_report
 from src.stats import Summary, summarize
@@ -77,7 +81,26 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m src.analyzer",
         description="Analyze a Bluetooth-related Linux log (dmesg, journalctl, syslog).",
     )
-    parser.add_argument("log_file", help="path to the log file to analyze")
+    parser.add_argument(
+        "log_file", nargs="?",
+        help="path to a log file to analyze (omit when using --journal or --dmesg)",
+    )
+    parser.add_argument(
+        "--journal", action="store_true",
+        help="collect the Bluetooth service log live with journalctl",
+    )
+    parser.add_argument(
+        "--dmesg", action="store_true",
+        help="collect Bluetooth kernel messages live with dmesg (usually needs sudo)",
+    )
+    parser.add_argument(
+        "--unit", metavar="NAME",
+        help=f"systemd unit for --journal (default: {DEFAULT_UNIT})",
+    )
+    parser.add_argument(
+        "--since", metavar="TIME",
+        help='start time for --journal, e.g. "today" or "1 hour ago"',
+    )
     parser.add_argument(
         "-o", "--output", metavar="PATH",
         help="write the Markdown report to PATH instead of printing it",
@@ -101,21 +124,45 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _load_entries(args: argparse.Namespace) -> Tuple[List[LogEntry], str]:
+    """Get entries and a source label from a file, journalctl or dmesg.
+
+    Raises:
+        LogReadError: The file could not be read.
+        CollectorError: The live collection failed.
+    """
+    if args.journal:
+        unit = args.unit or DEFAULT_UNIT
+        lines = collect_journal(unit=unit, since=args.since)
+        return list(parse_lines(lines)), f"journalctl -u {unit}"
+    if args.dmesg:
+        return list(parse_lines(collect_dmesg())), "dmesg (Bluetooth lines)"
+    return read_log_file(args.log_file), Path(args.log_file).name
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Command-line entry point. Returns the process exit code."""
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    chosen = sum([bool(args.log_file), args.journal, args.dmesg])
+    if chosen != 1:
+        parser.error("choose exactly one source: a log file, --journal or --dmesg")
+    if (args.unit or args.since) and not args.journal:
+        parser.error("--unit and --since can only be used with --journal")
 
     try:
-        result = analyze_file(args.log_file, top_n=args.top)
-    except LogReadError as error:
+        entries, source_name = _load_entries(args)
+    except (LogReadError, CollectorError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_ERROR
 
+    result = analyze_entries(entries, top_n=args.top)
     report = render_report(
         result.entries,
         result.findings,
         result.summary,
-        source_name=Path(args.log_file).name,
+        source_name=source_name,
         redact=not args.no_redact,
         generated_at=datetime.now(),
         max_errors=args.max_errors,
