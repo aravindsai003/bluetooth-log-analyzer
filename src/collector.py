@@ -108,8 +108,8 @@ def collect_dmesg() -> List[str]:
     are kept.
 
     Raises:
-        CollectorError: If dmesg fails (on many distributions, including
-            Fedora, reading the kernel log needs root).
+        CollectorError: If dmesg fails (reading the kernel log needs root
+            when the ``kernel.dmesg_restrict`` setting is 1).
     """
     lines = _run(["dmesg"]).splitlines()
     return [line for line in lines if _DMESG_BLUETOOTH_RE.search(line)]
