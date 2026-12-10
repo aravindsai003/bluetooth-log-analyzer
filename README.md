@@ -15,7 +15,7 @@ Work in progress. Implemented so far:
 - [x] Safe log file reader (`src/reader.py`)
 - [x] Bluetooth failure detectors (`src/detectors.py`)
 - [x] Summary statistics and MAC redaction (`src/stats.py`, `src/privacy.py`)
-- [ ] Report generator
+- [x] Report generator (`src/report.py`)
 - [ ] Command-line interface
 - [ ] Intelligent classification / AI-assisted troubleshooting
 
