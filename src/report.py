@@ -86,6 +86,8 @@ def render_report(
             f"### {number}. {finding.rule.title} ({finding.count} {plural})",
             "",
             f"- **Rule:** `{finding.rule.name}`",
+            f"- **Category:** `{finding.rule.category}`",
+            f"- **Severity:** {finding.rule.severity.value}",
             f"- **First seen:** `{_describe(finding.first, redact)}`",
             f"- **Suggested first step:** {finding.rule.advice}",
             "",
@@ -157,6 +159,8 @@ def render_json(
             {
                 "rule": f.rule.name,
                 "title": f.rule.title,
+                "category": f.rule.category,
+                "severity": f.rule.severity.value,
                 "count": f.count,
                 "advice": f.rule.advice,
                 "first_seen": entry_dict(f.first),

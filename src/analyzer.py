@@ -18,6 +18,7 @@ Exit codes: 0 success, 1 failures found (only with ``--fail-on-findings``),
 """
 
 import argparse
+import json
 import sys
 from dataclasses import dataclass
 from datetime import datetime
@@ -25,7 +26,15 @@ from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Tuple
 
 from src.collector import CollectorError, DEFAULT_UNIT, collect_dmesg, collect_journal
-from src.detectors import Finding, detect_failures
+from src.detectors import (
+    DEFAULT_RULES,
+    Finding,
+    Rule,
+    RuleConfigError,
+    detect_failures,
+    load_rules_file,
+    rules_to_dicts,
+)
 from src.parser import LogEntry, parse_lines
 from src.reader import LogReadError, read_log_file
 from src.report import ReportWriteError, render_json, render_report, write_report
@@ -45,23 +54,34 @@ class AnalysisResult:
     summary: Summary
 
 
-def analyze_entries(entries: Iterable[LogEntry], top_n: int = 5) -> AnalysisResult:
-    """Run detectors and statistics over already-parsed entries."""
+def analyze_entries(
+    entries: Iterable[LogEntry],
+    top_n: int = 5,
+    rules: Optional[Sequence[Rule]] = None,
+) -> AnalysisResult:
+    """Run detectors and statistics over already-parsed entries.
+
+    ``rules`` defaults to the built-in rules.
+    """
     entry_list = list(entries)
     return AnalysisResult(
         entries=entry_list,
-        findings=detect_failures(entry_list),
+        findings=detect_failures(entry_list, rules=rules),
         summary=summarize(entry_list, top_n=top_n),
     )
 
 
-def analyze_file(path: "str | Path", top_n: int = 5) -> AnalysisResult:
+def analyze_file(
+    path: "str | Path",
+    top_n: int = 5,
+    rules: Optional[Sequence[Rule]] = None,
+) -> AnalysisResult:
     """Read a log file and analyze it.
 
     Raises:
         LogReadError: If the file cannot be read.
     """
-    return analyze_entries(read_log_file(path), top_n=top_n)
+    return analyze_entries(read_log_file(path), top_n=top_n, rules=rules)
 
 
 def _non_negative_int(text: str) -> int:
@@ -125,6 +145,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--fail-on-findings", action="store_true",
         help="exit with status 1 if any known failure is detected (for scripts/CI)",
     )
+    parser.add_argument(
+        "--rules", metavar="FILE",
+        help="JSON file of detection rules to use instead of the built-in rules",
+    )
+    parser.add_argument(
+        "--dump-rules", action="store_true",
+        help="print the built-in rules as JSON (a starting point for --rules) and exit",
+    )
     return parser
 
 
@@ -149,6 +177,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.dump_rules:
+        print(json.dumps({"rules": rules_to_dicts(DEFAULT_RULES)}, indent=2))
+        return EXIT_OK
+
     chosen = sum([bool(args.log_file), args.journal, args.dmesg])
     if chosen != 1:
         parser.error("choose exactly one source: a log file, --journal or --dmesg")
@@ -156,12 +188,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error("--unit and --since can only be used with --journal")
 
     try:
+        rules = load_rules_file(args.rules) if args.rules else None
         entries, source_name = _load_entries(args)
-    except (LogReadError, CollectorError) as error:
+    except (LogReadError, CollectorError, RuleConfigError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_ERROR
 
-    result = analyze_entries(entries, top_n=args.top)
+    result = analyze_entries(entries, top_n=args.top, rules=rules)
     render = render_json if args.format == "json" else render_report
     report = render(
         result.entries,

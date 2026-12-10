@@ -73,6 +73,8 @@ sudo .venv/bin/python -m src.analyzer --dmesg
 | `--max-errors N` | First error entries to list (default 10) |
 | `--no-redact` | Show MAC addresses (do not share such a report) |
 | `--fail-on-findings` | Exit with status 1 if any known failure is detected |
+| `--rules FILE` | Use detection rules from a JSON file instead of the built-in rules |
+| `--dump-rules` | Print the built-in rules as JSON (a starting point for `--rules`) and exit |
 
 ### Exit codes
 
