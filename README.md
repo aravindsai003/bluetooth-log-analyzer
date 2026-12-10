@@ -14,7 +14,7 @@ Work in progress. Implemented so far:
 - [x] Keyword-based severity classification
 - [x] Safe log file reader (`src/reader.py`)
 - [x] Bluetooth failure detectors (`src/detectors.py`)
-- [ ] Summary statistics
+- [x] Summary statistics and MAC redaction (`src/stats.py`, `src/privacy.py`)
 - [ ] Report generator
 - [ ] Command-line interface
 - [ ] Intelligent classification / AI-assisted troubleshooting
@@ -27,7 +27,9 @@ bluetooth-log-analyzer/
 │   ├── analyzer.py     # will coordinate the pipeline (not implemented yet)
 │   ├── detectors.py    # known Bluetooth failure rules -> findings
 │   ├── parser.py       # raw log line -> structured LogEntry
-│   └── reader.py       # log file on disk -> list of LogEntry, with safe errors
+│   ├── privacy.py      # masks MAC addresses
+│   ├── reader.py       # log file on disk -> list of LogEntry, with safe errors
+│   └── stats.py        # counts by severity/source, repeated problems
 ├── tests/
 │   ├── test_detectors.py # pytest tests for the failure rules
 │   ├── test_parser.py  # pytest tests for the parser
