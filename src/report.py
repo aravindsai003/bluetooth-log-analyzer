@@ -1,5 +1,6 @@
 """Turn analysis results into a readable Markdown report and save it."""
 
+import json
 import re
 from datetime import datetime
 from pathlib import Path
@@ -106,6 +107,69 @@ def render_report(
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
+
+
+def render_json(
+    entries: Sequence[LogEntry],
+    findings: Sequence[Finding],
+    summary: Summary,
+    source_name: str,
+    *,
+    redact: bool = True,
+    generated_at: Optional[datetime] = None,
+    max_errors: int = 10,
+) -> str:
+    """Build the same report as :func:`render_report`, as JSON for other programs.
+
+    The arguments are identical to :func:`render_report`. The result is a JSON
+    object with these keys: ``source``, ``generated_at`` (or null),
+    ``redacted``, ``total_entries``, ``time_span`` (``first``/``last``),
+    ``severity_counts``, ``sources``, ``findings``, ``top_problems`` and
+    ``first_errors``. MAC addresses are masked in every text value unless
+    ``redact`` is False.
+    """
+
+    def text(value: str) -> str:
+        return redact_macs(value) if redact else value
+
+    def entry_dict(entry: LogEntry) -> dict:
+        return {
+            "timestamp": entry.timestamp,
+            "source": entry.source,
+            "message": text(entry.message),
+        }
+
+    errors = [e for e in entries if e.severity is Severity.ERROR][:max(max_errors, 0)]
+    document = {
+        "source": text(source_name),
+        "generated_at": (
+            generated_at.strftime("%Y-%m-%dT%H:%M:%S") if generated_at else None
+        ),
+        "redacted": redact,
+        "total_entries": summary.total,
+        "time_span": {
+            "first": summary.first_timestamp,
+            "last": summary.last_timestamp,
+        },
+        "severity_counts": {sev.value: n for sev, n in summary.by_severity.items()},
+        "sources": {text(name): count for name, count in summary.by_source.items()},
+        "findings": [
+            {
+                "rule": f.rule.name,
+                "title": f.rule.title,
+                "count": f.count,
+                "advice": f.rule.advice,
+                "first_seen": entry_dict(f.first),
+            }
+            for f in findings
+        ],
+        "top_problems": [
+            {"message": text(p.message), "severity": p.severity.value, "count": p.count}
+            for p in summary.top_problems
+        ],
+        "first_errors": [entry_dict(e) for e in errors],
+    }
+    return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
 
 
 def default_report_path(

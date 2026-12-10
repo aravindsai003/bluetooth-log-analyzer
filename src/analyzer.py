@@ -28,7 +28,7 @@ from src.collector import CollectorError, DEFAULT_UNIT, collect_dmesg, collect_j
 from src.detectors import Finding, detect_failures
 from src.parser import LogEntry, parse_lines
 from src.reader import LogReadError, read_log_file
-from src.report import ReportWriteError, render_report, write_report
+from src.report import ReportWriteError, render_json, render_report, write_report
 from src.stats import Summary, summarize
 
 EXIT_OK = 0
@@ -103,7 +103,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "-o", "--output", metavar="PATH",
-        help="write the Markdown report to PATH instead of printing it",
+        help="write the report to PATH instead of printing it",
+    )
+    parser.add_argument(
+        "--format", choices=("markdown", "json"), default="markdown",
+        help="report format (default: markdown)",
     )
     parser.add_argument(
         "--top", type=_non_negative_int, default=5, metavar="N",
@@ -158,7 +162,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return EXIT_ERROR
 
     result = analyze_entries(entries, top_n=args.top)
-    report = render_report(
+    render = render_json if args.format == "json" else render_report
+    report = render(
         result.entries,
         result.findings,
         result.summary,

@@ -1,5 +1,7 @@
 # Bluetooth Log Analyzer
 
+[![tests](https://github.com/aravindsai003/bluetooth-log-analyzer/actions/workflows/tests.yml/badge.svg)](https://github.com/aravindsai003/bluetooth-log-analyzer/actions/workflows/tests.yml)
+
 A Python command-line tool that reads Linux Bluetooth logs (`dmesg`,
 `journalctl`, syslog, `bluetoothd`), classifies every entry as ERROR, WARNING
 or INFO, detects known Bluetooth failure patterns, and writes a readable
@@ -12,15 +14,17 @@ engineering: Python, Linux, Git, testing and automation.
 
 ## Features
 
-- Parses `dmesg`, `dmesg -T`, `journalctl` (short and `short-iso`) and
+- Parses `dmesg` (plain, `-T`, `-x`, `-r`), `journalctl` (short, `short-iso`, `-o json`) and
   syslog-style lines; unrecognised lines are kept, never silently dropped.
-- Keyword-based severity classification (ERROR / WARNING / INFO).
+- Severity (ERROR / WARNING / INFO) comes from the **real log priority** when the log has one
+  (`journalctl -o json`, `dmesg -x`, `dmesg -r`), with a keyword fallback for plain text logs.
 - Nine built-in failure rules: HCI command timeouts, failed opcodes, firmware
   load failures, refused connections, pairing problems, adapter mode failures,
   rfkill blocks, missing adapter, controller resets.
 - Summary statistics: counts by severity and source, time span, most repeated
   problems (numbers and MAC addresses are normalised so repeats group).
-- Markdown report; **MAC addresses are masked by default**.
+- Markdown report or JSON (`--format json`) for other programs;
+  **MAC addresses are masked by default**.
 - Reads a saved file, or collects live from `journalctl` / `dmesg`.
 - Script-friendly: meaningful exit codes and `--fail-on-findings`.
 
@@ -45,6 +49,9 @@ python -m src.analyzer sample_logs/dmesg_sample.log
 # Save the report to a file (folders are created if needed)
 python -m src.analyzer sample_logs/journal_sample.log -o reports/journal.md
 
+# Machine-readable output for scripts
+python -m src.analyzer sample_logs/dmesg_sample.log --format json
+
 # Collect live from the Bluetooth service log (BlueZ daemon)
 python -m src.analyzer --journal --since "1 hour ago"
 
@@ -61,6 +68,7 @@ sudo .venv/bin/python -m src.analyzer --dmesg
 | `LOG_FILE` / `--journal` / `--dmesg` | Choose exactly one source |
 | `--unit NAME`, `--since TIME` | With `--journal`: systemd unit (default `bluetooth`) and start time |
 | `-o`, `--output PATH` | Write the report to `PATH` instead of printing it |
+| `--format {markdown,json}` | Report format (default `markdown`) |
 | `--top N` | Repeated problems to list (default 5) |
 | `--max-errors N` | First error entries to list (default 10) |
 | `--no-redact` | Show MAC addresses (do not share such a report) |
@@ -90,6 +98,23 @@ else:
     for finding in result.findings:
         print(finding.rule.title, finding.count)
 ```
+
+## Supported log formats
+
+| Source | Example | Severity from |
+|---|---|---|
+| `dmesg` | `[   12.883301] Bluetooth: hci0: ...` | keywords |
+| `dmesg -T` | `[Tue Dec  9 06:40:01 2026] Bluetooth: ...` | keywords |
+| `dmesg -x` | `kern  :err   : [   12.883301] Bluetooth: ...` | real level |
+| `dmesg -r` | `<3>[   12.883301] Bluetooth: ...` | real level |
+| `journalctl` (short) | `Dec 09 06:42:10 fedora bluetoothd[1234]: ...` | keywords |
+| `journalctl -o short-iso` | `2026-12-09T06:42:10+0530 fedora bluetoothd[1234]: ...` | keywords |
+| `journalctl -o json` | `{"PRIORITY":"3","MESSAGE":"..."}` | real priority |
+
+Levels 0-3 (emerg, alert, crit, err) are ERROR, 4 (warn) is WARNING and 5-7
+(notice, info, debug) are INFO. Live collection (`--journal`, `--dmesg`) uses
+`journalctl -o json` and `dmesg --decode`, so it always carries the real level.
+For the best results when saving logs yourself, use those same options.
 
 ## Example output
 
@@ -150,7 +175,8 @@ bluetooth-log-analyzer/
 │   ├── reader.py       # log file -> LogEntry list, safe errors
 │   ├── report.py       # Markdown report rendering and saving
 │   └── stats.py        # summary statistics
-├── tests/              # one test module per source module
+├── tests/              # pytest tests for every module
+├── .github/workflows/tests.yml   # CI: pytest on Python 3.10, 3.12, 3.13
 ├── sample_logs/        # synthetic, sanitized example logs
 ├── reports/            # generated reports (git-ignored)
 └── requirements-dev.txt
@@ -174,9 +200,13 @@ synthetic.
 
 ## Known limitations
 
-- Severity comes from keywords in the message text, not from the structured
-  priority that journald and the kernel record. A message like "0 errors" is
-  flagged as ERROR, and a real problem without a keyword shows as INFO.
+- Logs saved without a priority (plain `dmesg`, `journalctl` short formats) fall
+  back to keyword matching: "0 errors" is flagged as ERROR, and a real problem
+  without a keyword shows as INFO. Save logs with `dmesg -x` or
+  `journalctl -o json` to avoid this.
+- When a priority exists it wins over the wording: a message that says "retrying"
+  but was logged at notice level is INFO. The failure detectors still match on
+  the text, so such a line is reported as a finding.
 - Timestamps are kept as text exactly as logged; they are not converted to a
   common time zone, so entries from different sources are not merged by time.
 - `dmesg` output is filtered by Bluetooth-related keywords, which can miss
@@ -191,8 +221,8 @@ synthetic.
 - [x] Markdown report generator
 - [x] Command-line interface
 - [x] Live collection (`journalctl`, `dmesg`)
-- [ ] Use structured severity (journald priority, `dmesg --level`)
-- [ ] JSON output for automation
-- [ ] Continuous integration (run tests on every push)
+- [x] Use structured severity (journald priority, `dmesg -x` / `-r`)
+- [x] JSON output for automation
+- [x] Continuous integration (tests on every push)
 - [ ] Intelligent log classification
 - [ ] AI-assisted troubleshooting
