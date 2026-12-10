@@ -13,7 +13,7 @@ Work in progress. Implemented so far:
 - [x] Log line parser (`src/parser.py`) for `dmesg` and `journalctl` formats
 - [x] Keyword-based severity classification
 - [x] Safe log file reader (`src/reader.py`)
-- [ ] Bluetooth failure detectors
+- [x] Bluetooth failure detectors (`src/detectors.py`)
 - [ ] Summary statistics
 - [ ] Report generator
 - [ ] Command-line interface
@@ -25,9 +25,11 @@ Work in progress. Implemented so far:
 bluetooth-log-analyzer/
 ├── src/
 │   ├── analyzer.py     # will coordinate the pipeline (not implemented yet)
+│   ├── detectors.py    # known Bluetooth failure rules -> findings
 │   ├── parser.py       # raw log line -> structured LogEntry
 │   └── reader.py       # log file on disk -> list of LogEntry, with safe errors
 ├── tests/
+│   ├── test_detectors.py # pytest tests for the failure rules
 │   ├── test_parser.py  # pytest tests for the parser
 │   └── test_reader.py  # pytest tests for the file reader
 ├── sample_logs/        # synthetic, sanitized example logs
