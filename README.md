@@ -163,6 +163,35 @@ file / journalctl / dmesg
    analyzer.py coordinates the pipeline and provides the CLI
 ```
 
+## Web API
+
+The same engine is available over HTTP, for a web front end. The CLI and library
+need nothing beyond the standard library; only the API needs extra packages:
+
+```bash
+pip install -r requirements.txt
+uvicorn src.web.main:app --port 8000        # interactive docs at /docs
+```
+
+```bash
+curl -F "file=@sample_logs/dmesg_sample.log" http://localhost:8000/api/analyze   # -> 201 + JSON
+curl http://localhost:8000/api/results/<analysis_id>                             # same JSON again
+curl -OJ http://localhost:8000/api/results/<analysis_id>/report                  # Markdown report
+```
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/health` | Status, rule count and the active limits |
+| POST | `/api/analyze` | Upload a log (`multipart/form-data`, field `file`) |
+| GET | `/api/results/{analysis_id}` | Fetch a stored result |
+| GET | `/api/results/{analysis_id}/report` | Download the Markdown report |
+
+Results are kept in memory (100 results, one hour) and uploads are never written
+to disk. MAC addresses are always masked. Settings come from `BTLA_*` environment
+variables. The full contract (response shapes, error codes, upload limits, CORS) is
+in [docs/api-contract.md](docs/api-contract.md); it is versioned and will not change
+silently.
+
 ## Project structure
 
 ```
@@ -171,16 +200,23 @@ bluetooth-log-analyzer/
 │   ├── __main__.py     # python -m src
 │   ├── analyzer.py     # pipeline + command-line interface
 │   ├── collector.py    # live collection from journalctl / dmesg
+│   ├── config.py       # limits and settings (BTLA_* environment variables)
+│   ├── contract.py     # framework-free parts of the HTTP API contract
 │   ├── detectors.py    # failure rules -> findings
 │   ├── parser.py       # raw line -> LogEntry (+ severity)
 │   ├── privacy.py      # MAC address masking
 │   ├── reader.py       # log file -> LogEntry list, safe errors
 │   ├── report.py       # Markdown report rendering and saving
-│   └── stats.py        # summary statistics
+│   ├── service.py      # validate + analyze an uploaded log (no web framework)
+│   ├── stats.py        # summary statistics
+│   ├── store.py        # in-memory result store with expiry
+│   └── web/            # FastAPI layer: app, upload size limiter, error mapping
+├── docs/api-contract.md          # the API contract for the web front end
 ├── tests/              # pytest tests for every module
 ├── .github/workflows/tests.yml   # CI: pytest on Python 3.10, 3.12, 3.13
 ├── sample_logs/        # synthetic, sanitized example logs
 ├── reports/            # generated reports (git-ignored)
+├── requirements.txt    # web API dependencies
 └── requirements-dev.txt
 ```
 
@@ -190,8 +226,10 @@ bluetooth-log-analyzer/
 python -m pytest -v
 ```
 
-One test (unreadable file) is skipped when run as root, because root ignores
-file permissions.
+`requirements-dev.txt` installs the web dependencies too. Without FastAPI and httpx
+the API tests (`tests/test_api.py`) are skipped and everything else still runs. One
+test (unreadable file) is skipped when run as root, because root ignores file
+permissions. CI also starts a real server and uploads a log to it.
 
 ## Privacy
 
@@ -226,5 +264,6 @@ synthetic.
 - [x] Use structured severity (journald priority, `dmesg -x` / `-r`)
 - [x] JSON output for automation
 - [x] Continuous integration (tests on every push)
+- [x] HTTP API and API contract for the web front end
 - [ ] Intelligent log classification
 - [ ] AI-assisted troubleshooting
