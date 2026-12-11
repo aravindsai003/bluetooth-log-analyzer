@@ -39,7 +39,7 @@ disagree.
 ## 2. Conventions
 
 - **Format:** requests that carry data are `multipart/form-data`; every other
-  response is `application/json; charset=utf-8`, except the report download.
+  response is `application/json` (UTF-8), except the report download.
 - **Base URL:** configurable (for example `http://localhost:8000`). All paths
   here start with `/api`. URLs inside responses (such as `report.url`) are
   **relative to the base URL**.
@@ -487,8 +487,10 @@ Examples:
 }
 ```
 
-For `413`, `received_bytes` is `null` when the request is rejected while still
-streaming and the full size is not known.
+For `413`, `received_bytes` is `null` when the request was rejected before the
+whole file had been received (an oversized upload is cut off while streaming, so its
+real size is not known). It is a number when the file arrived in full but was still
+over the limit (a file only slightly over it).
 
 ## 6. Validation rules and upload restrictions
 

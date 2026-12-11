@@ -1,0 +1,169 @@
+"""The FastAPI application: a thin HTTP layer over the analysis engine.
+
+All real decisions (validation, analysis, error codes, limits) live in
+framework-free modules (``src.service``, ``src.contract``, ``src.web.errors``).
+This file only wires them to HTTP. The engine works without it.
+"""
+
+import logging
+from typing import Any, Dict, Optional, Sequence
+
+from fastapi import FastAPI, File, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from src.config import Settings, load_configured_rules
+from src.contract import (
+    ANALYZE_PATH,
+    API_VERSION,
+    HEALTH_PATH,
+    MULTIPART_OVERHEAD_BYTES,
+    REPORT_PATH,
+    RESULT_PATH,
+    health_body,
+)
+from src.detectors import DEFAULT_RULES, Rule
+from src.service import UploadError, analyze_upload, is_valid_analysis_id
+from src.store import ResultStore, create_store
+from src.web import errors
+from src.web.limits import BodySizeLimitMiddleware
+
+logger = logging.getLogger("btla.web")
+
+# Sent with every JSON response: results hold diagnostic data, so no caching.
+_JSON_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+
+
+def _json(status: int, body: Dict[str, Any], headers: Optional[Dict[str, str]] = None) -> JSONResponse:
+    merged = dict(_JSON_HEADERS)
+    merged.update(headers or {})
+    return JSONResponse(body, status_code=status, headers=merged)
+
+
+def _error(response: "errors.Response", headers: Optional[Dict[str, str]] = None) -> JSONResponse:
+    status, body = response
+    return _json(status, body, headers)
+
+
+def create_app(
+    settings: Optional[Settings] = None,
+    store: Optional[ResultStore] = None,
+    rules: Optional[Sequence[Rule]] = None,
+) -> FastAPI:
+    """Build the application.
+
+    Args:
+        settings: Limits and options; defaults to the environment (``BTLA_*``).
+        store: Where results are kept; defaults to the in-memory store.
+        rules: Detection rules; defaults to the rules file named in the
+            settings, or the built-in rules.
+
+    Raises:
+        src.config.ConfigError: If an environment setting is invalid.
+        src.detectors.RuleConfigError: If the rules file is invalid. The app
+            refuses to start rather than silently analysing with other rules.
+    """
+    if settings is None:
+        settings = Settings.from_env()
+    if rules is None:
+        rules = load_configured_rules(settings)
+    rule_count = len(rules) if rules is not None else len(DEFAULT_RULES)
+    if store is None:
+        store = create_store(settings)
+
+    app = FastAPI(
+        title="Bluetooth Log Analyzer API",
+        version=API_VERSION,
+        description="Upload a Bluetooth log, get structured findings and a Markdown report. "
+        "See docs/api-contract.md.",
+        redirect_slashes=False,  # /api/health/ is a 404, as documented
+    )
+
+    # --- error handling: always the contract's JSON envelope -----------------
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        headers = dict(getattr(exc, "headers", None) or {})  # keeps "Allow" on 405
+        return _error(errors.http_status_response(exc.status_code), headers)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        return _error(errors.validation_response(exc.errors()))
+
+    @app.exception_handler(Exception)
+    async def _unexpected(request: Request, exc: Exception) -> JSONResponse:
+        logger.error("Unhandled error on %s", request.url.path, exc_info=exc)
+        return _error(errors.internal_error_response())
+
+    # --- endpoints -----------------------------------------------------------
+
+    @app.get(HEALTH_PATH)
+    def health() -> JSONResponse:
+        return _json(200, health_body(settings, rule_count))
+
+    @app.post(ANALYZE_PATH, status_code=201)
+    def analyze(file: UploadFile = File(...)) -> JSONResponse:
+        try:
+            # The body limiter already capped the request; this read cap is a
+            # second guard so the file can never be read without bound.
+            data = file.file.read(settings.max_upload_bytes + MULTIPART_OVERHEAD_BYTES + 1)
+            record = analyze_upload(data, file.filename, settings=settings, rules=rules)
+            store.save(record)
+        except UploadError as exc:
+            return _error(errors.upload_error_response(exc))
+        except Exception:
+            logger.exception("Analysis failed")
+            return _error(errors.internal_error_response())
+        finally:
+            file.file.close()
+        location = RESULT_PATH.format(analysis_id=record.analysis_id)
+        return _json(201, record.result, {"Location": location})
+
+    @app.get(RESULT_PATH)
+    def get_result(analysis_id: str) -> JSONResponse:
+        try:
+            record = store.get(analysis_id) if is_valid_analysis_id(analysis_id) else None
+        except Exception:
+            logger.exception("Result lookup failed")
+            return _error(errors.internal_error_response())
+        if record is None:
+            return _error(errors.not_found_response())
+        return _json(200, record.result)
+
+    @app.get(REPORT_PATH)
+    def get_report(analysis_id: str) -> Response:
+        try:
+            record = store.get(analysis_id) if is_valid_analysis_id(analysis_id) else None
+        except Exception:
+            logger.exception("Report lookup failed")
+            return _error(errors.internal_error_response())
+        if record is None:
+            return _error(errors.not_found_response())
+        return Response(
+            content=record.report_markdown,
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="{}"'.format(record.report_filename),
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    # --- middleware (the last one added is the outermost) --------------------
+    # Size limit first, CORS outside it, so even a 413 carries CORS headers.
+    app.add_middleware(
+        BodySizeLimitMiddleware,
+        max_body_bytes=settings.max_upload_bytes + MULTIPART_OVERHEAD_BYTES,
+        file_limit_bytes=settings.max_upload_bytes,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.cors_origins),
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "Accept"],
+        expose_headers=["Location", "Content-Disposition"],
+        allow_credentials=False,
+    )
+    return app
