@@ -118,6 +118,8 @@ def test_patterns_are_case_insensitive():
         ([_valid(extra="x")], "unknown field"),
         ([_valid(name="Bad Name")], "name must be lowercase"),
         ([_valid(name="1abc")], "name must be lowercase"),
+        ([_valid(name="demo\n")], "name must be lowercase"),
+        ([_valid(category="hci\n")], "category must be"),
         ([_valid(pattern="(unclosed")], "invalid regular expression"),
         ([_valid(category="Has Space")], "category must be"),
         ([_valid(severity="fatal")], "severity must be"),

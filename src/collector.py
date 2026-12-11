@@ -19,9 +19,9 @@ DEFAULT_UNIT = "bluetooth"
 DEFAULT_TIMEOUT_SECONDS = 30
 
 # systemd unit names: letters, digits and  @ . _ : -   (never starting with "-")
-_UNIT_RE = re.compile(r"^[A-Za-z0-9@._:][A-Za-z0-9@._:-]*$")
+_UNIT_RE = re.compile(r"^[A-Za-z0-9@._:][A-Za-z0-9@._:-]*\Z")
 # --since values such as "today", "1 hour ago", "2026-12-10 06:00:00"
-_SINCE_RE = re.compile(r"^[A-Za-z0-9:][A-Za-z0-9 :.+_-]*$")
+_SINCE_RE = re.compile(r"^[A-Za-z0-9:][A-Za-z0-9 :.+_-]*\Z")
 # Kernel messages that belong to Bluetooth (subsystem, HCI devices, drivers).
 _DMESG_BLUETOOTH_RE = re.compile(
     r"bluetooth|\bhci\d+\b|\bbt(?:usb|intel|rtl|bcm|mtk|qca)\b", re.IGNORECASE
