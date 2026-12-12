@@ -94,7 +94,7 @@ DEFAULT_RULES: Tuple[Rule, ...] = (
     _rule(
         "hci_command_timeout",
         "HCI command timeout",
-        r"command 0x[0-9a-f]+ tx timeout",
+        r"command (?:0x[0-9a-f]+ )?tx timeout",
         "The controller stopped answering HCI commands. Check the adapter "
         "firmware and USB power management (try a different port, "
         "'usbcore.autosuspend=-1'), then reload the driver.",
@@ -114,7 +114,9 @@ DEFAULT_RULES: Tuple[Rule, ...] = (
     _rule(
         "firmware_load_failure",
         "Firmware load failure",
-        r"firmware.{0,200}(?:failed|not found|error)|(?:failed|error).{0,200}firmware",
+        r"firmware.{0,200}(?:failed|not found|error|timeout|timed out)"
+        r"|(?:failed|error).{0,200}firmware|device boot timeout"
+        r"|\bfw\b.{0,100}(?:fail|timeout|timed out|error)|download poll status timeout",
         "The kernel could not load adapter firmware. Install or update "
         "'linux-firmware' and check the file named in the message exists "
         "under /lib/firmware.",
@@ -171,12 +173,124 @@ DEFAULT_RULES: Tuple[Rule, ...] = (
     _rule(
         "controller_reset",
         "Controller reset or hardware error",
-        r"controller reset|reset failed|hardware error",
+        r"controller reset|hardware error",
         "The controller was reset or reported a hardware error. This is "
         "often recovery from an earlier failure: look at the entries "
         "just before it.",
         category="controller",
         severity=Severity.WARNING,
+    ),
+    _rule(
+        "controller_not_accepting_commands",
+        "Controller stopped accepting commands",
+        r"controller not accepting commands",
+        "The controller reports it can take no more HCI commands and the "
+        "kernel gave up waiting. It usually tries to recover by resetting "
+        "the adapter. If it keeps happening, reload the driver "
+        "('modprobe -r btusb && modprobe btusb'), update the firmware and "
+        "check USB power management.",
+        category="controller",
+        severity=Severity.ERROR,
+    ),
+    _rule(
+        "hci_frame_reassembly_failed",
+        "HCI frame reassembly failed",
+        r"frame reassembly failed",
+        "A corrupted HCI frame arrived from the controller (for example "
+        "-84, illegal byte sequence). Suspect the transport: the cable, "
+        "UART speed or device-tree settings on serial adapters, or a "
+        "failing adapter.",
+        category="hci",
+        severity=Severity.ERROR,
+    ),
+    _rule(
+        "hci_link_tx_timeout",
+        "Link transmit timeout (stalled connection)",
+        r"link tx timeout|killing stalled connection",
+        "A connection stopped transmitting and the kernel dropped it. The "
+        "remote device may be out of range, hung or in a noisy radio "
+        "environment. Compare with the nearby entries to see which device.",
+        category="hci",
+        severity=Severity.ERROR,
+    ),
+    _rule(
+        "hci_unexpected_event",
+        "Unexpected HCI event",
+        r"unexpected event for opcode",
+        "The controller sent an event that did not match the command in "
+        "progress, which points to a firmware or driver bug. Note the "
+        "opcode and check for a newer firmware or kernel.",
+        category="hci",
+        severity=Severity.WARNING,
+    ),
+    _rule(
+        "usb_transport_error",
+        "USB transport error",
+        r"urb .{0,40}failed to resubmit",
+        "The adapter's USB transport failed, often because the adapter was "
+        "unplugged, reset or lost power (a negative number such as -19 is "
+        "the error code). Check 'dmesg' for USB disconnects, the port, "
+        "hub power and USB autosuspend.",
+        category="adapter",
+        severity=Severity.ERROR,
+    ),
+    _rule(
+        "acl_unknown_handle",
+        "Data for an unknown connection",
+        r"(?:acl|sco|iso) packet for unknown connection handle",
+        "Data arrived for a connection the kernel no longer knows, usually "
+        "right after a disconnect. One or two are harmless; many suggest "
+        "an unstable link or controller.",
+        category="connection",
+        severity=Severity.WARNING,
+    ),
+    _rule(
+        "profile_connect_failed",
+        "Profile connection failed",
+        r"profile connect failed for",
+        "BlueZ could not connect a profile (for example audio). The text "
+        "after the colon is the reason. 'Protocol not available' often "
+        "means the service for that profile is missing, such as no "
+        "PipeWire or PulseAudio Bluetooth support running.",
+        category="connection",
+        severity=Severity.ERROR,
+    ),
+    _rule(
+        "l2cap_data_error",
+        "L2CAP data dropped or rejected",
+        r"dropping l2cap data|no credits to receive le l2cap"
+        r"|too (?:big|much) le l2cap",
+        "The kernel dropped or rejected L2CAP data (buffer overflow, no "
+        "credits or oversized packets). Usually a misbehaving remote "
+        "device or application; note which device and profile were active.",
+        category="connection",
+        severity=Severity.WARNING,
+    ),
+    _rule(
+        "controller_reset_failed",
+        "Controller reset failed",
+        r"reset.{0,60}\bfail|fail(?:ed|ure)?\b.{0,40}reset|reset timeout",
+        "Resetting the controller did not work, so the adapter may be stuck "
+        "(a plain 'reset' event is reported separately as a warning). "
+        "Power-cycle the adapter (unplug a USB adapter, or shut down fully "
+        "instead of rebooting), update the firmware, and look at the "
+        "entries before it for the original failure.",
+        category="controller",
+        severity=Severity.ERROR,
+    ),
+    _rule(
+        "vendor_command_failed",
+        "Vendor control command failed or timed out",
+        r"wmt command (?:timed out|interrupted)|failed to send wmt|failed wmt"
+        r"|(?:patch status|section) query timeout|d0 move timeout"
+        r"|lpm transaction timeout",
+        "A vendor-specific command to the controller (for example the "
+        "MediaTek 'wmt' commands used while loading its firmware patch) "
+        "did not complete. Check that the firmware files exist and are "
+        "current, power-cycle the adapter, and review USB, SDIO or PCIe "
+        "power management for the device.",
+        category="controller",
+        severity=Severity.ERROR,
     ),
 )
 

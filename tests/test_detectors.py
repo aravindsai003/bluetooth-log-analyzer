@@ -143,3 +143,116 @@ def test_journal_sample_log_findings():
         "pairing_problem",
         "set_mode_failed",
     ]
+
+
+# --- rules grounded in the real kernel and BlueZ message wording ---------------
+#
+# The wording below comes from the source of the Linux kernel Bluetooth code
+# (net/bluetooth, drivers/bluetooth; checked at torvalds/linux c7e6e95) and of
+# BlueZ (bluez/bluez 7059c22). Printf placeholders (%d, %p, %pMR ...) are filled
+# with sample values, so these are *constructed from the real format strings*,
+# not captured logs.
+
+REAL_MESSAGE_CASES = [
+    # (line, the rule that must fire)
+    ("[ 12.9] Bluetooth: hci0: command tx timeout", "hci_command_timeout"),
+    ("[ 20.1] Bluetooth: hci0: link tx timeout", "hci_link_tx_timeout"),
+    ("[ 20.2] Bluetooth: hci0: killing stalled connection AA:BB:CC:DD:EE:FF", "hci_link_tx_timeout"),
+    ("[ 30.0] Bluetooth: hci0: Controller not accepting commands anymore: ncmd = 0",
+     "controller_not_accepting_commands"),
+    ("[ 31.0] Bluetooth: hci0: Frame reassembly failed (-84)", "hci_frame_reassembly_failed"),
+    ("[ 32.0] Bluetooth: hci0: unexpected event for opcode 0x0c03", "hci_unexpected_event"),
+    ("[ 33.0] Bluetooth: hci0: urb ffff9c6f4d3a1b00 failed to resubmit (-19)", "usb_transport_error"),
+    ("[ 34.0] Bluetooth: hci0: ACL packet for unknown connection handle 3", "acl_unknown_handle"),
+    ("[ 34.1] Bluetooth: hci0: ISO packet for unknown connection handle 5", "acl_unknown_handle"),
+    ("Dec 09 06:50:00 fedora bluetoothd[1]: a2dp-sink profile connect failed for "
+     "AA:BB:CC:DD:EE:FF: Protocol not available", "profile_connect_failed"),
+    ("[ 35.0] Bluetooth: Dropping L2CAP data: receive buffer overflow", "l2cap_data_error"),
+    ("[ 35.1] Bluetooth: No credits to receive LE L2CAP data", "l2cap_data_error"),
+    ("[ 36.0] Bluetooth: hci0: Firmware loading timeout", "firmware_load_failure"),
+    ("[ 37.0] Bluetooth: hci0: Device boot timeout", "firmware_load_failure"),
+    ("[ 38.0] Bluetooth: hci0: Firmware request timeout", "firmware_load_failure"),
+    ("[ 38.1] Bluetooth: hci0: FW Download Timeout. offset: 5", "firmware_load_failure"),
+    ("[ 38.2] Bluetooth: Helper download poll status timeout @ 5", "firmware_load_failure"),
+    ("[ 39.0] Bluetooth: hci0: Reset timeout", "controller_reset_failed"),
+    ("[ 39.1] Bluetooth: hci0: HCI reset during shutdown failed", "controller_reset_failed"),
+    ("[ 39.2] Bluetooth: hci0: Failed to reset (-110)", "controller_reset_failed"),
+    ("[ 39.3] Bluetooth: hci0: Intel Soft Reset failed (-110)", "controller_reset_failed"),
+    ("[ 40.0] Bluetooth: hci0: Execution of wmt command timed out", "vendor_command_failed"),
+    ("[ 40.1] Bluetooth: hci0: Failed to send wmt func ctrl (-110)", "vendor_command_failed"),
+    ("[ 40.2] Bluetooth: hci0: Failed to send wmt patch dwnld (-110)", "vendor_command_failed"),
+    ("[ 40.3] Bluetooth: hci0: Device d0 move timeout", "vendor_command_failed"),
+]
+
+
+@pytest.mark.parametrize("line, rule_name", REAL_MESSAGE_CASES)
+def test_real_kernel_and_bluez_messages_are_detected(line, rule_name):
+    assert rule_name in _names(detect_failures(_entries(line)))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "[ 3.5] Bluetooth: Core ver 2.22",
+        "[ 3.6] Bluetooth: L2CAP socket layer initialized",
+        "[ 3.7] Bluetooth: hci0: Waiting for firmware download to complete",
+        "[ 3.8] Bluetooth: hci0: Firmware loaded in 1696116 usecs",
+        "[ 3.9] Bluetooth: hci0: Found device firmware: intel/ibt-0040-4150.sfi",
+        "[ 4.0] Bluetooth: hci0: Minimum firmware build 1 week 10 2014",
+        "[ 4.1] Bluetooth: hci0: link established",
+        "Dec 09 06:50:00 fedora bluetoothd[1]: a2dp-sink connected to AA:BB:CC:DD:EE:FF",
+        "Dec 09 06:50:01 fedora bluetoothd[1]: Endpoint registered: sender=:1.50 path=/MediaEndpoint/A2DPSource",
+        "[ 4.2] Bluetooth: hci0: Opcode 0x0c03 completed",
+        "[ 4.3] Bluetooth: hci0: Reset completed",
+        "[ 4.4] Bluetooth: hci0: reset the device",
+    ],
+)
+def test_ordinary_messages_do_not_trigger_the_new_rules(line):
+    assert detect_failures(_entries(line)) == []
+
+
+def test_link_timeout_is_not_reported_as_a_command_timeout():
+    findings = detect_failures(_entries("[ 1.0] Bluetooth: hci0: link tx timeout"))
+
+    assert _names(findings) == ["hci_link_tx_timeout"]
+
+
+def test_a_command_timeout_is_not_also_a_vendor_timeout():
+    findings = detect_failures(_entries("[ 1.0] Bluetooth: hci0: command 0x0c03 tx timeout"))
+
+    assert _names(findings) == ["hci_command_timeout"]
+
+
+def test_a_plain_reset_event_is_only_a_warning_and_a_failed_reset_is_an_error():
+    plain = detect_failures(_entries("[ 1.0] Bluetooth: hci0: Controller reset"))
+    failed = detect_failures(_entries("[ 2.0] Bluetooth: hci0: HCI reset during shutdown failed"))
+
+    assert _names(plain) == ["controller_reset"]
+    assert plain[0].rule.severity.value == "WARNING"
+    assert _names(failed) == ["controller_reset_failed"]
+    assert failed[0].rule.severity.value == "ERROR"
+
+
+def test_the_original_rules_keep_their_position_so_finding_order_is_stable():
+    assert [r.name for r in DEFAULT_RULES][:9] == [
+        "hci_command_timeout", "hci_opcode_failed", "firmware_load_failure",
+        "connection_refused", "pairing_problem", "set_mode_failed", "rfkill_blocked",
+        "no_adapter", "controller_reset",
+    ]
+
+
+def test_rule_names_are_unique():
+    names = [r.name for r in DEFAULT_RULES]
+
+    assert len(names) == len(set(names))
+
+
+def test_new_rules_are_linear_time_on_hostile_input():
+    # A long line full of the keywords must not take noticeable time (ReDoS guard).
+    import time
+
+    nasty = "firmware reset failed urb failed to resubmit " * 20000
+    start = time.perf_counter()
+    detect_failures(_entries("[ 1.0] Bluetooth: " + nasty[:200_000]))
+
+    assert time.perf_counter() - start < 2.0
