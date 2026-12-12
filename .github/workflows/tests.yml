@@ -62,7 +62,7 @@ jobs:
           python -m uvicorn src.web.main:app --port 8000 &
           SERVER=$!
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8000/api/health && break; sleep 1; done
-          python web/tests/e2e/run_e2e.py --skip-mock --live-url http://127.0.0.1:8000 | tee e2e.log
+          python web/tests/e2e/run_e2e.py --live-url http://127.0.0.1:8000 | tee e2e.log
           STATUS=${PIPESTATUS[0]}
           kill $SERVER
           exit $STATUS
