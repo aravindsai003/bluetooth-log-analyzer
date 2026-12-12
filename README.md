@@ -187,7 +187,8 @@ curl -OJ http://localhost:8000/api/results/<analysis_id>/report                 
 | GET | `/api/results/{analysis_id}/report` | Download the Markdown report |
 
 Results are kept in memory (100 results, one hour) and uploads are never written
-to disk. MAC addresses are always masked. Settings come from `BTLA_*` environment
+to disk. MAC addresses are masked by default; an upload can opt out with the form
+field `redact=false`. Settings come from `BTLA_*` environment
 variables. The full contract (response shapes, error codes, upload limits, CORS) is
 in [docs/api-contract.md](docs/api-contract.md); it is versioned and will not change
 silently.
