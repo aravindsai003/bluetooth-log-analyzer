@@ -87,6 +87,9 @@ def _rule(
     return Rule(name, title, re.compile(regex, re.IGNORECASE), advice, category, severity)
 
 
+# Patterns avoid unbounded ".*" between keywords: on a long line with many
+# repeated keywords it makes matching quadratic, which an uploaded file could
+# abuse. ".{0,N}" keeps the cost linear. Keep new built-in rules the same way.
 DEFAULT_RULES: Tuple[Rule, ...] = (
     _rule(
         "hci_command_timeout",
@@ -111,7 +114,7 @@ DEFAULT_RULES: Tuple[Rule, ...] = (
     _rule(
         "firmware_load_failure",
         "Firmware load failure",
-        r"firmware.*(?:failed|not found|error)|(?:failed|error).*firmware",
+        r"firmware.{0,200}(?:failed|not found|error)|(?:failed|error).{0,200}firmware",
         "The kernel could not load adapter firmware. Install or update "
         "'linux-firmware' and check the file named in the message exists "
         "under /lib/firmware.",
@@ -149,7 +152,7 @@ DEFAULT_RULES: Tuple[Rule, ...] = (
     _rule(
         "rfkill_blocked",
         "Adapter blocked by rfkill",
-        r"rfkill.*block|(?:soft|hard) blocked",
+        r"rfkill.{0,100}block|(?:soft|hard) blocked",
         "The radio is switched off. Run 'rfkill list' and "
         "'rfkill unblock bluetooth'; a hard block means a physical switch "
         "or BIOS setting.",
@@ -212,8 +215,8 @@ class RuleConfigError(Exception):
 MAX_RULES = 200
 MAX_PATTERN_LENGTH = 500
 
-_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
-_CATEGORY_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}\Z")
+_CATEGORY_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")
 _ALLOWED_KEYS = {"name", "title", "pattern", "advice", "category", "severity"}
 _REQUIRED_KEYS = ("name", "title", "pattern")
 

@@ -1,0 +1,495 @@
+"""End-to-end tests of the HTTP API (FastAPI + the real analysis engine).
+
+These need FastAPI and httpx (``pip install -r requirements-dev.txt``). Without
+them the whole module is skipped, so the engine tests still run anywhere.
+Nothing here is mocked except where a test injects a deliberately failing store.
+"""
+
+import dataclasses
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+pytest.importorskip("multipart")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from src.config import Settings  # noqa: E402
+from src.detectors import DEFAULT_RULES, RuleConfigError  # noqa: E402
+from src.service import analyze_upload  # noqa: E402
+from src.web.app import create_app  # noqa: E402
+
+SAMPLES = Path(__file__).resolve().parent.parent / "sample_logs"
+ORIGIN = "http://localhost:3000"
+MAC = "AA:BB:CC:DD:EE:FF"
+ID_RE = re.compile(r"^[0-9a-f]{32}\Z")
+
+LOG_WITH_MAC = (
+    "[    1.000000] Bluetooth: hci0: command 0x0c03 tx timeout\n"
+    f"[    2.000000] Bluetooth: hci0: connection to {MAC} failed\n"
+    "[    3.000000] Bluetooth: hci0: Opcode 0x0c03 failed: -110\n"
+).encode()
+
+
+def make_client(settings=None, **kwargs):
+    app = create_app(settings or Settings(), **kwargs)
+    return TestClient(app, raise_server_exceptions=False)
+
+
+@pytest.fixture()
+def client():
+    return make_client()
+
+
+def upload(client, data=LOG_WITH_MAC, name="bt.log", headers=None, fields=None):
+    return client.post(
+        "/api/analyze", files={"file": (name, data, "text/plain")}, data=fields, headers=headers
+    )
+
+
+def sample(name):
+    return (SAMPLES / name).read_bytes()
+
+
+def assert_error(response, status, code):
+    assert response.status_code == status
+    body = response.json()
+    assert set(body) == {"error"}
+    assert set(body["error"]) == {"code", "message", "details"}
+    assert body["error"]["code"] == code
+    assert isinstance(body["error"]["message"], str) and body["error"]["message"]
+    assert isinstance(body["error"]["details"], dict)
+    assert "Traceback" not in response.text
+
+
+# --- health ------------------------------------------------------------------
+
+def test_health(client):
+    response = client.get("/api/health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["version"] == "1.0"
+    assert body["rule_count"] == len(DEFAULT_RULES)
+    assert body["limits"]["max_upload_bytes"] == Settings().max_upload_bytes
+    assert body["limits"]["max_result_entries"] == Settings().max_result_entries
+    assert response.headers["cache-control"] == "no-store"
+
+
+# --- analyze -----------------------------------------------------------------
+
+def test_analyze_returns_201_with_location_and_the_engines_real_result(client):
+    data = sample("dmesg_sample.log")
+
+    response = upload(client, data, "dmesg_sample.log")
+
+    assert response.status_code == 201
+    body = response.json()
+    assert ID_RE.match(body["analysis_id"])
+    assert response.headers["location"] == "/api/results/" + body["analysis_id"]
+    expected = analyze_upload(data, "dmesg_sample.log").result
+    for key in ("total_entries", "severity_counts", "time_span", "sources", "top_problems", "findings"):
+        assert body[key] == expected[key], key
+    assert body["source"] == "dmesg_sample.log"
+    assert body["report"]["available"] is True
+    assert body["report"]["url"] == "/api/results/{}/report".format(body["analysis_id"])
+
+
+def test_analyze_json_journal_log(client):
+    response = upload(client, sample("journal_json_sample.log"), "journal.json")
+
+    assert response.status_code == 201
+    assert response.json()["total_entries"] > 0
+
+
+def test_each_upload_gets_its_own_id(client):
+    first = upload(client).json()["analysis_id"]
+    second = upload(client).json()["analysis_id"]
+
+    assert first != second
+
+
+def test_findings_have_severity_category_and_timestamps(client):
+    findings = upload(client).json()["findings"]
+
+    assert findings
+    for finding in findings:
+        assert finding["severity"] in {"ERROR", "WARNING", "INFO"}
+        assert finding["category"]
+        assert {"first_seen", "last_seen", "count", "rule", "title", "advice"} <= set(finding)
+
+
+def test_mac_addresses_never_appear_in_any_output(client):
+    created = upload(client, name="aa-bb-cc-dd-ee-ff.log")
+    analysis_id = created.json()["analysis_id"]
+
+    result = client.get("/api/results/" + analysis_id)
+    report = client.get("/api/results/{}/report".format(analysis_id))
+
+    for response in (created, result, report):
+        assert MAC not in response.text
+        assert MAC.lower() not in response.text
+    assert "<MAC>" in report.text
+
+
+# --- results and report ------------------------------------------------------
+
+def test_result_matches_what_analyze_returned(client):
+    created = upload(client).json()
+
+    response = client.get("/api/results/" + created["analysis_id"])
+
+    assert response.status_code == 200
+    assert response.json() == created
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_report_is_a_markdown_download(client):
+    analysis_id = upload(client).json()["analysis_id"]
+
+    response = client.get("/api/results/{}/report".format(analysis_id))
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/markdown")
+    disposition = response.headers["content-disposition"]
+    assert disposition.startswith("attachment; filename=")
+    assert disposition.endswith('.md"')
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.text.startswith("#")
+    assert "hci" in response.text.lower()
+
+
+def test_report_filename_matches_the_result(client):
+    created = upload(client).json()
+    response = client.get(created["report"]["url"])
+
+    assert 'filename="{}"'.format(created["report"]["filename"]) in response.headers["content-disposition"]
+
+
+@pytest.mark.parametrize("path", ["/api/results/{}", "/api/results/{}/report"])
+def test_unknown_id_is_404(client, path):
+    assert_error(client.get(path.format("0" * 32)), 404, "not_found")
+
+
+@pytest.mark.parametrize(
+    "bad_id", ["abc", "../../etc/passwd", "A" * 32, "0" * 31, "0" * 33, "g" * 32, "%00", "0" * 32 + "%0A"]
+)
+@pytest.mark.parametrize("suffix", ["", "/report"])
+def test_malformed_ids_are_404_not_500(client, bad_id, suffix):
+    assert_error(client.get("/api/results/" + bad_id + suffix), 404, "not_found")
+
+
+# --- upload errors -----------------------------------------------------------
+
+def test_empty_file(client):
+    assert_error(upload(client, b""), 400, "empty_file")
+
+
+def test_whitespace_only_file(client):
+    assert_error(upload(client, b"  \n\n\t\n"), 400, "empty_file")
+
+
+def test_binary_file(client):
+    assert_error(upload(client, b"\x00\x01\x02\x03" * 100), 415, "unsupported_file_content")
+
+
+def test_missing_file_field(client):
+    response = client.post("/api/analyze", files={"other": ("x.log", b"hello", "text/plain")})
+
+    assert_error(response, 400, "missing_file")
+
+
+def test_no_body_at_all(client):
+    assert_error(client.post("/api/analyze"), 400, "missing_file")
+
+
+def test_json_body_is_rejected(client):
+    response = client.post("/api/analyze", json={"file": "not a file"})
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] in {"missing_file", "invalid_request"}
+
+
+def test_broken_multipart_is_a_400_not_a_500(client):
+    response = client.post(
+        "/api/analyze",
+        content=b"--XX\r\nthis is not valid multipart",
+        headers={"content-type": "multipart/form-data; boundary=XX"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] in {"missing_file", "invalid_request"}
+
+
+def test_file_over_the_limit_is_rejected_by_the_service():
+    small = make_client(dataclasses.replace(Settings(), max_upload_bytes=1000))
+
+    response = upload(small, b"x" * 2000)
+
+    assert_error(response, 413, "file_too_large")
+    assert response.json()["error"]["details"] == {"max_bytes": 1000, "received_bytes": 2000}
+
+
+def test_file_far_over_the_limit_is_cut_off_before_it_is_read():
+    small = make_client(dataclasses.replace(Settings(), max_upload_bytes=1000))
+
+    response = upload(small, b"x" * 300_000)
+
+    assert_error(response, 413, "file_too_large")
+    assert response.json()["error"]["details"]["max_bytes"] == 1000
+    assert response.json()["error"]["details"]["received_bytes"] is None
+
+
+def test_file_exactly_at_the_limit_is_accepted():
+    line = b"[    1.000000] Bluetooth: hci0: command 0x0c03 tx timeout\n"
+    data = (line * 40)[:1000]
+    small = make_client(dataclasses.replace(Settings(), max_upload_bytes=1000))
+
+    assert upload(small, data).status_code == 201
+
+
+# --- routing -----------------------------------------------------------------
+
+def test_unknown_route(client):
+    assert_error(client.get("/api/nothing"), 404, "not_found")
+
+
+def test_trailing_slash_is_not_redirected(client):
+    response = client.get("/api/health/", follow_redirects=False)
+
+    assert_error(response, 404, "not_found")
+
+
+def test_wrong_method_is_405_with_allow_header(client):
+    response = client.get("/api/analyze")
+
+    assert_error(response, 405, "method_not_allowed")
+    assert "POST" in response.headers["allow"]
+
+
+def test_openapi_lists_the_four_contract_endpoints(client):
+    paths = client.get("/openapi.json").json()["paths"]
+
+    assert set(paths) == {
+        "/api/health", "/api/analyze", "/api/results/{analysis_id}", "/api/results/{analysis_id}/report",
+    }
+
+
+# --- CORS --------------------------------------------------------------------
+
+def test_cors_preflight_for_the_upload(client):
+    response = client.options(
+        "/api/analyze",
+        headers={
+            "Origin": ORIGIN,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == ORIGIN
+    assert "POST" in response.headers["access-control-allow-methods"]
+    assert "access-control-allow-credentials" not in response.headers
+
+
+def test_cors_headers_and_exposed_headers_on_a_real_response(client):
+    response = upload(client, headers={"Origin": ORIGIN})
+
+    assert response.headers["access-control-allow-origin"] == ORIGIN
+    exposed = response.headers["access-control-expose-headers"].lower()
+    assert "location" in exposed and "content-disposition" in exposed
+
+
+def test_unlisted_origin_gets_no_cors_headers(client):
+    response = client.get("/api/health", headers={"Origin": "http://evil.example"})
+
+    assert "access-control-allow-origin" not in response.headers
+
+
+def test_413_and_404_also_carry_cors_headers():
+    small = make_client(dataclasses.replace(Settings(), max_upload_bytes=1000))
+
+    too_big = upload(small, b"x" * 300_000, headers={"Origin": ORIGIN})
+    missing = small.get("/api/results/" + "0" * 32, headers={"Origin": ORIGIN})
+
+    assert too_big.status_code == 413 and missing.status_code == 404
+    assert too_big.headers["access-control-allow-origin"] == ORIGIN
+    assert missing.headers["access-control-allow-origin"] == ORIGIN
+
+
+def test_custom_cors_origin_from_settings():
+    custom = make_client(dataclasses.replace(Settings(), cors_origins=("https://app.example",)))
+
+    allowed = custom.get("/api/health", headers={"Origin": "https://app.example"})
+    refused = custom.get("/api/health", headers={"Origin": ORIGIN})
+
+    assert allowed.headers["access-control-allow-origin"] == "https://app.example"
+    assert "access-control-allow-origin" not in refused.headers
+
+
+# --- failures and configuration ----------------------------------------------
+
+class BrokenStore:
+    def save(self, record):
+        raise RuntimeError("disk on fire: secret-internal-detail")
+
+    def get(self, analysis_id):
+        raise RuntimeError("disk on fire: secret-internal-detail")
+
+
+def test_store_failure_is_a_500_that_leaks_nothing():
+    broken = make_client(store=BrokenStore())
+
+    for response in (upload(broken), broken.get("/api/results/" + "0" * 32),
+                     broken.get("/api/results/{}/report".format("0" * 32))):
+        assert_error(response, 500, "internal_error")
+        assert "secret-internal-detail" not in response.text
+
+
+def test_500_still_carries_cors_headers():
+    broken = make_client(store=BrokenStore())
+
+    assert upload(broken, headers={"Origin": ORIGIN}).headers["access-control-allow-origin"] == ORIGIN
+
+
+def test_custom_rules_file_changes_what_is_detected(tmp_path):
+    rules_file = tmp_path / "rules.json"
+    rules_file.write_text(json.dumps([{
+        "name": "my_rule", "title": "My rule", "pattern": "banana",
+        "advice": "Peel it.", "category": "custom", "severity": "WARNING",
+    }]))
+    custom = make_client(dataclasses.replace(Settings(), rules_file=str(rules_file)))
+
+    assert custom.get("/api/health").json()["rule_count"] == 1
+    findings = upload(custom, b"[ 1.0] Bluetooth: hci0: banana split\n").json()["findings"]
+
+    assert [f["rule"] for f in findings] == ["my_rule"]
+    assert findings[0]["category"] == "custom" and findings[0]["severity"] == "WARNING"
+
+
+def test_invalid_rules_file_stops_startup(tmp_path):
+    rules_file = tmp_path / "rules.json"
+    rules_file.write_text("{ not json")
+
+    with pytest.raises(RuleConfigError):
+        create_app(dataclasses.replace(Settings(), rules_file=str(rules_file)))
+
+
+def test_two_apps_do_not_share_results():
+    first, second = make_client(), make_client()
+    analysis_id = upload(first).json()["analysis_id"]
+
+    assert first.get("/api/results/" + analysis_id).status_code == 200
+    assert second.get("/api/results/" + analysis_id).status_code == 404
+
+
+def test_results_expire(client):
+    clock = {"now": 1000.0}
+    from src.store import InMemoryResultStore
+
+    store = InMemoryResultStore(max_items=10, ttl_seconds=60, clock=lambda: clock["now"])
+    expiring = make_client(store=store)
+    analysis_id = upload(expiring).json()["analysis_id"]
+    clock["now"] += 61
+
+    assert_error(expiring.get("/api/results/" + analysis_id), 404, "not_found")
+
+
+# --- the fields the frontend reads --------------------------------------------
+
+def test_the_result_has_the_flat_shape_the_frontend_requires(client):
+    body = upload(client).json()
+
+    assert isinstance(body["total_entries"], int)
+    assert set(body["severity_counts"]) == {"ERROR", "WARNING", "INFO"}
+    assert isinstance(body["findings"], list)
+    assert isinstance(body["source"], str)
+    assert body["generated_at"].endswith("Z")
+    assert body["redacted"] is True
+
+
+def test_entries_come_back_with_severity_and_rules(client):
+    body = upload(client).json()
+
+    assert body["entries_total"] == body["total_entries"] == len(body["entries"]) == 3
+    assert body["entries_truncated"] is False
+    per_severity = {s: sum(e["severity"] == s for e in body["entries"]) for s in ("ERROR", "WARNING", "INFO")}
+    assert per_severity == body["severity_counts"]
+    assert any(e["rules"] for e in body["entries"])
+    assert MAC not in json.dumps(body)
+
+
+def test_entries_are_capped_by_the_setting():
+    small = make_client(dataclasses.replace(Settings(), max_result_entries=2))
+
+    body = upload(small).json()
+
+    assert len(body["entries"]) == 2
+    assert body["entries_total"] == 3 and body["entries_truncated"] is True
+    assert body["total_entries"] == 3  # statistics are never capped
+
+
+# --- the optional redact field -------------------------------------------------
+
+def test_redact_false_returns_real_addresses_in_result_and_report(client):
+    created = upload(client, fields={"redact": "false"})
+    body = created.json()
+
+    assert created.status_code == 201
+    assert body["redacted"] is False
+    assert MAC in json.dumps(body)
+    assert MAC in client.get("/api/results/" + body["analysis_id"]).text
+    assert MAC in client.get(body["report"]["url"]).text
+
+
+def test_an_empty_redact_field_counts_as_absent_and_masks(client):
+    body = upload(client, fields={"redact": ""}).json()
+
+    assert body["redacted"] is True
+    assert MAC not in json.dumps(body)
+
+
+@pytest.mark.parametrize("value", ["true", "TRUE"])
+def test_redact_true_masks(client, value):
+    body = upload(client, fields={"redact": value}).json()
+
+    assert body["redacted"] is True
+    assert MAC not in json.dumps(body)
+
+
+def test_the_file_name_is_masked_even_with_redact_false(client):
+    body = upload(client, name="capture-" + MAC + ".log", fields={"redact": "false"}).json()
+
+    assert MAC not in body["source"]
+
+
+@pytest.mark.parametrize("value", ["yes", "0", "maybe"])
+def test_invalid_redact_is_a_400_naming_the_field(client, value):
+    response = upload(client, fields={"redact": value})
+
+    assert_error(response, 400, "invalid_request")
+    assert response.json()["error"]["details"] == {"field": "redact"}
+
+
+def test_an_unknown_extra_field_is_ignored(client):
+    assert upload(client, fields={"something_else": "x"}).status_code == 201
+
+
+def test_cors_allows_the_frontends_dev_server_by_default(client):
+    response = client.options(
+        "/api/analyze",
+        headers={
+            "Origin": "http://localhost:8080",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://localhost:8080"

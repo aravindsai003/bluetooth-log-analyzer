@@ -59,7 +59,9 @@ def render_report(
     lines: List[str] = ["# Bluetooth Log Analysis Report", ""]
     lines.append(f"- **Source:** `{_inline(source_name, redact)}`")
     if generated_at is not None:
-        lines.append(f"- **Generated:** {generated_at.strftime('%Y-%m-%d %H:%M:%S')}")
+        # A timezone-aware time (such as UTC from the API) shows its zone name.
+        time_format = "%Y-%m-%d %H:%M:%S" + (" %Z" if generated_at.tzinfo else "")
+        lines.append(f"- **Generated:** {generated_at.strftime(time_format)}")
     lines.append(f"- **Entries analysed:** {summary.total}")
     if summary.first_timestamp is not None:
         lines.append(

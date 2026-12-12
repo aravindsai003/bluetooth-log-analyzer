@@ -77,7 +77,9 @@ def test_collect_journal_with_unit_and_since(fake_run):
     assert command[-2:] == ["--since", "1 hour ago"]
 
 
-@pytest.mark.parametrize("unit", ["", "--all", "-u x", "a b", "x;rm -rf /", "$(id)", "a\nb"])
+@pytest.mark.parametrize(
+    "unit", ["", "--all", "-u x", "a b", "x;rm -rf /", "$(id)", "a\nb", "bluetooth\n"]
+)
 def test_invalid_unit_names_are_rejected_before_running(unit, fake_run):
     fake = fake_run()
 
@@ -87,7 +89,9 @@ def test_invalid_unit_names_are_rejected_before_running(unit, fake_run):
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("since", ["", "--output=x", "-1 day", "today; reboot", "$(id)", "a\nb"])
+@pytest.mark.parametrize(
+    "since", ["", "--output=x", "-1 day", "today; reboot", "$(id)", "a\nb", "today\n"]
+)
 def test_invalid_since_values_are_rejected_before_running(since, fake_run):
     fake = fake_run()
 
