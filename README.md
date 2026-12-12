@@ -211,6 +211,21 @@ variables. The full contract (response shapes, error codes, upload limits, CORS)
 in [docs/api-contract.md](docs/api-contract.md); it is versioned and will not change
 silently.
 
+## Web app
+
+The browser front end lives in `web/` (plain HTML, CSS and JavaScript, no build step;
+details in [web/README.md](web/README.md)). Start the API, then serve the pages:
+
+```bash
+uvicorn src.web.main:app --port 8000        # terminal 1: the analysis API
+python3 -m http.server 8080 -d web          # terminal 2: the pages
+# open http://localhost:8080/?mode=live&api=http://localhost:8000
+```
+
+Without `?mode=live` the app opens in a clearly labelled demo mode that shows recorded
+analysis output instead of calling the API. CI runs the front end's unit tests and its
+browser tests, both in demo mode and against the real API.
+
 ## Project structure
 
 ```
@@ -230,6 +245,7 @@ bluetooth-log-analyzer/
 │   ├── stats.py        # summary statistics
 │   ├── store.py        # in-memory result store with expiry
 │   └── web/            # FastAPI layer: app, upload size limiter, error mapping
+├── web/                # browser front end (by PLANY), see web/README.md
 ├── docs/api-contract.md          # the API contract for the web front end
 ├── tests/              # pytest tests for every module
 ├── .github/workflows/tests.yml   # CI: pytest on Python 3.10, 3.12, 3.13
