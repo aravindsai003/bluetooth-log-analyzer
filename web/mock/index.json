@@ -3,28 +3,28 @@
   "health": "health.json",
   "fixtures": {
     "mock-dmesg": {
-      "analysis_id": "7d62d825793646ee9b31f8f0d4a2e5bd",
+      "analysis_id": "1e2b8ebaa07a44d689e63b861339b738",
       "upload_name": "dmesg_sample.log",
       "report_file": "mock-dmesg.report.md",
-      "content_disposition": "attachment; filename=\"bluetooth-report-7d62d825.md\""
+      "content_disposition": "attachment; filename=\"bluetooth-report-1e2b8eba.md\""
     },
     "mock-journal": {
-      "analysis_id": "9607ececd74740d3b4708606097a4c81",
+      "analysis_id": "46c3372f2c7347deb569159dae97acd6",
       "upload_name": "journal_sample.log",
       "report_file": "mock-journal.report.md",
-      "content_disposition": "attachment; filename=\"bluetooth-report-9607ecec.md\""
+      "content_disposition": "attachment; filename=\"bluetooth-report-46c3372f.md\""
     },
     "mock-journal-json": {
-      "analysis_id": "9d5d6ad72b5b48b2aa2faed95cd2db94",
+      "analysis_id": "e01fe47fee6f44a2a999fe77e88e1714",
       "upload_name": "journal_json_sample.log",
       "report_file": "mock-journal-json.report.md",
-      "content_disposition": "attachment; filename=\"bluetooth-report-9d5d6ad7.md\""
+      "content_disposition": "attachment; filename=\"bluetooth-report-e01fe47f.md\""
     },
     "mock-large": {
-      "analysis_id": "326a837895974bfba5351cff5527706e",
+      "analysis_id": "4e348c87191041aa82997e08fbaadb81",
       "upload_name": "large_sample.log",
       "report_file": "mock-large.report.md",
-      "content_disposition": "attachment; filename=\"bluetooth-report-326a8378.md\""
+      "content_disposition": "attachment; filename=\"bluetooth-report-4e348c87.md\""
     }
   }
 }
