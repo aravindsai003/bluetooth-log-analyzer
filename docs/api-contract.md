@@ -113,7 +113,7 @@ Uploads one log file and analyzes it synchronously.
 | Field | Required | Meaning |
 |---|---|---|
 | `file` | yes | The log file |
-| `redact` | no | `"true"` (default) masks MAC addresses as `<MAC>` in every text value; `"false"` keeps them. Any other value is `400 invalid_request` with `details.field` = `"redact"`. The result's `redacted` field says what was done |
+| `redact` | no | `"true"` (default) masks MAC addresses as `<MAC>` in every text value; `"false"` keeps them. An empty or absent field means the default (`"true"`). Any other value is `400 invalid_request` with `details.field` = `"redact"`. The result's `redacted` field says what was done |
 
 ```bash
 curl -F "file=@sample_logs/dmesg_sample.log" http://localhost:8000/api/analyze

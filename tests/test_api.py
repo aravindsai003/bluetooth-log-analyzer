@@ -448,6 +448,13 @@ def test_redact_false_returns_real_addresses_in_result_and_report(client):
     assert MAC in client.get(body["report"]["url"]).text
 
 
+def test_an_empty_redact_field_counts_as_absent_and_masks(client):
+    body = upload(client, fields={"redact": ""}).json()
+
+    assert body["redacted"] is True
+    assert MAC not in json.dumps(body)
+
+
 @pytest.mark.parametrize("value", ["true", "TRUE"])
 def test_redact_true_masks(client, value):
     body = upload(client, fields={"redact": value}).json()
@@ -462,7 +469,7 @@ def test_the_file_name_is_masked_even_with_redact_false(client):
     assert MAC not in body["source"]
 
 
-@pytest.mark.parametrize("value", ["", "yes", "0", "maybe"])
+@pytest.mark.parametrize("value", ["yes", "0", "maybe"])
 def test_invalid_redact_is_a_400_naming_the_field(client, value):
     response = upload(client, fields={"redact": value})
 
