@@ -1,0 +1,631 @@
+{
+  "schema_version": "1.0",
+  "analysis_id": "326a837895974bfba5351cff5527706e",
+  "generated_at": "2026-12-12T05:51:46Z",
+  "redacted": true,
+  "source": "large_sample.log",
+  "upload": {
+    "size_bytes": 16648,
+    "unrecognised_lines": 2,
+    "truncated_lines": 1
+  },
+  "total_entries": 153,
+  "time_span": {
+    "first": "2026-12-09T06:00:00+0530",
+    "last": "2026-12-09T06:17:23+0530"
+  },
+  "severity_counts": {
+    "ERROR": 10,
+    "WARNING": 6,
+    "INFO": 137
+  },
+  "sources": {
+    "bluetoothd": 151,
+    "(unknown)": 2
+  },
+  "finding_count": 3,
+  "top_problems": [
+    {
+      "message": "Retrying pairing with <MAC>",
+      "severity": "WARNING",
+      "count": 6
+    },
+    {
+      "message": "connect error: Connection refused (<N>) to device <MAC>",
+      "severity": "ERROR",
+      "count": 6
+    },
+    {
+      "message": "Failed to set mode: Failed (<HEX>)",
+      "severity": "ERROR",
+      "count": 4
+    }
+  ],
+  "findings": [
+    {
+      "rule": "connection_refused",
+      "title": "Connection refused or failed",
+      "category": "connection",
+      "severity": "ERROR",
+      "count": 6,
+      "advice": "The remote device rejected or dropped the connection. Check it is powered, in range, not connected elsewhere, and still paired.",
+      "first_seen": {
+        "timestamp": "2026-12-09T06:00:35+0530",
+        "source": "bluetoothd",
+        "message": "connect error: Connection refused (111) to device <MAC>"
+      },
+      "last_seen": {
+        "timestamp": "2026-12-09T06:15:10+0530",
+        "source": "bluetoothd",
+        "message": "connect error: Connection refused (111) to device <MAC>"
+      }
+    },
+    {
+      "rule": "pairing_problem",
+      "title": "Pairing problem",
+      "category": "pairing",
+      "severity": "WARNING",
+      "count": 6,
+      "advice": "Pairing did not complete. Remove the device from both sides ('bluetoothctl remove <MAC>') and pair again.",
+      "first_seen": {
+        "timestamp": "2026-12-09T06:01:17+0530",
+        "source": "bluetoothd",
+        "message": "Retrying pairing with <MAC>"
+      },
+      "last_seen": {
+        "timestamp": "2026-12-09T06:15:52+0530",
+        "source": "bluetoothd",
+        "message": "Retrying pairing with <MAC>"
+      }
+    },
+    {
+      "rule": "set_mode_failed",
+      "title": "Adapter mode change failed",
+      "category": "adapter",
+      "severity": "ERROR",
+      "count": 4,
+      "advice": "The daemon could not power or reconfigure the adapter. Check 'rfkill list', the adapter state in 'bluetoothctl show' and 'systemctl status bluetooth'.",
+      "first_seen": {
+        "timestamp": "2026-12-09T06:02:20+0530",
+        "source": "bluetoothd",
+        "message": "Failed to set mode: Failed (0x03)"
+      },
+      "last_seen": {
+        "timestamp": "2026-12-09T06:16:20+0530",
+        "source": "bluetoothd",
+        "message": "Failed to set mode: Failed (0x03)"
+      }
+    }
+  ],
+  "first_errors": [
+    {
+      "timestamp": "2026-12-09T06:00:35+0530",
+      "source": "bluetoothd",
+      "message": "connect error: Connection refused (111) to device <MAC>"
+    },
+    {
+      "timestamp": "2026-12-09T06:02:20+0530",
+      "source": "bluetoothd",
+      "message": "Failed to set mode: Failed (0x03)"
+    },
+    {
+      "timestamp": "2026-12-09T06:03:30+0530",
+      "source": "bluetoothd",
+      "message": "connect error: Connection refused (111) to device <MAC>"
+    },
+    {
+      "timestamp": "2026-12-09T06:06:25+0530",
+      "source": "bluetoothd",
+      "message": "connect error: Connection refused (111) to device <MAC>"
+    },
+    {
+      "timestamp": "2026-12-09T06:07:00+0530",
+      "source": "bluetoothd",
+      "message": "Failed to set mode: Failed (0x03)"
+    },
+    {
+      "timestamp": "2026-12-09T06:09:20+0530",
+      "source": "bluetoothd",
+      "message": "connect error: Connection refused (111) to device <MAC>"
+    },
+    {
+      "timestamp": "2026-12-09T06:11:40+0530",
+      "source": "bluetoothd",
+      "message": "Failed to set mode: Failed (0x03)"
+    },
+    {
+      "timestamp": "2026-12-09T06:12:15+0530",
+      "source": "bluetoothd",
+      "message": "connect error: Connection refused (111) to device <MAC>"
+    },
+    {
+      "timestamp": "2026-12-09T06:15:10+0530",
+      "source": "bluetoothd",
+      "message": "connect error: Connection refused (111) to device <MAC>"
+    },
+    {
+      "timestamp": "2026-12-09T06:16:20+0530",
+      "source": "bluetoothd",
+      "message": "Failed to set mode: Failed (0x03)"
+    }
+  ],
+  "warnings": [
+    {
+      "code": "truncated_lines",
+      "message": "1 line(s) longer than 4096 characters were truncated.",
+      "count": 1
+    },
+    {
+      "code": "unrecognised_lines",
+      "message": "2 line(s) were not in a recognised log format and were analysed as plain text.",
+      "count": 2
+    },
+    {
+      "code": "invalid_utf8",
+      "message": "Some bytes were not valid UTF-8 and were replaced.",
+      "count": null
+    }
+  ],
+  "entries": [
+    {
+      "timestamp": "2026-12-09T06:00:00+0530",
+      "source": "bluetoothd",
+      "message": "Device event 0 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:00:07+0530",
+      "source": "bluetoothd",
+      "message": "Device event 1 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:00:14+0530",
+      "source": "bluetoothd",
+      "message": "Device event 2 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:00:21+0530",
+      "source": "bluetoothd",
+      "message": "Device event 3 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:00:28+0530",
+      "source": "bluetoothd",
+      "message": "Device event 4 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:00:35+0530",
+      "source": "bluetoothd",
+      "message": "connect error: Connection refused (111) to device <MAC>",
+      "severity": "ERROR",
+      "rules": [
+        "connection_refused"
+      ]
+    },
+    {
+      "timestamp": "2026-12-09T06:00:42+0530",
+      "source": "bluetoothd",
+      "message": "Device event 6 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:00:49+0530",
+      "source": "bluetoothd",
+      "message": "Device event 7 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:00:56+0530",
+      "source": "bluetoothd",
+      "message": "Device event 8 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:01:03+0530",
+      "source": "bluetoothd",
+      "message": "Device event 9 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:01:10+0530",
+      "source": "bluetoothd",
+      "message": "Device event 10 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:01:17+0530",
+      "source": "bluetoothd",
+      "message": "Retrying pairing with <MAC>",
+      "severity": "WARNING",
+      "rules": [
+        "pairing_problem"
+      ]
+    },
+    {
+      "timestamp": "2026-12-09T06:01:24+0530",
+      "source": "bluetoothd",
+      "message": "Device event 12 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:01:31+0530",
+      "source": "bluetoothd",
+      "message": "Device event 13 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:01:38+0530",
+      "source": "bluetoothd",
+      "message": "Device event 14 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:01:45+0530",
+      "source": "bluetoothd",
+      "message": "Device event 15 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:01:52+0530",
+      "source": "bluetoothd",
+      "message": "Device event 16 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:01:59+0530",
+      "source": "bluetoothd",
+      "message": "Device event 17 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:02:06+0530",
+      "source": "bluetoothd",
+      "message": "Device event 18 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:02:13+0530",
+      "source": "bluetoothd",
+      "message": "Device event 19 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:02:20+0530",
+      "source": "bluetoothd",
+      "message": "Failed to set mode: Failed (0x03)",
+      "severity": "ERROR",
+      "rules": [
+        "set_mode_failed"
+      ]
+    },
+    {
+      "timestamp": "2026-12-09T06:02:27+0530",
+      "source": "bluetoothd",
+      "message": "Device event 21 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:02:34+0530",
+      "source": "bluetoothd",
+      "message": "Device event 22 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:02:41+0530",
+      "source": "bluetoothd",
+      "message": "Device event 23 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:02:48+0530",
+      "source": "bluetoothd",
+      "message": "Device event 24 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:02:55+0530",
+      "source": "bluetoothd",
+      "message": "Device event 25 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:03:02+0530",
+      "source": "bluetoothd",
+      "message": "Device event 26 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:03:09+0530",
+      "source": "bluetoothd",
+      "message": "Device event 27 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:03:16+0530",
+      "source": "bluetoothd",
+      "message": "Device event 28 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:03:23+0530",
+      "source": "bluetoothd",
+      "message": "Device event 29 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:03:30+0530",
+      "source": "bluetoothd",
+      "message": "connect error: Connection refused (111) to device <MAC>",
+      "severity": "ERROR",
+      "rules": [
+        "connection_refused"
+      ]
+    },
+    {
+      "timestamp": "2026-12-09T06:03:37+0530",
+      "source": "bluetoothd",
+      "message": "Device event 31 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:03:44+0530",
+      "source": "bluetoothd",
+      "message": "Device event 32 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:03:51+0530",
+      "source": "bluetoothd",
+      "message": "Device event 33 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:03:58+0530",
+      "source": "bluetoothd",
+      "message": "Device event 34 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:04:05+0530",
+      "source": "bluetoothd",
+      "message": "Device event 35 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:04:12+0530",
+      "source": "bluetoothd",
+      "message": "Retrying pairing with <MAC>",
+      "severity": "WARNING",
+      "rules": [
+        "pairing_problem"
+      ]
+    },
+    {
+      "timestamp": "2026-12-09T06:04:19+0530",
+      "source": "bluetoothd",
+      "message": "Device event 37 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:04:26+0530",
+      "source": "bluetoothd",
+      "message": "Device event 38 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:04:33+0530",
+      "source": "bluetoothd",
+      "message": "Device event 39 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": null,
+      "source": null,
+      "message": "this line is not in any known log format",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:04:40+0530",
+      "source": "bluetoothd",
+      "message": "Device event 40 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:04:47+0530",
+      "source": "bluetoothd",
+      "message": "Device event 41 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:04:54+0530",
+      "source": "bluetoothd",
+      "message": "Device event 42 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:05:01+0530",
+      "source": "bluetoothd",
+      "message": "Device event 43 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:05:08+0530",
+      "source": "bluetoothd",
+      "message": "Device event 44 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:05:15+0530",
+      "source": "bluetoothd",
+      "message": "Device event 45 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:05:22+0530",
+      "source": "bluetoothd",
+      "message": "Device event 46 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:05:29+0530",
+      "source": "bluetoothd",
+      "message": "Device event 47 handled",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "2026-12-09T06:06:25+0530",
+      "source": "bluetoothd",
+      "message": "connect error: Connection refused (111) to device <MAC>",
+      "severity": "ERROR",
+      "rules": [
+        "connection_refused"
+      ]
+    },
+    {
+      "timestamp": "2026-12-09T06:07:00+0530",
+      "source": "bluetoothd",
+      "message": "Failed to set mode: Failed (0x03)",
+      "severity": "ERROR",
+      "rules": [
+        "set_mode_failed"
+      ]
+    },
+    {
+      "timestamp": "2026-12-09T06:07:07+0530",
+      "source": "bluetoothd",
+      "message": "Retrying pairing with <MAC>",
+      "severity": "WARNING",
+      "rules": [
+        "pairing_problem"
+      ]
+    },
+    {
+      "timestamp": "2026-12-09T06:09:20+0530",
+      "source": "bluetoothd",
+      "message": "connect error: Connection refused (111) to device <MAC>",
+      "severity": "ERROR",
+      "rules": [
+        "connection_refused"
+      ]
+    },
+    {
+      "timestamp": "2026-12-09T06:10:02+0530",
+      "source": "bluetoothd",
+      "message": "Retrying pairing with <MAC>",
+      "severity": "WARNING",
+      "rules": [
+        "pairing_problem"
+      ]
+    },
+    {
+      "timestamp": "2026-12-09T06:11:40+0530",
+      "source": "bluetoothd",
+      "message": "Failed to set mode: Failed (0x03)",
+      "severity": "ERROR",
+      "rules": [
+        "set_mode_failed"
+      ]
+    },
+    {
+      "timestamp": "2026-12-09T06:12:15+0530",
+      "source": "bluetoothd",
+      "message": "connect error: Connection refused (111) to device <MAC>",
+      "severity": "ERROR",
+      "rules": [
+        "connection_refused"
+      ]
+    },
+    {
+      "timestamp": "2026-12-09T06:12:57+0530",
+      "source": "bluetoothd",
+      "message": "Retrying pairing with <MAC>",
+      "severity": "WARNING",
+      "rules": [
+        "pairing_problem"
+      ]
+    },
+    {
+      "timestamp": "2026-12-09T06:15:10+0530",
+      "source": "bluetoothd",
+      "message": "connect error: Connection refused (111) to device <MAC>",
+      "severity": "ERROR",
+      "rules": [
+        "connection_refused"
+      ]
+    },
+    {
+      "timestamp": "2026-12-09T06:15:52+0530",
+      "source": "bluetoothd",
+      "message": "Retrying pairing with <MAC>",
+      "severity": "WARNING",
+      "rules": [
+        "pairing_problem"
+      ]
+    },
+    {
+      "timestamp": "2026-12-09T06:16:20+0530",
+      "source": "bluetoothd",
+      "message": "Failed to set mode: Failed (0x03)",
+      "severity": "ERROR",
+      "rules": [
+        "set_mode_failed"
+      ]
+    }
+  ],
+  "entries_total": 153,
+  "entries_truncated": true,
+  "report": {
+    "available": true,
+    "format": "markdown",
+    "filename": "bluetooth-report-326a8378.md",
+    "url": "/api/results/326a837895974bfba5351cff5527706e/report"
+  }
+}

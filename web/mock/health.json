@@ -1,0 +1,12 @@
+{
+  "status": "ok",
+  "version": "1.0",
+  "rule_count": 9,
+  "limits": {
+    "max_upload_bytes": 5242880,
+    "max_line_length": 4096,
+    "max_result_entries": 2000,
+    "max_stored_results": 100,
+    "result_ttl_seconds": 3600
+  }
+}

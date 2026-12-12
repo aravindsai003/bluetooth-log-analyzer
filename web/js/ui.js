@@ -1,0 +1,151 @@
+// Small DOM helpers shared by all views. Everything goes through textContent /
+// text nodes, never innerHTML, so log messages can never inject markup.
+
+export function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value == null || value === false) continue;
+    if (key === 'class') el.className = value;
+    else if (key === 'text') el.textContent = value;
+    else if (key === 'dataset') Object.assign(el.dataset, value);
+    else if (key.startsWith('on') && typeof value === 'function') el.addEventListener(key.slice(2).toLowerCase(), value);
+    else if (value === true) el.setAttribute(key, '');
+    else el.setAttribute(key, String(value));
+  }
+  for (const child of children.flat()) {
+    if (child == null || child === false) continue;
+    el.append(child.nodeType ? child : document.createTextNode(String(child)));
+  }
+  return el;
+}
+
+export function clear(el) {
+  el.replaceChildren();
+  return el;
+}
+
+export function severityBadge(severity) {
+  const label = severity || 'UNKNOWN';
+  return h('span', { class: `badge sev-${label.toLowerCase()}`, text: label });
+}
+
+export function originBadge(origin) {
+  return origin === 'mock'
+    ? h('span', { class: 'badge origin-mock', title: 'Bundled sample fixture, not a real analysis', text: 'MOCK DATA' })
+    : h('span', { class: 'badge origin-live', title: 'Returned by the backend', text: 'LIVE' });
+}
+
+/** Loading / empty / error panel. `actions` is an array of elements. */
+export function stateBox({ kind = 'empty', title, text, detail, actions = [] }) {
+  return h(
+    'div',
+    { class: `state-box state-${kind}`, role: kind === 'error' ? 'alert' : 'status' },
+    kind === 'loading' ? h('div', { class: 'spinner', 'aria-hidden': 'true' }) : null,
+    title ? h('h3', { text: title }) : null,
+    text ? h('p', { text }) : null,
+    detail ? h('p', { class: 'state-detail', text: detail }) : null,
+    actions.length ? h('div', { class: 'state-actions' }, actions) : null,
+  );
+}
+
+export function button(label, { onClick, kind = 'secondary', disabled = false, type = 'button', id } = {}) {
+  return h('button', { class: `btn btn-${kind}`, type, onClick, disabled, id, text: label });
+}
+
+export function formatDateTime(iso) {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return String(iso);
+  return date.toLocaleString();
+}
+
+export function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// Titles for the backend's stable error codes (docs/api-contract.md section 5).
+// The text shown to the user is always the backend's own error.message.
+const CODE_TITLES = {
+  missing_file: 'No file received',
+  empty_file: 'The file is empty',
+  invalid_request: 'The request was not understood',
+  file_too_large: 'File too large',
+  unsupported_file_content: 'Not a plain-text log',
+  not_found: 'Analysis not found',
+  method_not_allowed: 'Request not allowed',
+  internal_error: 'The backend hit an internal error',
+};
+
+export function describeError(error) {
+  if (error && error.name === 'ApiError') {
+    let title = (error.code && CODE_TITLES[error.code]) || errorTitle(error.kind);
+    if (error.code === 'not_found') title = 'This analysis has expired';
+    let detail = error.detail || undefined;
+    if (error.code === 'file_too_large' && Number.isFinite(error.details?.max_bytes)) {
+      detail = `The backend accepts files up to ${formatBytes(error.details.max_bytes)}.`;
+    }
+    if (!detail && error.status && error.kind === 'http') detail = `HTTP ${error.status}${error.code ? ` · ${error.code}` : ''}`;
+    if (!detail && error.url && error.kind !== 'http') detail = error.url;
+    return { title, text: error.message, detail };
+  }
+  return { title: 'Something went wrong', text: String((error && error.message) || error) };
+}
+
+function errorTitle(kind) {
+  return (
+    {
+      network: 'Backend unreachable',
+      timeout: 'Backend timed out',
+      http: 'Backend returned an error',
+      invalid_response: 'Unexpected response from backend',
+      bad_request: 'Request could not be sent',
+    }[kind] || 'Something went wrong'
+  );
+}
+
+/** Notes from result.warnings[] (truncated_lines, unrecognised_lines, invalid_utf8, ...). null when none. */
+export function warningsBox(view) {
+  if (!view.warnings.length) return null;
+  return h(
+    'div',
+    { class: 'notice notice-warn', id: 'upload-warnings', role: 'note' },
+    h('strong', { text: view.warnings.length === 1 ? 'Note about this upload' : 'Notes about this upload' }),
+    h('ul', {}, view.warnings.map((w) => h('li', { dataset: { code: w.code }, text: w.message }))),
+  );
+}
+
+/** Visible when the backend returned fewer entries than the log has. null otherwise. */
+export function truncationNotice(view, summary) {
+  if (!summary) return null;
+  return h(
+    'div',
+    { class: 'notice notice-warn', id: 'truncation-notice', role: 'note' },
+    h('strong', { text: `${summary} ` }),
+    'This affects only the entries table and the charts built from entries (errors and warnings by source, event timeline). ' +
+      'Severity counts, statistics, findings, repeated problems and the report always cover the whole log.',
+  );
+}
+
+/** Whether MAC addresses were masked in this result. */
+export function redactionBadge(view) {
+  if (view.redacted === null) return null;
+  return view.redacted
+    ? h('span', { class: 'badge redact-on', title: 'MAC addresses are shown as <MAC>', text: 'MACs masked' })
+    : h('span', { class: 'badge redact-off', title: 'This result contains real MAC addresses. Treat it as sensitive.', text: 'MACs NOT masked' });
+}
+
+export function downloadText(filename, text, type = 'text/plain') {
+  const blob = new Blob([text], { type: `${type};charset=utf-8` });
+  const url = URL.createObjectURL(blob);
+  const link = h('a', { href: url, download: filename });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function safeFilePart(text) {
+  return String(text || 'analysis').replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 60);
+}
