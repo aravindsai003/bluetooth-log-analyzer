@@ -1,0 +1,237 @@
+{
+  "source": "dmesg_sample.log",
+  "generated_at": "2026-12-11T05:36:32",
+  "redacted": true,
+  "total_entries": 12,
+  "time_span": {
+    "first": "3.512345",
+    "last": "25.000001"
+  },
+  "severity_counts": {
+    "ERROR": 3,
+    "WARNING": 2,
+    "INFO": 7
+  },
+  "sources": {
+    "Bluetooth": 11,
+    "NET": 1
+  },
+  "findings": [
+    {
+      "rule": "hci_command_timeout",
+      "title": "HCI command timeout",
+      "category": "hci",
+      "severity": "ERROR",
+      "count": 1,
+      "advice": "The controller stopped answering HCI commands. Check the adapter firmware and USB power management (try a different port, 'usbcore.autosuspend=-1'), then reload the driver.",
+      "first_seen": {
+        "timestamp": "12.883301",
+        "source": "Bluetooth",
+        "message": "hci0: command 0x0c03 tx timeout"
+      },
+      "last_seen": {
+        "timestamp": "12.883301",
+        "source": "Bluetooth",
+        "message": "hci0: command 0x0c03 tx timeout"
+      }
+    },
+    {
+      "rule": "hci_opcode_failed",
+      "title": "HCI opcode failed",
+      "category": "hci",
+      "severity": "ERROR",
+      "count": 1,
+      "advice": "A specific HCI command was rejected or timed out (-110 means timeout). Note the opcode and compare it with the Bluetooth specification and the vendor firmware notes.",
+      "first_seen": {
+        "timestamp": "14.901122",
+        "source": "Bluetooth",
+        "message": "hci0: Opcode 0x0c03 failed: -110"
+      },
+      "last_seen": {
+        "timestamp": "14.901122",
+        "source": "Bluetooth",
+        "message": "hci0: Opcode 0x0c03 failed: -110"
+      }
+    },
+    {
+      "rule": "firmware_load_failure",
+      "title": "Firmware load failure",
+      "category": "firmware",
+      "severity": "ERROR",
+      "count": 1,
+      "advice": "The kernel could not load adapter firmware. Install or update 'linux-firmware' and check the file named in the message exists under /lib/firmware.",
+      "first_seen": {
+        "timestamp": "4.220114",
+        "source": "Bluetooth",
+        "message": "hci0: Direct firmware load for intel/ibt-19-0-4.sfi failed with error -2"
+      },
+      "last_seen": {
+        "timestamp": "4.220114",
+        "source": "Bluetooth",
+        "message": "hci0: Direct firmware load for intel/ibt-19-0-4.sfi failed with error -2"
+      }
+    },
+    {
+      "rule": "controller_reset",
+      "title": "Controller reset or hardware error",
+      "category": "controller",
+      "severity": "WARNING",
+      "count": 2,
+      "advice": "The controller was reset or reported a hardware error. This is often recovery from an earlier failure: look at the entries just before it.",
+      "first_seen": {
+        "timestamp": "20.004455",
+        "source": "Bluetooth",
+        "message": "hci0: Retrying controller reset"
+      },
+      "last_seen": {
+        "timestamp": "22.310987",
+        "source": "Bluetooth",
+        "message": "hci0: Controller reset complete"
+      }
+    }
+  ],
+  "top_problems": [
+    {
+      "message": "hci0: Direct firmware load for intel/ibt-<N>-<N>-<N>.sfi failed with error -<N>",
+      "severity": "ERROR",
+      "count": 1
+    },
+    {
+      "message": "hci0: Opcode <HEX> failed: -<N>",
+      "severity": "ERROR",
+      "count": 1
+    },
+    {
+      "message": "hci0: Retrying controller reset",
+      "severity": "WARNING",
+      "count": 1
+    },
+    {
+      "message": "hci0: Warning: firmware version is older than expected",
+      "severity": "WARNING",
+      "count": 1
+    },
+    {
+      "message": "hci0: command <HEX> tx timeout",
+      "severity": "ERROR",
+      "count": 1
+    }
+  ],
+  "first_errors": [
+    {
+      "timestamp": "4.220114",
+      "source": "Bluetooth",
+      "message": "hci0: Direct firmware load for intel/ibt-19-0-4.sfi failed with error -2"
+    },
+    {
+      "timestamp": "12.883301",
+      "source": "Bluetooth",
+      "message": "hci0: command 0x0c03 tx timeout"
+    },
+    {
+      "timestamp": "14.901122",
+      "source": "Bluetooth",
+      "message": "hci0: Opcode 0x0c03 failed: -110"
+    }
+  ],
+  "_mock": true,
+  "_mock_note": "MOCK DATA. Fields marked REQUESTED are not yet confirmed by the backend.",
+  "schema_version": 1,
+  "analysis_id": "mock-dmesg",
+  "entries": [
+    {
+      "timestamp": "3.512345",
+      "source": "Bluetooth",
+      "message": "Core ver 2.22",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "3.512367",
+      "source": "NET",
+      "message": "Registered PF_BLUETOOTH protocol family",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "3.512369",
+      "source": "Bluetooth",
+      "message": "HCI device and connection manager initialized",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "3.512377",
+      "source": "Bluetooth",
+      "message": "HCI socket layer initialized",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "4.101820",
+      "source": "Bluetooth",
+      "message": "hci0: Bootloader revision 0.4 build 0 week 30 2018",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "4.150002",
+      "source": "Bluetooth",
+      "message": "hci0: Warning: firmware version is older than expected",
+      "severity": "WARNING",
+      "rules": []
+    },
+    {
+      "timestamp": "4.220114",
+      "source": "Bluetooth",
+      "message": "hci0: Direct firmware load for intel/ibt-19-0-4.sfi failed with error -2",
+      "severity": "ERROR",
+      "rules": [
+        "firmware_load_failure"
+      ]
+    },
+    {
+      "timestamp": "12.883301",
+      "source": "Bluetooth",
+      "message": "hci0: command 0x0c03 tx timeout",
+      "severity": "ERROR",
+      "rules": [
+        "hci_command_timeout"
+      ]
+    },
+    {
+      "timestamp": "14.901122",
+      "source": "Bluetooth",
+      "message": "hci0: Opcode 0x0c03 failed: -110",
+      "severity": "ERROR",
+      "rules": [
+        "hci_opcode_failed"
+      ]
+    },
+    {
+      "timestamp": "20.004455",
+      "source": "Bluetooth",
+      "message": "hci0: Retrying controller reset",
+      "severity": "WARNING",
+      "rules": [
+        "controller_reset"
+      ]
+    },
+    {
+      "timestamp": "22.310987",
+      "source": "Bluetooth",
+      "message": "hci0: Controller reset complete",
+      "severity": "INFO",
+      "rules": [
+        "controller_reset"
+      ]
+    },
+    {
+      "timestamp": "25.000001",
+      "source": "Bluetooth",
+      "message": "MGMT ver 1.22",
+      "severity": "INFO",
+      "rules": []
+    }
+  ]
+}
