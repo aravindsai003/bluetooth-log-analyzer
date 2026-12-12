@@ -1,7 +1,14 @@
 {
-  "source": "journal_json_sample.log",
-  "generated_at": "2026-12-11T05:36:32",
+  "schema_version": "1.0",
+  "analysis_id": "9d5d6ad72b5b48b2aa2faed95cd2db94",
+  "generated_at": "2026-12-12T05:51:46Z",
   "redacted": true,
+  "source": "journal_json_sample.log",
+  "upload": {
+    "size_bytes": 1100,
+    "unrecognised_lines": 0,
+    "truncated_lines": 0
+  },
   "total_entries": 7,
   "time_span": {
     "first": "2025-12-10T01:20:00+0000",
@@ -15,6 +22,24 @@
   "sources": {
     "bluetoothd": 7
   },
+  "finding_count": 3,
+  "top_problems": [
+    {
+      "message": "Battery Provider Manager is deprecated",
+      "severity": "WARNING",
+      "count": 1
+    },
+    {
+      "message": "Failed to set mode: Failed (<HEX>)",
+      "severity": "ERROR",
+      "count": 1
+    },
+    {
+      "message": "connect error: Connection refused (<N>)",
+      "severity": "ERROR",
+      "count": 1
+    }
+  ],
   "findings": [
     {
       "rule": "connection_refused",
@@ -71,23 +96,6 @@
       }
     }
   ],
-  "top_problems": [
-    {
-      "message": "Battery Provider Manager is deprecated",
-      "severity": "WARNING",
-      "count": 1
-    },
-    {
-      "message": "Failed to set mode: Failed (<HEX>)",
-      "severity": "ERROR",
-      "count": 1
-    },
-    {
-      "message": "connect error: Connection refused (<N>)",
-      "severity": "ERROR",
-      "count": 1
-    }
-  ],
   "first_errors": [
     {
       "timestamp": "2025-12-10T01:22:00+0000",
@@ -100,10 +108,7 @@
       "message": "connect error: Connection refused (111)"
     }
   ],
-  "_mock": true,
-  "_mock_note": "MOCK DATA. Fields marked REQUESTED are not yet confirmed by the backend.",
-  "schema_version": 1,
-  "analysis_id": "mock-journal-json",
+  "warnings": [],
   "entries": [
     {
       "timestamp": "2025-12-10T01:20:00+0000",
@@ -156,9 +161,17 @@
     {
       "timestamp": "2025-12-10T01:26:00+0000",
       "source": "bluetoothd",
-      "message": "ok \ufffd",
+      "message": "ok �",
       "severity": "INFO",
       "rules": []
     }
-  ]
+  ],
+  "entries_total": 7,
+  "entries_truncated": false,
+  "report": {
+    "available": true,
+    "format": "markdown",
+    "filename": "bluetooth-report-9d5d6ad7.md",
+    "url": "/api/results/9d5d6ad72b5b48b2aa2faed95cd2db94/report"
+  }
 }

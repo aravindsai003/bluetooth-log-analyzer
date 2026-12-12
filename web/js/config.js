@@ -5,19 +5,23 @@
 //   2. localStorage (set from the Settings dialog)
 //   3. DEFAULTS below
 //
-// Default mode is "mock" until Account 1 confirms the API contract.
+// Default mode is "mock": bundled fixtures that are real backend output
+// recorded earlier (see web/dev/make_mock_fixtures.py), clearly labelled MOCK.
 
 export const DEFAULTS = Object.freeze({
   mode: 'mock', // 'mock' | 'live'
   apiBase: '', // '' = same origin as this page (use when the backend serves web/)
 });
 
-// Client-side upload checks. The backend limit is NOT confirmed yet; these are
-// conservative placeholders and must be aligned with Account 1.
-export const LIMITS = Object.freeze({
-  maxBytes: 10 * 1024 * 1024,
-  extensions: ['.log', '.txt', '.json', '.jsonl', '.out'],
-});
+// Used only until GET /api/health has answered (or when it cannot be reached).
+// The real limit is limits.max_upload_bytes from the backend; the backend
+// enforces it either way.
+export const FALLBACK_MAX_UPLOAD_BYTES = 5_242_880; // 5 MiB
+
+// Extensions we expect for log files. This is only a convenience hint: the
+// backend validates file CONTENT, not the name, so an unusual extension never
+// blocks an upload (see validateFile in upload.js).
+export const COMMON_EXTENSIONS = Object.freeze(['.log', '.txt', '.json', '.jsonl', '.out']);
 
 export const TIMEOUTS_MS = Object.freeze({
   health: 8000,

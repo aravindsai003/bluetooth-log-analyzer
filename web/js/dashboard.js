@@ -2,8 +2,8 @@
 // Every number comes from the current analysis; with none loaded, nothing is shown.
 
 import { forgetLast, lastAnalysisId, loadAnalysis, state } from './state.js';
-import { button, clear, describeError, formatDateTime, h, originBadge, severityBadge, stateBox } from './ui.js';
-import { categoryLabel } from './model.js';
+import { button, clear, describeError, formatBytes, formatDateTime, h, originBadge, redactionBadge, severityBadge, stateBox, truncationNotice, warningsBox } from './ui.js';
+import { categoryLabel, truncationSummary } from './model.js';
 
 function statCard(label, value, tone, hint) {
   return h(
@@ -27,6 +27,7 @@ export function renderDashboard(container) {
   if (state.error) {
     const { title, text, detail } = describeError(state.error);
     const id = lastAnalysisId();
+    const gone = state.error?.code === 'not_found'; // expired: retrying cannot help
     container.append(
       stateBox({
         kind: 'error',
@@ -34,7 +35,8 @@ export function renderDashboard(container) {
         text,
         detail,
         actions: [
-          id ? button('Retry', { kind: 'primary', onClick: () => loadAnalysis(id).catch(() => {}) }) : null,
+          gone ? h('a', { class: 'btn btn-primary', href: '#/upload', text: 'Upload the log again' }) : null,
+          !gone && id ? button('Retry', { kind: 'primary', onClick: () => loadAnalysis(id).catch(() => {}) }) : null,
           button('Forget last analysis', { onClick: forgetLast }),
         ].filter(Boolean),
       }),
@@ -72,6 +74,7 @@ export function renderDashboard(container) {
     ['Generated', formatDateTime(view.generatedAt)],
     ['Time span', view.timeSpan.first ? `${view.timeSpan.first}  →  ${view.timeSpan.last}` : '—'],
     ['MAC addresses', view.redacted === null ? 'unknown' : view.redacted ? 'masked' : 'NOT masked'],
+    ['Upload', view.upload.sizeBytes === null ? '—' : formatBytes(view.upload.sizeBytes)],
     ['Analysis id', view.id ?? '—'],
   ];
 
@@ -95,8 +98,10 @@ export function renderDashboard(container) {
     h(
       'section',
       { class: 'panel', 'aria-labelledby': 'latest-title' },
-      h('div', { class: 'panel-head' }, h('h2', { id: 'latest-title', text: 'Latest analysis' }), originBadge(view.origin)),
-      view.mockNote ? h('p', { class: 'mock-note', text: view.mockNote }) : null,
+      h('div', { class: 'panel-head' }, h('h2', { id: 'latest-title', text: 'Latest analysis' }), h('span', { class: 'badges' }, originBadge(view.origin), redactionBadge(view))),
+      view.origin === 'mock' ? h('p', { class: 'mock-note', text: 'MOCK DATA: a recorded sample analysis (real backend output from an earlier run), not your log.' }) : null,
+      truncationNotice(view, truncationSummary(view)),
+      warningsBox(view),
       h('dl', { class: 'kv' }, summaryRows.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: String(v) })])),
       h('h3', { text: 'Detected issues' }),
       issues,
@@ -107,7 +112,7 @@ export function renderDashboard(container) {
         h('a', { class: 'btn btn-secondary', href: '#/results', text: 'Browse log entries' }),
         h('a', { class: 'btn btn-secondary', href: '#/reports', text: 'View report' }),
       ),
-      h('p', { class: 'muted small', text: 'The backend has no analysis-history endpoint, so “latest” means the last analysis opened in this browser.' }),
+      h('p', { class: 'muted small', text: 'The backend has no analysis-history endpoint, and results expire after a while, so “latest” means the last analysis opened in this browser.' }),
     ),
   );
 }

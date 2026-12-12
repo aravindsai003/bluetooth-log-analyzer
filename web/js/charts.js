@@ -2,9 +2,9 @@
 // All data comes from the current analysis; where the returned data cannot
 // support a chart, the card says so instead of drawing something misleading.
 
-import { buildTimeline, categoryDistribution, problemsBySource } from './model.js';
+import { buildTimeline, categoryDistribution, problemsBySource, truncationSummary } from './model.js';
 import { state } from './state.js';
-import { clear, describeError, h, originBadge, stateBox } from './ui.js';
+import { clear, describeError, h, originBadge, stateBox, truncationNotice } from './ui.js';
 
 export const SEVERITY_COLORS = { ERROR: '#ef6b6b', WARNING: '#f2b84b', INFO: '#6aa9f4' };
 const CATEGORY_COLORS = ['#6aa9f4', '#b48ef5', '#4fd1b0', '#f2b84b', '#ef6b6b', '#8fd14f', '#f58ec5', '#9aa4b2'];
@@ -14,6 +14,12 @@ let instances = [];
 export function destroyCharts() {
   for (const chart of instances) chart.destroy();
   instances = [];
+}
+
+function entriesNote(view) {
+  return view.entriesTruncated
+    ? `Built from the ${view.entries.length.toLocaleString('en-US')} of ${view.entriesTotal.toLocaleString('en-US')} entries returned.`
+    : '';
 }
 
 function chartCard(title, note) {
@@ -94,6 +100,8 @@ export function renderCharts(container) {
   container.append(
     h('div', { class: 'view-sub' }, h('span', { class: 'muted', text: view.source }), originBadge(view.origin)),
   );
+  const notice = truncationNotice(view, truncationSummary(view));
+  if (notice) container.append(notice);
   const grid = h('div', { class: 'chart-grid' });
   container.append(grid);
 
@@ -144,13 +152,11 @@ export function renderCharts(container) {
 
   // 3. Errors and warnings per source (needs the entries array)
   {
-    const { supported, rows } = problemsBySource(view);
-    if (!supported) {
-      grid.append(unsupported('Errors and warnings by source', 'The backend response has no full entries list (see API_CONTRACT.md).'));
-    } else if (rows.length === 0) {
-      grid.append(unsupported('Errors and warnings by source', 'This log has no errors or warnings.'));
+    const { rows } = problemsBySource(view);
+    if (rows.length === 0) {
+      grid.append(unsupported('Errors and warnings by source', view.entriesTruncated ? 'None of the returned entries is an error or warning.' : 'This log has no errors or warnings.'));
     } else {
-      const { card, canvas } = chartCard('Errors and warnings by source');
+      const { card, canvas } = chartCard('Errors and warnings by source', entriesNote(view));
       grid.append(card);
       draw(
         canvas,
@@ -181,7 +187,7 @@ export function renderCharts(container) {
     if (!timeline.supported) {
       grid.append(unsupported('Event timeline', timeline.reason));
     } else {
-      const { card, canvas } = chartCard('Event timeline', `Events per ${timeline.bucketName} (UTC)${timeline.skipped ? ` · ${timeline.skipped} entries without a timestamp omitted` : ''}`);
+      const { card, canvas } = chartCard('Event timeline', `Events per ${timeline.bucketName} (UTC)${timeline.skipped ? ` · ${timeline.skipped} entries without a timestamp omitted` : ''}${entriesNote(view) ? ` · ${entriesNote(view)}` : ''}`);
       card.classList.add('wide');
       grid.append(card);
       draw(

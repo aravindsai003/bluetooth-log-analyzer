@@ -1,8 +1,8 @@
 // Results view: searchable, filterable, sortable table of log entries.
 
-import { categoriesIn, categoryLabel, filterEntries, SEVERITIES, sortEntries } from './model.js';
+import { categoriesIn, categoryLabel, filterEntries, SEVERITIES, sortEntries, truncationSummary } from './model.js';
 import { state } from './state.js';
-import { clear, describeError, h, originBadge, severityBadge, stateBox } from './ui.js';
+import { clear, describeError, h, originBadge, redactionBadge, severityBadge, stateBox, truncationNotice, warningsBox } from './ui.js';
 
 const PAGE = 200;
 
@@ -50,16 +50,11 @@ export function renderResults(container) {
       { class: 'view-sub' },
       h('span', { class: 'muted', text: view.source }),
       originBadge(view.origin),
+      redactionBadge(view),
     ),
+    truncationNotice(view, truncationSummary(view)),
+    warningsBox(view),
   );
-
-  if (!view.entriesComplete) {
-    container.append(
-      h('div', { class: 'notice', id: 'partial-notice', role: 'note' },
-        h('strong', { text: 'Partial data. ' }),
-        'The backend response has no full entries list, so only the first error entries it returned are shown. Warnings, info events and categories per line need the entries array requested in API_CONTRACT.md.'),
-    );
-  }
 
   const search = h('input', {
     type: 'search',
@@ -102,7 +97,7 @@ export function renderResults(container) {
       id: 'category-filter',
       class: 'input',
       'aria-label': 'Filter by category',
-      disabled: !view.entriesComplete || categories.length === 0,
+      disabled: categories.length === 0,
       onChange: (event) => {
         f.category = event.target.value;
         shown = PAGE;
@@ -160,7 +155,7 @@ export function renderResults(container) {
 
   function drawTable() {
     const filtered = sortEntries(filterEntries(view.entries, f), f.sortKey, f.sortDir);
-    counter.textContent = `Showing ${Math.min(shown, filtered.length)} of ${filtered.length} matching entries (${view.entries.length} loaded).`;
+    counter.textContent = `Showing ${Math.min(shown, filtered.length)} of ${filtered.length} matching entries (${view.entries.length} loaded${view.entriesTruncated ? ` of ${view.entriesTotal.toLocaleString('en-US')} in the log` : ''}).`;
     clear(tableHost);
 
     if (view.entries.length === 0) {

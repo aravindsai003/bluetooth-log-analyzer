@@ -3,7 +3,7 @@
 
 import { categoryLabel } from './model.js';
 import { state } from './state.js';
-import { clear, describeError, h, originBadge, severityBadge, stateBox } from './ui.js';
+import { clear, describeError, h, originBadge, redactionBadge, severityBadge, stateBox, warningsBox } from './ui.js';
 
 function entryLine(entry) {
   if (!entry) return '—';
@@ -13,7 +13,7 @@ function entryLine(entry) {
 }
 
 function findingCard(finding, view) {
-  const canJump = view.entriesComplete && finding.category;
+  const canJump = Boolean(finding.category);
   return h(
     'article',
     { class: 'finding', dataset: { rule: finding.rule } },
@@ -76,7 +76,8 @@ export function renderDiagnostics(container) {
   }
 
   container.append(
-    h('div', { class: 'view-sub' }, h('span', { class: 'muted', text: view.source }), originBadge(view.origin)),
+    h('div', { class: 'view-sub' }, h('span', { class: 'muted', text: view.source }), originBadge(view.origin), redactionBadge(view)),
+    warningsBox(view),
   );
 
   if (view.findings.length === 0) {

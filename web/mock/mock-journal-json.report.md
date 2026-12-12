@@ -1,9 +1,7 @@
-> MOCK REPORT: generated offline from a sample log for frontend development.
-
 # Bluetooth Log Analysis Report
 
 - **Source:** `journal_json_sample.log`
-- **Generated:** 2026-12-11 05:36:32
+- **Generated:** 2026-12-12 05:51:46 UTC
 - **Entries analysed:** 7
 - **Time span:** `2025-12-10T01:20:00+0000` to `2025-12-10T01:26:00+0000`
 

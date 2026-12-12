@@ -1,36 +1,40 @@
 // Upload view: pick or drop one log file, validate it, send it to the backend,
-// then load the analysis it produced.
+// and show the analysis the backend returns.
 
 import { analyze } from './api.js';
-import { LIMITS } from './config.js';
-import { getConfig } from './config.js';
-import { loadAnalysis } from './state.js';
+import { COMMON_EXTENSIONS, getConfig } from './config.js';
+import { adoptResult, maxUploadBytes } from './state.js';
 import { button, clear, describeError, formatBytes, h, originBadge, stateBox } from './ui.js';
 
 /**
- * Client-side validation only; the backend must validate again.
- * @returns {{ok: true} | {ok: false, error: string}}
+ * Client-side checks only; the backend validates again (size while streaming,
+ * and the file CONTENT, not its name). The extension is a convenience: an
+ * unusual one produces a hint, never a rejection.
+ *
+ * @param {{name: string, size: number}} file
+ * @param {{maxBytes: number}} limits  maxBytes is limits.max_upload_bytes from GET /api/health
+ * @returns {{ok: true, hint?: string} | {ok: false, error: string}}
  */
-export function validateFile(file, limits = LIMITS) {
+export function validateFile(file, limits) {
   if (!file) return { ok: false, error: 'No file selected.' };
+  if (file.size === 0) return { ok: false, error: 'The file is empty.' };
+  if (file.size > limits.maxBytes) {
+    return { ok: false, error: `The file is ${formatBytes(file.size)}; the backend accepts files up to ${formatBytes(limits.maxBytes)}.` };
+  }
   const name = String(file.name || '');
   const dot = name.lastIndexOf('.');
   const ext = dot >= 0 ? name.slice(dot).toLowerCase() : '';
-  if (!limits.extensions.includes(ext)) {
+  if (!COMMON_EXTENSIONS.includes(ext)) {
     return {
-      ok: false,
-      error: `Unsupported file type${ext ? ` “${ext}”` : ' (no extension)'}. Allowed: ${limits.extensions.join(', ')}.`,
+      ok: true,
+      hint: `${ext ? `“${ext}” is not a usual log extension` : 'This file has no extension'} (usual: ${COMMON_EXTENSIONS.join(', ')}). That is fine: the backend checks the file content, and rejects it if it is not a plain-text log.`,
     };
-  }
-  if (file.size === 0) return { ok: false, error: 'The file is empty.' };
-  if (file.size > limits.maxBytes) {
-    return { ok: false, error: `The file is ${formatBytes(file.size)}; the limit is ${formatBytes(limits.maxBytes)}.` };
   }
   return { ok: true };
 }
 
 // Module-level so the screen survives navigating away and back mid-upload.
-const local = { file: null, validation: null, phase: 'idle', error: null, redact: true, analysisId: null, origin: null };
+const local = { file: null, validation: null, phase: 'idle', error: null, redact: true, origin: null };
 let rerender = () => {};
 
 async function startAnalysis() {
@@ -39,12 +43,9 @@ async function startAnalysis() {
   local.error = null;
   rerender();
   try {
-    const { analysisId, origin } = await analyze(local.file, { redact: local.redact });
-    local.phase = 'loading';
-    rerender();
-    await loadAnalysis(analysisId);
-    local.analysisId = analysisId;
-    local.origin = origin;
+    const result = await analyze(local.file, { redact: local.redact });
+    adoptResult(result);
+    local.origin = result.origin;
     local.phase = 'done';
   } catch (error) {
     local.phase = 'error';
@@ -55,7 +56,7 @@ async function startAnalysis() {
 
 function pick(file) {
   local.file = file;
-  local.validation = validateFile(file);
+  local.validation = validateFile(file, { maxBytes: maxUploadBytes() });
   local.phase = local.validation.ok ? 'ready' : 'error';
   local.error = local.validation.ok ? null : { name: 'ValidationError', message: local.validation.error };
   rerender();
@@ -64,14 +65,13 @@ function pick(file) {
 export function renderUpload(container) {
   rerender = () => renderUpload(container);
   clear(container);
-  const busy = local.phase === 'uploading' || local.phase === 'loading';
+  const busy = local.phase === 'uploading';
   const { mode } = getConfig();
 
   const input = h('input', {
     type: 'file',
     id: 'file-input',
     class: 'visually-hidden',
-    accept: LIMITS.extensions.join(','),
     disabled: busy,
     onChange: (event) => {
       const [file] = event.target.files;
@@ -106,13 +106,13 @@ export function renderUpload(container) {
       },
     },
     h('strong', { text: local.file ? 'Choose a different file' : 'Drag a log file here, or click to browse' }),
-    h('span', { class: 'muted', text: `Allowed: ${LIMITS.extensions.join(', ')} · max ${formatBytes(LIMITS.maxBytes)}` }),
+    h('span', { class: 'muted', id: 'limit-hint', text: `Plain-text UTF-8 logs, up to ${formatBytes(maxUploadBytes())}` }),
   );
 
   container.append(
     h('h1', { class: 'view-title', text: 'Upload log' }),
     mode === 'mock'
-      ? h('p', { class: 'mock-note', text: 'Mock mode: the file is NOT sent anywhere and its contents are ignored. A bundled sample analysis is returned instead: a file name containing “json” gives the full sample, one containing “dmesg” gives the dmesg sample, anything else gives a sample in today’s partial backend shape. Switch to live mode in Settings to analyse the file with the backend.' })
+      ? h('p', { class: 'mock-note', text: 'Mock mode: the file is NOT sent anywhere and its contents are ignored. A recorded sample analysis (real backend output from an earlier run) is returned instead: a file name containing “large” gives a truncated sample with upload warnings, “json” the journal JSON sample, “dmesg” the dmesg sample, anything else the journal sample. Switch to live mode in Settings to analyse the file with the backend.' })
       : null,
     h('section', { class: 'panel' }, input, zone),
   );
@@ -128,6 +128,10 @@ export function renderUpload(container) {
         h('span', { class: 'muted', text: formatBytes(local.file.size) }),
       ),
     );
+  }
+
+  if (local.validation?.ok && local.validation.hint && local.phase !== 'done') {
+    panel.append(h('p', { class: 'muted small', id: 'extension-hint', text: local.validation.hint }));
   }
 
   if (local.phase === 'error' && local.error) {
@@ -147,7 +151,7 @@ export function renderUpload(container) {
     panel.append(
       stateBox({
         kind: 'loading',
-        title: local.phase === 'uploading' ? (mode === 'mock' ? 'Preparing mock analysis…' : 'Uploading and analysing…') : 'Loading results…',
+        title: mode === 'mock' ? 'Preparing mock analysis…' : 'Uploading and analysing…',
         text: 'Large logs can take a while. Keep this tab open.',
       }),
     );
@@ -177,18 +181,23 @@ export function renderUpload(container) {
       'div',
       { class: 'upload-actions' },
       h(
-        'label',
-        { class: 'check' },
-        h('input', {
-          type: 'checkbox',
-          id: 'redact',
-          checked: local.redact,
-          disabled: busy,
-          onChange: (event) => {
-            local.redact = event.target.checked;
-          },
-        }),
-        ' Mask MAC addresses in results (recommended)',
+        'div',
+        {},
+        h(
+          'label',
+          { class: 'check' },
+          h('input', {
+            type: 'checkbox',
+            id: 'redact',
+            checked: local.redact,
+            disabled: busy,
+            onChange: (event) => {
+              local.redact = event.target.checked;
+            },
+          }),
+          ' Mask MAC addresses (default: on)',
+        ),
+        h('p', { class: 'muted small', id: 'redact-help', text: 'Unchecked, the results and the report contain real MAC addresses; do not share them. The uploaded file name is always masked.' }),
       ),
       button('Analyse log', { kind: 'primary', id: 'analyze-btn', disabled: !canStart || busy, onClick: startAnalysis }),
     ),
@@ -197,5 +206,5 @@ export function renderUpload(container) {
 
 /** Test hook: reset module state. */
 export function _resetUploadForTests() {
-  Object.assign(local, { file: null, validation: null, phase: 'idle', error: null, redact: true, analysisId: null, origin: null });
+  Object.assign(local, { file: null, validation: null, phase: 'idle', error: null, redact: true, origin: null });
 }
