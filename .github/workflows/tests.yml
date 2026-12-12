@@ -40,3 +40,29 @@ jobs:
           test "$CODE" = "413"
           python -c "import json; assert json.load(open('big.json'))['error']['code']=='file_too_large'"
           kill $SERVER
+
+  frontend-e2e:
+    name: frontend against the real backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend and browser test dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+      - name: Start the real backend and run the frontend's live browser tests
+        env:
+          # the e2e runner serves web/ on this origin
+          BTLA_CORS_ORIGINS: http://127.0.0.1:8765
+        run: |
+          python -m uvicorn src.web.main:app --port 8000 &
+          SERVER=$!
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8000/api/health && break; sleep 1; done
+          python web/tests/e2e/run_e2e.py --skip-mock --live-url http://127.0.0.1:8000 | tee e2e.log
+          STATUS=${PIPESTATUS[0]}
+          kill $SERVER
+          exit $STATUS
