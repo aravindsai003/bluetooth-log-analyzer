@@ -18,9 +18,11 @@ engineering: Python, Linux, Git, testing and automation.
   syslog-style lines; unrecognised lines are kept, never silently dropped.
 - Severity (ERROR / WARNING / INFO) comes from the **real log priority** when the log has one
   (`journalctl -o json`, `dmesg -x`, `dmesg -r`), with a keyword fallback for plain text logs.
-- Nine built-in failure rules: HCI command timeouts, failed opcodes, firmware
-  load failures, refused connections, pairing problems, adapter mode failures,
-  rfkill blocks, missing adapter, controller resets.
+- 19 built-in failure rules, with wording checked against the Linux kernel and BlueZ
+  source: HCI command and link timeouts, failed opcodes, firmware load failures and
+  timeouts, refused connections and failed profile connections, pairing problems,
+  adapter mode failures, rfkill blocks, missing adapter, controller resets and
+  failed resets, USB transport errors, and more (table below).
 - Summary statistics: counts by severity and source, time span, most repeated
   problems (numbers and MAC addresses are normalised so repeats group).
 - Markdown report or JSON (`--format json`) for other programs;
@@ -132,15 +134,31 @@ For the best results when saving logs yourself, use those same options.
 
 | Rule | Detects |
 |---|---|
-| `hci_command_timeout` | `command 0x.... tx timeout` |
+| `hci_command_timeout` | `command 0x.... tx timeout` (also without the opcode) |
 | `hci_opcode_failed` | `Opcode 0x.... failed` |
-| `firmware_load_failure` | firmware could not be loaded |
+| `firmware_load_failure` | firmware could not be loaded, or timed out (`Firmware loading timeout`, `Device boot timeout`, `FW Download Timeout`) |
 | `connection_refused` | refused / failed connections |
 | `pairing_problem` | pairing retries, timeouts, authentication failures |
 | `set_mode_failed` | `Failed to set mode` |
 | `rfkill_blocked` | adapter soft/hard blocked |
 | `no_adapter` | no controller available |
-| `controller_reset` | controller reset or hardware error |
+| `controller_reset` | controller reset or hardware error (warning) |
+| `controller_not_accepting_commands` | `Controller not accepting commands anymore: ncmd = 0` |
+| `hci_frame_reassembly_failed` | `Frame reassembly failed (-84)`: corrupted HCI transport data |
+| `hci_link_tx_timeout` | `link tx timeout`, `killing stalled connection` |
+| `hci_unexpected_event` | `unexpected event for opcode 0x....` |
+| `usb_transport_error` | `urb ... failed to resubmit`: the adapter's USB link failed |
+| `acl_unknown_handle` | ACL / SCO / ISO data for an unknown connection handle |
+| `profile_connect_failed` | BlueZ `<profile> profile connect failed for <MAC>: <reason>` |
+| `l2cap_data_error` | L2CAP data dropped, no credits, oversized packets |
+| `controller_reset_failed` | a controller reset that failed or timed out (error) |
+| `vendor_command_failed` | vendor commands that failed or timed out (MediaTek `wmt`, Intel `d0 move`, ...) |
+
+The message wording was checked against the kernel's `net/bluetooth` and
+`drivers/bluetooth` and BlueZ source. The tests build their sample lines from the real
+format strings (placeholders filled in); they are not captured logs, so a rule can
+still miss a variant that real hardware prints. Send such a line and the rule can be
+extended.
 
 To add a rule, append a `Rule` to `DEFAULT_RULES` in `src/detectors.py` and add
 a test in `tests/test_detectors.py`.
@@ -187,7 +205,8 @@ curl -OJ http://localhost:8000/api/results/<analysis_id>/report                 
 | GET | `/api/results/{analysis_id}/report` | Download the Markdown report |
 
 Results are kept in memory (100 results, one hour) and uploads are never written
-to disk. MAC addresses are always masked. Settings come from `BTLA_*` environment
+to disk. MAC addresses are masked by default; an upload can opt out with the form
+field `redact=false`. Settings come from `BTLA_*` environment
 variables. The full contract (response shapes, error codes, upload limits, CORS) is
 in [docs/api-contract.md](docs/api-contract.md); it is versioned and will not change
 silently.
