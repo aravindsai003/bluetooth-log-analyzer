@@ -80,7 +80,7 @@ No parameters. Returns `200`:
 {
   "status": "ok",
   "version": "1.0",
-  "rule_count": 9,
+  "rule_count": 19,
   "limits": {
     "max_upload_bytes": 5242880,
     "max_line_length": 4096,
@@ -495,6 +495,16 @@ with a rules file, so treat `rule` and `category` as open sets of strings.
 | `rfkill_blocked` | `adapter` | ERROR | Adapter blocked by rfkill |
 | `no_adapter` | `adapter` | ERROR | No Bluetooth adapter available |
 | `controller_reset` | `controller` | WARNING | Controller reset or hardware error |
+| `controller_not_accepting_commands` | `controller` | ERROR | Controller stopped accepting commands |
+| `hci_frame_reassembly_failed` | `hci` | ERROR | HCI frame reassembly failed |
+| `hci_link_tx_timeout` | `hci` | ERROR | Link transmit timeout (stalled connection) |
+| `hci_unexpected_event` | `hci` | WARNING | Unexpected HCI event |
+| `usb_transport_error` | `adapter` | ERROR | USB transport error |
+| `acl_unknown_handle` | `connection` | WARNING | Data for an unknown connection |
+| `profile_connect_failed` | `connection` | ERROR | Profile connection failed |
+| `l2cap_data_error` | `connection` | WARNING | L2CAP data dropped or rejected |
+| `controller_reset_failed` | `controller` | ERROR | Controller reset failed |
+| `vendor_command_failed` | `controller` | ERROR | Vendor control command failed or timed out |
 
 ## 5. Errors
 
@@ -709,6 +719,7 @@ Optional settings (environment variables):
 |---|---|---|
 | 1.0 | 2026-12-11 | First version of the contract (proposed, awaiting confirmation) |
 | 1.0 | 2026-12-12 | **Draft revised before any client existed**, to match the frontend's proposal (`web/API_CONTRACT.md`): result object flattened (`summary.*` moved to the top level), `created_at` renamed `generated_at`, `source` is now the file name string with the upload facts in `upload`, `entries[]` with `entries_total` and `entries_truncated` added, optional `redact` upload field, `limits.max_result_entries` added to health, ports 8080 added to the default CORS origins. Not a breaking change for anyone: no client had been built against the earlier draft |
+| 1.0 | 2026-12-12 | Compatible: built-in detection rules grew from 9 to 19 (new `rule` names appear in `findings`; `rule_count` in health changes; `controller_reset` no longer reports failed resets, which now come as `controller_reset_failed` with severity `ERROR`). Existing rule names, categories and field shapes are unchanged |
 
 ## 11. Open items to confirm
 

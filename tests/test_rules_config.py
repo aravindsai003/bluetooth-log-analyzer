@@ -53,7 +53,28 @@ def test_default_categories():
         "rfkill_blocked": "adapter",
         "no_adapter": "adapter",
         "controller_reset": "controller",
+        "controller_not_accepting_commands": "controller",
+        "hci_frame_reassembly_failed": "hci",
+        "hci_link_tx_timeout": "hci",
+        "hci_unexpected_event": "hci",
+        "usb_transport_error": "adapter",
+        "acl_unknown_handle": "connection",
+        "profile_connect_failed": "connection",
+        "l2cap_data_error": "connection",
+        "controller_reset_failed": "controller",
+        "vendor_command_failed": "controller",
     }
+
+
+# The web frontend has friendly names for exactly these categories (others are
+# shown prettified, which works but reads worse). Keep built-in rules inside it.
+FRONTEND_KNOWN_CATEGORIES = {
+    "hci", "firmware", "connection", "pairing", "adapter", "controller", "general",
+}
+
+
+def test_builtin_categories_are_ones_the_frontend_has_labels_for():
+    assert {rule.category for rule in DEFAULT_RULES} <= FRONTEND_KNOWN_CATEGORIES
 
 
 def test_old_style_rule_construction_still_works_with_defaults():

@@ -26,6 +26,18 @@ def _entries(*lines):
         ("two 11:22:33:44:55:66 and 77:88:99:AA:BB:CC", f"two {MAC_PLACEHOLDER} and {MAC_PLACEHOLDER}"),
         ("no address here", "no address here"),
         ("too short AA:BB:CC:DD:EE", "too short AA:BB:CC:DD:EE"),
+        # an underscore or other non-hex character next to the address (was a leak)
+        ("Failed to connect dev_11:22:33:44:55:66", f"Failed to connect dev_{MAC_PLACEHOLDER}"),
+        ("capture_AA:BB:CC:DD:EE:FF.log", f"capture_{MAC_PLACEHOLDER}.log"),
+        ("addr=AA:BB:CC:DD:EE:FF,type=1", f"addr={MAC_PLACEHOLDER},type=1"),
+        ("(AA:BB:CC:DD:EE:FF)", f"({MAC_PLACEHOLDER})"),
+        ("[AA-BB-CC-DD-EE-FF]", f"[{MAC_PLACEHOLDER}]"),
+        ("MAC:AA:BB:CC:DD:EE:FF", f"MAC:{MAC_PLACEHOLDER}"),
+        ("name_aa:bb:cc:dd:ee:ff_end", f"name_{MAC_PLACEHOLDER}_end"),
+        # whole octets only, and dates are not addresses
+        ("capture-2026-12-12-18-54-30.log", "capture-2026-12-12-18-54-30.log"),
+        ("0123AA:BB:CC:DD:EE:FF", "0123AA:BB:CC:DD:EE:FF"),
+        ("uuid e6f6c7d4-5b2f-4f5e-9a1c-0a1b2c3d4e5f", "uuid e6f6c7d4-5b2f-4f5e-9a1c-0a1b2c3d4e5f"),
     ],
 )
 def test_redact_macs(text, expected):
