@@ -1,9 +1,8 @@
 // Pure data logic: no DOM, no network. Unit-tested with node:test.
 //
 // normalizeResult() turns a results JSON document into the view model used by
-// every screen. It only reads fields documented in API_CONTRACT.md and never
-// invents values: when a field is absent the view model says so explicitly
-// (for example `entriesComplete: false`) instead of guessing.
+// every screen. It only reads fields documented in docs/api-contract.md and
+// never invents values. Unknown fields are ignored, as the contract requires.
 
 export const SEVERITIES = ['ERROR', 'WARNING', 'INFO'];
 const SEVERITY_RANK = { ERROR: 0, WARNING: 1, INFO: 2 };
@@ -41,11 +40,10 @@ function normalizeEntryBase(e) {
 }
 
 /**
- * @param {object} raw     results JSON from the backend (or a mock fixture)
+ * @param {object} raw     results JSON from the backend (or a recorded fixture)
  * @param {'live'|'mock'} origin
- * @param {string} analysisId
  */
-export function normalizeResult(raw, origin, analysisId) {
+export function normalizeResult(raw, origin) {
   const severity = {};
   for (const s of SEVERITIES) severity[s] = asCount(raw.severity_counts?.[s]);
 
@@ -62,48 +60,41 @@ export function normalizeResult(raw, origin, analysisId) {
 
   const ruleCategory = new Map(findings.map((f) => [f.rule, f.category]));
 
-  let entries;
-  let entriesComplete;
-  if (Array.isArray(raw.entries)) {
-    entriesComplete = true;
-    entries = raw.entries.map((e, index) => {
-      const rules = Array.isArray(e.rules) ? e.rules.map(String) : [];
-      const categories = [...new Set(rules.map((r) => ruleCategory.get(r)).filter(Boolean))];
-      return {
-        index,
-        ...normalizeEntryBase(e),
-        severity: String(e.severity ?? '').toUpperCase(),
-        rules,
-        categories,
-        category: categories[0] ?? null,
-      };
-    });
-  } else {
-    // Today's render_json has no entries array. first_errors are ERROR entries
-    // by definition, so that is all we can show; the UI says so.
-    entriesComplete = false;
-    entries = (raw.first_errors || []).map((e, index) => ({
+  const entries = (raw.entries || []).map((e, index) => {
+    const rules = Array.isArray(e.rules) ? e.rules.map(String) : [];
+    const categories = [...new Set(rules.map((r) => ruleCategory.get(r)).filter(Boolean))];
+    return {
       index,
       ...normalizeEntryBase(e),
-      severity: 'ERROR',
-      rules: [],
-      categories: [],
-      category: null,
-    }));
-  }
+      severity: String(e.severity ?? '').toUpperCase(),
+      rules,
+      categories,
+      category: categories[0] ?? null,
+    };
+  });
 
   const sources = Object.entries(raw.sources || {})
     .map(([name, count]) => ({ name, count: asCount(count) }))
     .sort((a, b) => b.count - a.count);
 
+  const total = asCount(raw.total_entries);
+  const entriesTotal = Number.isFinite(raw.entries_total) ? raw.entries_total : total;
+
+  const report = raw.report && typeof raw.report === 'object' ? raw.report : {};
+
   return {
-    id: analysisId ?? raw.analysis_id ?? null,
+    id: typeof raw.analysis_id === 'string' ? raw.analysis_id : null,
     origin,
-    mockNote: raw._mock_note ?? null,
+    schemaVersion: raw.schema_version != null ? String(raw.schema_version) : null,
     source: typeof raw.source === 'string' ? raw.source : '(unknown source)',
     generatedAt: raw.generated_at ?? null,
     redacted: typeof raw.redacted === 'boolean' ? raw.redacted : null,
-    total: asCount(raw.total_entries),
+    upload: {
+      sizeBytes: Number.isFinite(raw.upload?.size_bytes) ? raw.upload.size_bytes : null,
+      unrecognisedLines: asCount(raw.upload?.unrecognised_lines),
+      truncatedLines: asCount(raw.upload?.truncated_lines),
+    },
+    total,
     timeSpan: { first: raw.time_span?.first ?? null, last: raw.time_span?.last ?? null },
     severity,
     sources,
@@ -115,10 +106,28 @@ export function normalizeResult(raw, origin, analysisId) {
       severity: String(p.severity ?? '').toUpperCase(),
       count: asCount(p.count),
     })),
+    warnings: (Array.isArray(raw.warnings) ? raw.warnings : []).map((w) => ({
+      code: String(w?.code ?? ''),
+      message: String(w?.message ?? ''),
+      count: Number.isFinite(w?.count) ? w.count : null,
+    })).filter((w) => w.message),
     entries,
-    entriesComplete,
+    entriesTotal,
+    entriesTruncated: raw.entries_truncated === true,
+    report: {
+      available: report.available === true,
+      filename: typeof report.filename === 'string' ? report.filename : null,
+      url: typeof report.url === 'string' ? report.url : null,
+    },
     raw,
   };
+}
+
+/** "Showing 2,000 of 14,310 entries (errors and warnings first)" or null. */
+export function truncationSummary(view) {
+  if (!view.entriesTruncated) return null;
+  const n = (v) => v.toLocaleString('en-US');
+  return `Showing ${n(view.entries.length)} of ${n(view.entriesTotal)} entries (errors and warnings first).`;
 }
 
 export function categoriesIn(view) {
@@ -197,9 +206,8 @@ export function categoryDistribution(view) {
     .sort((a, b) => b.count - a.count);
 }
 
-/** Errors and warnings per source. Needs the full entries array. */
+/** Errors and warnings per source, from the entries that were returned. */
 export function problemsBySource(view) {
-  if (!view.entriesComplete) return { supported: false, rows: [] };
   const map = new Map();
   for (const e of view.entries) {
     if (e.severity !== 'ERROR' && e.severity !== 'WARNING') continue;
@@ -209,7 +217,7 @@ export function problemsBySource(view) {
     map.set(name, row);
   }
   const rows = [...map.values()].sort((a, b) => b.ERROR + b.WARNING - (a.ERROR + a.WARNING));
-  return { supported: true, rows };
+  return { rows };
 }
 
 const BUCKETS = [
@@ -232,9 +240,6 @@ export function buildTimeline(view) {
   for (const e of view.entries) {
     const t = parseIso(e.timestamp);
     if (t !== null) points.push({ t, severity: e.severity });
-  }
-  if (!view.entriesComplete) {
-    return { supported: false, reason: 'The backend did not return the full entries list, so no timeline can be drawn.' };
   }
   if (points.length < 2 || points.length < view.entries.length * 0.5) {
     return {

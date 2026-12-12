@@ -6,77 +6,56 @@ download the report.
 
 Plain HTML, CSS and vanilla JavaScript (ES modules). The only dependency is
 Chart.js 4.4.7 (MIT), **vendored** in `vendor/` so the app works offline.
-There is no build step.
+There is no build step. Everything the frontend owns is under `web/`.
 
-> **Status: frontend complete, backend integration NOT done.**
-> The Python project has no HTTP API yet. The frontend is written against the
-> *proposed* contract in [`API_CONTRACT.md`](API_CONTRACT.md) and runs on clearly
-> labelled **mock data** until Account 1 confirms or changes it. See
-> [Testing](#testing) for exactly what has and has not been verified.
+The API contract is **[`docs/api-contract.md`](../docs/api-contract.md)** (single
+source of truth, owned by the backend). `web/API_CONTRACT.md` only points to it.
 
 ## Run it
 
 ES modules need HTTP (not `file://`). From the repository root:
 
 ```bash
+# terminal 1: the real backend
+pip install -r requirements.txt
+BTLA_CORS_ORIGINS=http://127.0.0.1:8765 python3 -m uvicorn src.web.main:app --port 8000
+
+# terminal 2: the app
 python3 -m http.server 8080 -d web
-# open http://localhost:8080
+# open http://localhost:8080/?mode=live&api=http://localhost:8000
 ```
 
-It starts in **mock mode**: an amber banner says so, every result is badged
-`MOCK DATA`, and uploaded files are *not* sent anywhere. Pick a file name
-containing `json` for the full sample, `dmesg` for the dmesg sample, anything else
-for a sample in the *current partial* backend shape (this deliberately exercises
-the "partial data" fallbacks).
+Port 8080 is already in the backend's default CORS list; `BTLA_CORS_ORIGINS` is
+only needed for other origins (it is set above because the e2e tests serve the
+app on `http://127.0.0.1:8765`).
 
-## Connect to a backend
+Without the URL parameters the app starts in **mock mode**: an amber banner says
+so, every result is badged `MOCK DATA`, downloads are named `...-MOCK...`, and an
+uploaded file is *not* sent anywhere. Mock results are **real backend output
+recorded earlier** (`mock/`, see below), not hand-made numbers. A file name
+containing `large` selects a truncated sample with upload warnings, `json` the
+journal JSON sample, `dmesg` the dmesg sample, anything else the journal sample.
 
-Settings (top right) → **Live**, enter the API base URL, **Save and test connection**.
-Or use URL parameters: `http://localhost:8080/?mode=live&api=http://127.0.0.1:8000`
-(they override saved settings). Leave the base URL empty when the backend serves
-`web/` itself (same origin; no CORS needed). Otherwise the backend must send CORS
-headers.
+Switching modes: Settings (top right), or `?mode=live&api=<base url>` (URL
+parameters override saved settings). Leave the base URL empty when the backend
+serves `web/` itself.
 
-The backend must implement the four endpoints in [`API_CONTRACT.md`](API_CONTRACT.md):
+## What the frontend does with the contract
 
-```
-GET  /api/health
-POST /api/analyze                      (multipart: file, redact)
-GET  /api/results/{analysis_id}
-GET  /api/results/{analysis_id}/report
-```
-
-### Integration checklist (Account 1)
-
-1. Review `API_CONTRACT.md`; confirm or amend it (open questions are marked there).
-2. Implement the endpoints; at minimum the fields tagged **EXISTS** already match `render_json()`.
-3. Add the **REQUESTED** fields (`entries`, `findings[].last_seen`, `analysis_id`, `schema_version`) to unlock the full entry table, per-source chart and category filter. Without them the UI shows an explicit "Partial data" notice.
-4. Run the frontend tests against your server (see below) and fix mismatches on either side.
-5. Only then update the contract status from "proposed" to "agreed".
-
-A reference stub of the proposed contract, built on the existing analyzer, is in
-`dev/contract_stub.py`. **It is not the backend**; it exists to test the frontend's
-live code path early and as an executable example for Account 1:
-
-```bash
-python3 web/dev/contract_stub.py --port 8000     # serves the API and web/ (same origin)
-# open http://127.0.0.1:8000/?mode=live
-```
-
-## Features
-
-| Area | What it does |
+| Contract item | Frontend behaviour |
 |---|---|
-| Dashboard | Entries, errors, warnings, info events, detected issues, latest-analysis summary. Empty state until an analysis exists; nothing hard-coded. |
-| Upload | Click or drag and drop; type, empty-file and size (10 MB) checks; MAC-masking option; loading, error and completion states. |
-| Log entries | Search, severity chips, category filter, sorting (menu or column headers), "show more" paging, empty/error states. |
-| Diagnostics | Findings grouped by the categories the backend returns, with advice, first/last seen, and a jump to matching entries. |
-| Statistics | Severity distribution, failure categories, errors and warnings by source, event timeline. A chart whose data is not supported says why instead of drawing something misleading. |
-| Reports | Summary and findings, the backend's Markdown report, downloads (`.md` and results JSON). Mock downloads are named `…-MOCK`. |
+| `GET /api/health` → `limits.max_upload_bytes` | Client-side size check and the hint on the upload page. Falls back to 5,242,880 bytes if health is unavailable. The backend enforces the limit regardless. |
+| `POST /api/analyze` (multipart `file`, `redact`) | The 201 response is the complete result and is shown directly (no second request). `GET /api/results/{id}` is used only to reopen the last analysis after a reload. |
+| `entries_truncated`, `entries_total` | Visible notice, e.g. "Showing 2,000 of 14,310 entries (errors and warnings first)", saying it affects only the entries table and the charts built from entries; severity counts, findings and the report always cover the whole log. |
+| `warnings[]` | Every `message` is shown (dashboard, entries, diagnostics, reports). |
+| Error envelope `{"error": {code, message, details}}` | The backend's `message` is shown; `code` drives the title. 413 also shows `details.max_bytes`. 404 on results or report is shown as "This analysis has expired. Please upload the log again." |
+| `redact` / `redacted` | Checkbox "Mask MAC addresses (default: on)"; the result shows a "MACs masked" or "MACs NOT masked" badge. The uploaded file name is always masked by the backend. |
+| `Content-Disposition` on the report | Used as the download file name (`bluetooth-report-<8 chars>.md`); falls back to `report.filename`. |
+| Log timestamps | Displayed as text exactly as logged. Only ISO-8601 ones are parsed, for the timeline. |
 
-Key behaviours: all log text is inserted as text (never HTML); latest analysis id is
-remembered in `localStorage` (the API has no history endpoint); errors from the
-network, timeouts, HTTP statuses and malformed responses each produce a specific message.
+All API text is rendered with `textContent`, never as HTML. The file extension is
+only a hint: an unusual one never blocks an upload, because the backend checks
+the file content.
 
 ## Structure
 
@@ -85,56 +64,56 @@ web/
   index.html            app shell
   css/style.css         dark theme (tokens in :root)
   js/
-    app.js              router, nav, header, settings dialog  (add a section = one ROUTES entry)
+    app.js              router, nav, header, settings dialog  (new section = one ROUTES entry)
     api.js              the ONLY module that talks to the backend / fixtures
-    config.js           mode, base URL, upload limits, timeouts
+    config.js           mode, base URL, fallback limit, timeouts
     model.js            pure logic: normalise, filter, sort, chart data (no DOM)
-    state.js            current analysis + filters
-    ui.js               DOM helpers
+    state.js            limits, current analysis, filters
+    ui.js               DOM helpers, error / warning / truncation notices
     dashboard.js  upload.js  results.js  diagnostics.js  charts.js  reports.js
-  mock/                 MOCK fixtures generated from the real analyzer's output
+  mock/                 recorded real backend output (generated, do not edit)
   vendor/               Chart.js (MIT)
-  dev/contract_stub.py  reference stub of the proposed contract (not the backend)
+  dev/make_mock_fixtures.py   regenerates mock/ from the real backend
   tests/                unit/ (Node) and e2e/ (Playwright)
-  API_CONTRACT.md
+  API_CONTRACT.md       pointer to docs/api-contract.md
 ```
 
-Mock fixtures were produced by running the existing analyzer on `sample_logs/`;
-`mock-journal-json` and `mock-dmesg` additionally carry the REQUESTED fields and
-`mock-legacy-shape` is today's exact `--format json` shape.
+Regenerate the mock fixtures after a contract change (never edit them by hand):
+
+```bash
+python3 web/dev/make_mock_fixtures.py     # starts the real backend itself
+```
 
 ## Testing
 
 ```bash
-# Unit tests (Node >= 20, no install needed)
-node --test web/tests/unit/*.test.mjs
+# Unit tests (Node >= 20). On Node 22+ pass a glob; a bare directory is not accepted.
+node --test "web/tests/unit/*.test.mjs"
 
-# Browser tests (Python + Playwright + Chromium)
-pip install playwright && playwright install chromium
-python3 web/tests/e2e/run_e2e.py
+# Browser tests (pip install playwright && playwright install chromium)
+python3 web/tests/e2e/run_e2e.py                 # [MOCK] then [LIVE-BACKEND] (starts the real backend on port 8010)
+python3 web/tests/e2e/run_e2e.py --skip-live     # [MOCK] only
+python3 web/tests/e2e/run_e2e.py --skip-mock --live-url http://127.0.0.1:8000
+    # [LIVE-BACKEND] against a backend you started (see "Run it"; it must allow CORS for http://127.0.0.1:8765)
 ```
 
-The e2e script starts its own servers and needs the repository root for the stub
-(`BLA_REPO`, default: parent of `web/`).
-
-| Suite | Data source | Proves |
+| Suite | Data | Proves |
 |---|---|---|
-| `tests/unit/model.test.mjs` | MOCK fixtures | normalising, filtering, sorting, timeline, chart data |
-| `tests/unit/api.test.mjs` | stubbed `fetch` | request format, multipart body, error mapping, timeout, validation |
-| e2e `[MOCK]` section | MOCK fixtures, static server | page load, navigation, file validation, drag and drop, loading/complete/error states, results rendering, search/filter/sort, charts, downloads, persistence, responsive layout |
-| e2e `[CONTRACT-STUB]` section | `dev/contract_stub.py` | live code path: real multipart upload reaches a server, numbers match `GET /api/results`, report download, MAC redaction, HTML-in-logs is inert, HTTP 500/404, malformed JSON, unreachable backend |
+| `tests/unit/model.test.mjs` | recorded fixtures | normalising, truncation summary, filtering, sorting, timeline, chart data |
+| `tests/unit/api.test.mjs` | stubbed `fetch` with the contract's response shapes | multipart request, every documented error code, expiry mapping, Content-Disposition file name, size limit from health, timeout |
+| e2e `[MOCK]` | recorded fixtures, no backend | page load, navigation, validation, drag and drop, loading and error states, filters, charts, truncation notice, warnings, downloads, responsive layout |
+| e2e `[LIVE-BACKEND]` | the real backend | direct HTTP checks of the backend against the contract, then real uploads through the UI: numbers equal `GET /api/results`, truncation, warnings, masking, real 400/404/413/415 errors, report download |
 
-**Not tested: Account 1's real backend.** It has no API yet. The stub shares the
-analyzer library but is written by the frontend side to the same proposal, so
-passing the `[CONTRACT-STUB]` section shows the frontend implements the proposal
-correctly, not that the real backend does. Run `python3 web/tests/e2e/run_e2e.py --skip-mock --live-url http://host:port`
-against the real server once it exists (the server must allow CORS; the test serves `web/` itself).
+A few live checks fake one response on purpose (listed in the script's summary):
+health with other limits, and failures the real backend does not produce on
+demand (500, malformed JSON). They are labelled `[simulated]` or listed under
+"Simulated".
 
 ## Known limitations
 
-- Upload progress is a spinner (no byte-level progress; `fetch` has no upload progress events).
-- Analysis is assumed synchronous; very large logs may hit the 120 s client timeout (configurable in `js/config.js`).
-- The client-side 10 MB limit and allowed extensions are placeholders until the backend limits are known.
-- Log entries render up to 200 rows at a time with "show more" (no virtual scrolling).
-- The timeline needs absolute ISO-8601 timestamps; dmesg uptime and syslog-style stamps are not plotted (see contract notes).
-- No authentication, no multi-analysis history, no AI-assisted troubleshooting (out of scope for v1; the structure leaves room for them).
+- Upload progress is a spinner (`fetch` has no upload progress events).
+- Analysis is synchronous; a very large log may hit the 120 s client timeout (`js/config.js`).
+- Entries are capped by the backend (default 2,000, errors first); the table shows up to 200 rows at a time with "show more".
+- The timeline needs absolute ISO-8601 timestamps; dmesg uptime and syslog-style stamps are not plotted.
+- No history list: the backend has none, so "latest analysis" is the last one opened in this browser, and results expire after about an hour.
+- No authentication (none in the backend v1.0 either).

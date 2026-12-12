@@ -1,7 +1,14 @@
 {
-  "source": "dmesg_sample.log",
-  "generated_at": "2026-12-11T05:36:32",
+  "schema_version": "1.0",
+  "analysis_id": "7d62d825793646ee9b31f8f0d4a2e5bd",
+  "generated_at": "2026-12-12T05:51:46Z",
   "redacted": true,
+  "source": "dmesg_sample.log",
+  "upload": {
+    "size_bytes": 758,
+    "unrecognised_lines": 0,
+    "truncated_lines": 0
+  },
   "total_entries": 12,
   "time_span": {
     "first": "3.512345",
@@ -16,6 +23,34 @@
     "Bluetooth": 11,
     "NET": 1
   },
+  "finding_count": 4,
+  "top_problems": [
+    {
+      "message": "hci0: Direct firmware load for intel/ibt-<N>-<N>-<N>.sfi failed with error -<N>",
+      "severity": "ERROR",
+      "count": 1
+    },
+    {
+      "message": "hci0: Opcode <HEX> failed: -<N>",
+      "severity": "ERROR",
+      "count": 1
+    },
+    {
+      "message": "hci0: Retrying controller reset",
+      "severity": "WARNING",
+      "count": 1
+    },
+    {
+      "message": "hci0: Warning: firmware version is older than expected",
+      "severity": "WARNING",
+      "count": 1
+    },
+    {
+      "message": "hci0: command <HEX> tx timeout",
+      "severity": "ERROR",
+      "count": 1
+    }
+  ],
   "findings": [
     {
       "rule": "hci_command_timeout",
@@ -90,33 +125,6 @@
       }
     }
   ],
-  "top_problems": [
-    {
-      "message": "hci0: Direct firmware load for intel/ibt-<N>-<N>-<N>.sfi failed with error -<N>",
-      "severity": "ERROR",
-      "count": 1
-    },
-    {
-      "message": "hci0: Opcode <HEX> failed: -<N>",
-      "severity": "ERROR",
-      "count": 1
-    },
-    {
-      "message": "hci0: Retrying controller reset",
-      "severity": "WARNING",
-      "count": 1
-    },
-    {
-      "message": "hci0: Warning: firmware version is older than expected",
-      "severity": "WARNING",
-      "count": 1
-    },
-    {
-      "message": "hci0: command <HEX> tx timeout",
-      "severity": "ERROR",
-      "count": 1
-    }
-  ],
   "first_errors": [
     {
       "timestamp": "4.220114",
@@ -134,10 +142,7 @@
       "message": "hci0: Opcode 0x0c03 failed: -110"
     }
   ],
-  "_mock": true,
-  "_mock_note": "MOCK DATA. Fields marked REQUESTED are not yet confirmed by the backend.",
-  "schema_version": 1,
-  "analysis_id": "mock-dmesg",
+  "warnings": [],
   "entries": [
     {
       "timestamp": "3.512345",
@@ -233,5 +238,13 @@
       "severity": "INFO",
       "rules": []
     }
-  ]
+  ],
+  "entries_total": 12,
+  "entries_truncated": false,
+  "report": {
+    "available": true,
+    "format": "markdown",
+    "filename": "bluetooth-report-7d62d825.md",
+    "url": "/api/results/7d62d825793646ee9b31f8f0d4a2e5bd/report"
+  }
 }

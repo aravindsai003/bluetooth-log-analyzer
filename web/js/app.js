@@ -3,14 +3,13 @@
 // To add a dashboard section: create a module exporting render(container) and
 // add one entry to ROUTES below. Nothing else needs to change.
 
-import { health } from './api.js';
 import { destroyCharts, renderCharts } from './charts.js';
 import { getConfig, setConfig } from './config.js';
 import { renderDashboard } from './dashboard.js';
 import { renderDiagnostics } from './diagnostics.js';
 import { renderReports } from './reports.js';
 import { renderResults } from './results.js';
-import { restoreLast, state, subscribe } from './state.js';
+import { refreshLimits, restoreLast, state, subscribe } from './state.js';
 import { renderUpload } from './upload.js';
 import { button, clear, describeError, h, originBadge } from './ui.js';
 
@@ -90,18 +89,14 @@ function renderHeader(healthState = lastHealth) {
 
 async function checkHealth() {
   if (getConfig().mode !== 'live') {
+    await refreshLimits(); // mock mode reads the recorded health response
     renderHeader('mock');
     return { ok: true };
   }
   renderHeader('checking');
-  try {
-    await health();
-    renderHeader('ok');
-    return { ok: true };
-  } catch (error) {
-    renderHeader('down');
-    return { ok: false, error };
-  }
+  const outcome = await refreshLimits(); // GET /api/health: reachability and upload limits
+  renderHeader(outcome.ok ? 'ok' : 'down');
+  return outcome;
 }
 
 // ---- Settings dialog --------------------------------------------------------

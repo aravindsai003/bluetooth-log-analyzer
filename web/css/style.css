@@ -213,3 +213,10 @@ dialog .input { width: 100%; }
   .current-label { flex-basis: 100%; order: 5; }
 }
 @media (prefers-reduced-motion: reduce) { .sidebar { transition: none; } }
+
+/* Notices from the backend (warnings, truncation) and redaction state */
+.notice-warn { background: rgba(242,184,75,.1); border-color: rgba(242,184,75,.4); }
+.notice ul { margin: .35rem 0 0; padding-left: 1.2rem; }
+.badges { display: inline-flex; gap: .4rem; align-items: center; }
+.redact-on { color: var(--ok); border-color: rgba(79,209,139,.4); background: rgba(79,209,139,.1); }
+.redact-off { color: var(--warning); border-color: rgba(242,184,75,.5); background: rgba(242,184,75,.12); }

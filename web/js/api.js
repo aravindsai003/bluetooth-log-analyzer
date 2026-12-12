@@ -1,33 +1,45 @@
 // API client. The ONLY module that talks to the backend (or to mock fixtures).
 //
-// Proposed contract (not yet confirmed by Account 1) is documented in
-// web/API_CONTRACT.md. Every successful call returns an `origin` of "live"
-// or "mock" so the UI can never present mock data as a real result.
+// Contract: docs/api-contract.md in the repository root (single source of truth).
+// Every successful call returns an `origin` of "live" or "mock" so the UI can
+// never present mock data as a real result.
 
 import { getConfig, TIMEOUTS_MS } from './config.js';
 
 export class ApiError extends Error {
   /**
    * @param {'network'|'timeout'|'http'|'invalid_response'|'bad_request'} kind
+   * @param {string} message  shown to the user (the backend's error.message when there is one)
+   * @param {{status?: number|null, code?: string|null, details?: object|null, detail?: string|null, url?: string|null}} extra
+   *   `code` and `details` come from the backend's error envelope
+   *   {"error": {"code", "message", "details"}}; `detail` is free text for diagnostics.
    */
-  constructor(kind, message, { status = null, detail = null, url = null } = {}) {
+  constructor(kind, message, { status = null, code = null, details = null, detail = null, url = null } = {}) {
     super(message);
     this.name = 'ApiError';
     this.kind = kind;
     this.status = status;
+    this.code = code;
+    this.details = details;
     this.detail = detail;
     this.url = url;
   }
 }
 
-const MOCK_ID_RE = /^mock-[a-z0-9-]+$/;
+/** Shown when a stored result is gone (results live 1 hour or until a backend restart). */
+export const EXPIRED_MESSAGE = 'This analysis has expired. Please upload the log again.';
+
 const MOCK_BASE = new URL('../mock/', import.meta.url);
+const ANALYSIS_ID_RE = /^[0-9a-f]{32}$/;
+// report.url is "relative to the base URL" per the contract; only ever follow
+// one that points at our own results API.
+const REPORT_URL_RE = /^\/api\/results\/[0-9a-f]{32}\/report$/;
 
 function joinUrl(base, path) {
   return `${base.replace(/\/+$/, '')}${path}`;
 }
 
-async function request(path, { method = 'GET', body, timeoutMs, expect = 'json' } = {}) {
+async function request(path, { method = 'GET', body, timeoutMs, expect = 'json', notFoundMeansExpired = false } = {}) {
   const { apiBase } = getConfig();
   const url = joinUrl(apiBase, path);
   const controller = new AbortController();
@@ -49,20 +61,14 @@ async function request(path, { method = 'GET', body, timeoutMs, expect = 'json' 
     clearTimeout(timer);
   }
 
-  if (!response.ok) {
-    throw new ApiError('http', await describeHttpError(response), {
-      status: response.status,
-      url,
-    });
-  }
+  if (!response.ok) throw await httpError(response, url, notFoundMeansExpired);
 
   if (expect === 'text') {
-    const text = await response.text();
-    return { text, contentType: response.headers.get('content-type') || '' };
+    return { text: await response.text(), headers: response.headers };
   }
 
   try {
-    return await response.json();
+    return { data: await response.json(), headers: response.headers };
   } catch {
     throw new ApiError('invalid_response', 'The backend answered with something that is not valid JSON.', {
       status: response.status,
@@ -71,33 +77,45 @@ async function request(path, { method = 'GET', body, timeoutMs, expect = 'json' 
   }
 }
 
-// Error bodies are not part of the confirmed contract, so accept a few shapes
-// and always fall back to the HTTP status line.
-async function describeHttpError(response) {
-  const base = `Backend returned HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;
+/**
+ * Build an ApiError from a non-2xx response. The contract says every error
+ * body is {"error": {"code", "message", "details"}}; anything else (a proxy's
+ * HTML page, say) falls back to the HTTP status line.
+ */
+async function httpError(response, url, notFoundMeansExpired) {
+  const statusLine = `Backend returned HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;
+  let code = null;
+  let details = null;
+  let message = null;
+  let rawText = '';
   try {
-    const text = await response.text();
-    if (!text) return base;
-    try {
-      const parsed = JSON.parse(text);
-      const message =
-        (parsed && parsed.error && (parsed.error.message || (typeof parsed.error === 'string' && parsed.error))) ||
-        (parsed && (parsed.message || parsed.detail));
-      if (typeof message === 'string' && message) return `${base}: ${message}`;
-    } catch {
-      /* not JSON */
+    rawText = await response.text();
+    const parsed = JSON.parse(rawText);
+    const envelope = parsed && typeof parsed === 'object' ? parsed.error : null;
+    if (envelope && typeof envelope === 'object') {
+      code = typeof envelope.code === 'string' ? envelope.code : null;
+      message = typeof envelope.message === 'string' && envelope.message ? envelope.message : null;
+      details = envelope.details && typeof envelope.details === 'object' ? envelope.details : {};
     }
-    return `${base}: ${text.slice(0, 200)}`;
   } catch {
-    return base;
+    /* not JSON */
   }
+
+  if (code === 'not_found' && notFoundMeansExpired) message = EXPIRED_MESSAGE;
+  if (!message) message = rawText && !rawText.trimStart().startsWith('<') ? `${statusLine}: ${rawText.slice(0, 200)}` : statusLine;
+  return new ApiError('http', message, { status: response.status, code, details, url });
 }
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function fetchMock(file, kind) {
+// ---- Mock mode ---------------------------------------------------------------
+// Fixtures in web/mock/ are real backend output (web/dev/make_mock_fixtures.py).
+
+let mockIndexPromise = null;
+
+async function fetchMockFile(file, kind) {
   const url = new URL(file, MOCK_BASE).href;
   let response;
   try {
@@ -108,7 +126,7 @@ async function fetchMock(file, kind) {
   if (!response.ok) {
     throw new ApiError('http', `Mock fixture not found (HTTP ${response.status}).`, { status: response.status, url });
   }
-  if (kind === 'text') return { text: await response.text() };
+  if (kind === 'text') return response.text();
   try {
     return await response.json();
   } catch {
@@ -116,18 +134,32 @@ async function fetchMock(file, kind) {
   }
 }
 
+function mockIndex() {
+  if (!mockIndexPromise) mockIndexPromise = fetchMockFile('index.json', 'json').catch((e) => { mockIndexPromise = null; throw e; });
+  return mockIndexPromise;
+}
+
+async function mockFixtureById(analysisId) {
+  const index = await mockIndex();
+  const entry = Object.entries(index.fixtures || {}).find(([, f]) => f.analysis_id === analysisId);
+  if (!entry) {
+    throw new ApiError('http', EXPIRED_MESSAGE, { status: 404, code: 'not_found', details: {} });
+  }
+  return { name: entry[0], info: entry[1] };
+}
+
 /** Mock analysis ignores file contents; it only picks a fixture by file name. */
-export function pickMockId(fileName) {
+export function pickMockName(fileName) {
   const name = String(fileName || '').toLowerCase();
+  if (name.includes('large') || name.includes('big')) return 'mock-large';
   if (name.includes('json')) return 'mock-journal-json';
   if (name.includes('dmesg')) return 'mock-dmesg';
-  return 'mock-legacy-shape';
+  return 'mock-journal';
 }
 
 /**
- * Minimal structural check of a results document. Only fields the UI cannot
- * work without are required; everything else is optional and handled by
- * model.js. Returns a list of problems (empty = valid).
+ * Check a results document for what the UI cannot work without. Everything
+ * else is optional. Returns a list of problems (empty = valid).
  */
 export function validateResults(raw) {
   const problems = [];
@@ -135,25 +167,54 @@ export function validateResults(raw) {
   if (typeof raw.total_entries !== 'number') problems.push('total_entries (number) is missing');
   if (!raw.severity_counts || typeof raw.severity_counts !== 'object') problems.push('severity_counts (object) is missing');
   if (!Array.isArray(raw.findings)) problems.push('findings (array) is missing');
+  if (!Array.isArray(raw.entries)) problems.push('entries (array) is missing');
   return problems;
 }
 
-// ---- Public API -----------------------------------------------------------
+function checked(raw) {
+  const problems = validateResults(raw);
+  if (problems.length) {
+    throw new ApiError('invalid_response', `Results are missing required fields: ${problems.join('; ')}.`, {
+      detail: problems.join('; '),
+    });
+  }
+  return raw;
+}
 
-/** GET /api/health */
+// ---- Public API -----------------------------------------------------------------
+
+/**
+ * GET /api/health
+ * @returns {{origin, limits: {maxUploadBytes: number|null, maxResultEntries: number|null, resultTtlSeconds: number|null}}}
+ */
 export async function health() {
   const { mode } = getConfig();
-  if (mode === 'mock') return { origin: 'mock', ok: true };
-  const data = await request('/api/health', { timeoutMs: TIMEOUTS_MS.health });
+  let data;
+  if (mode === 'mock') {
+    const index = await mockIndex();
+    data = await fetchMockFile(index.health, 'json');
+  } else {
+    ({ data } = await request('/api/health', { timeoutMs: TIMEOUTS_MS.health }));
+  }
   if (!data || typeof data !== 'object' || data.status !== 'ok') {
     throw new ApiError('invalid_response', 'Health response did not contain {"status": "ok"}.');
   }
-  return { origin: 'live', ok: true };
+  const limits = data.limits && typeof data.limits === 'object' ? data.limits : {};
+  const num = (v) => (Number.isFinite(v) && v > 0 ? v : null);
+  return {
+    origin: mode,
+    limits: {
+      maxUploadBytes: num(limits.max_upload_bytes),
+      maxResultEntries: num(limits.max_result_entries),
+      resultTtlSeconds: num(limits.result_ttl_seconds),
+    },
+  };
 }
 
 /**
  * POST /api/analyze  (multipart/form-data: file, redact)
- * @returns {{origin: 'live'|'mock', analysisId: string}}
+ * The backend answers 201 with the complete result, so no second request is needed.
+ * @returns {{origin: 'live'|'mock', raw: object}}
  */
 export async function analyze(file, { redact = true } = {}) {
   if (!(file instanceof Blob)) throw new ApiError('bad_request', 'No file was provided.');
@@ -161,60 +222,72 @@ export async function analyze(file, { redact = true } = {}) {
 
   if (mode === 'mock') {
     await sleep(900);
-    return { origin: 'mock', analysisId: pickMockId(file.name) };
+    const index = await mockIndex();
+    const name = pickMockName(file.name);
+    const raw = await fetchMockFile(`${name}.json`, 'json');
+    if (!index.fixtures?.[name]) throw new ApiError('invalid_response', `Mock index has no entry for ${name}.`);
+    return { origin: 'mock', raw: checked(raw) };
   }
 
   const form = new FormData();
   form.append('file', file, file.name);
   form.append('redact', redact ? 'true' : 'false');
-  const data = await request('/api/analyze', { method: 'POST', body: form, timeoutMs: TIMEOUTS_MS.analyze });
-  const id = data && data.analysis_id;
-  if (typeof id !== 'string' || !id) {
-    throw new ApiError('invalid_response', 'Analyze response did not contain an analysis_id string.');
+  const { data } = await request('/api/analyze', { method: 'POST', body: form, timeoutMs: TIMEOUTS_MS.analyze });
+  checked(data);
+  if (typeof data.analysis_id !== 'string' || !ANALYSIS_ID_RE.test(data.analysis_id)) {
+    throw new ApiError('invalid_response', 'Analyze response did not contain a valid analysis_id.');
   }
-  return { origin: 'live', analysisId: id };
+  return { origin: 'live', raw: data };
 }
 
-/** GET /api/results/{analysis_id} */
+/** GET /api/results/{analysis_id}. A 404 means unknown or expired. */
 export async function getResults(analysisId) {
   const { mode } = getConfig();
-  let raw;
+  if (!ANALYSIS_ID_RE.test(String(analysisId))) {
+    throw new ApiError('http', EXPIRED_MESSAGE, { status: 404, code: 'not_found', details: {} });
+  }
   if (mode === 'mock') {
-    if (!MOCK_ID_RE.test(analysisId)) {
-      throw new ApiError('bad_request', `"${analysisId}" is not a mock analysis id. Switch to live mode or run a new analysis.`);
-    }
     await sleep(250);
-    raw = await fetchMock(`${analysisId}.json`, 'json');
-  } else {
-    raw = await request(`/api/results/${encodeURIComponent(analysisId)}`, { timeoutMs: TIMEOUTS_MS.results });
+    const { name } = await mockFixtureById(analysisId);
+    return { origin: 'mock', raw: checked(await fetchMockFile(`${name}.json`, 'json')) };
   }
-  const problems = validateResults(raw);
-  if (problems.length) {
-    throw new ApiError('invalid_response', `Results are missing required fields: ${problems.join('; ')}.`, {
-      detail: problems.join('; '),
-    });
-  }
-  return { origin: mode, raw };
+  const { data } = await request(`/api/results/${analysisId}`, { timeoutMs: TIMEOUTS_MS.results, notFoundMeansExpired: true });
+  return { origin: 'live', raw: checked(data) };
 }
 
-/** GET /api/results/{analysis_id}/report  (Markdown text) */
-export async function getReport(analysisId) {
+/** Extract filename from a Content-Disposition header, or null. */
+export function filenameFromDisposition(header) {
+  if (!header) return null;
+  const quoted = /filename="([^"]+)"/i.exec(header);
+  const bare = /filename=([^;\s]+)/i.exec(header);
+  const name = (quoted && quoted[1]) || (bare && bare[1]) || null;
+  // Only a plain file name is acceptable: no path parts.
+  return name && /^[A-Za-z0-9._-]{1,100}$/.test(name) ? name : null;
+}
+
+/**
+ * GET the Markdown report. `reportUrl` is result.report.url (relative to the
+ * base URL); `fallbackFilename` is result.report.filename.
+ * @returns {{origin, text: string, filename: string|null}}
+ */
+export async function getReport(analysisId, { reportUrl = null, fallbackFilename = null } = {}) {
   const { mode } = getConfig();
   let text;
+  let filename;
   if (mode === 'mock') {
-    if (!MOCK_ID_RE.test(analysisId)) {
-      throw new ApiError('bad_request', `"${analysisId}" is not a mock analysis id.`);
-    }
     await sleep(150);
-    ({ text } = await fetchMock(`${analysisId}.report.md`, 'text'));
+    const { info } = await mockFixtureById(analysisId);
+    text = await fetchMockFile(info.report_file, 'text');
+    filename = filenameFromDisposition(info.content_disposition);
   } else {
-    ({ text } = await request(`/api/results/${encodeURIComponent(analysisId)}/report`, {
-      expect: 'text',
-      timeoutMs: TIMEOUTS_MS.report,
-    }));
+    const path = reportUrl && REPORT_URL_RE.test(reportUrl) ? reportUrl : `/api/results/${analysisId}/report`;
+    if (!ANALYSIS_ID_RE.test(String(analysisId))) {
+      throw new ApiError('http', EXPIRED_MESSAGE, { status: 404, code: 'not_found', details: {} });
+    }
+    const res = await request(path, { expect: 'text', timeoutMs: TIMEOUTS_MS.report, notFoundMeansExpired: true });
+    text = res.text;
+    filename = filenameFromDisposition(res.headers.get('content-disposition'));
   }
-  if (!text || !text.trim()) {
-    throw new ApiError('invalid_response', 'The report is empty.');
-  }
-  return { origin: mode, text };
+  if (!text || !text.trim()) throw new ApiError('invalid_response', 'The report is empty.');
+  return { origin: mode, text, filename: filename || (/^[A-Za-z0-9._-]{1,100}$/.test(fallbackFilename || '') ? fallbackFilename : null) };
 }

@@ -1,0 +1,218 @@
+{
+  "schema_version": "1.0",
+  "analysis_id": "9607ececd74740d3b4708606097a4c81",
+  "generated_at": "2026-12-12T05:51:46Z",
+  "redacted": true,
+  "source": "journal_sample.log",
+  "upload": {
+    "size_bytes": 805,
+    "unrecognised_lines": 1,
+    "truncated_lines": 0
+  },
+  "total_entries": 11,
+  "time_span": {
+    "first": "Dec 09 06:40:01",
+    "last": "Dec 09 06:44:02"
+  },
+  "severity_counts": {
+    "ERROR": 2,
+    "WARNING": 2,
+    "INFO": 7
+  },
+  "sources": {
+    "bluetoothd": 8,
+    "systemd": 2,
+    "(unknown)": 1
+  },
+  "finding_count": 3,
+  "top_problems": [
+    {
+      "message": "Battery Provider Manager is deprecated",
+      "severity": "WARNING",
+      "count": 1
+    },
+    {
+      "message": "Failed to set mode: Failed (<HEX>)",
+      "severity": "ERROR",
+      "count": 1
+    },
+    {
+      "message": "Retrying pairing with <MAC>",
+      "severity": "WARNING",
+      "count": 1
+    },
+    {
+      "message": "connect error: Connection refused (<N>)",
+      "severity": "ERROR",
+      "count": 1
+    }
+  ],
+  "findings": [
+    {
+      "rule": "connection_refused",
+      "title": "Connection refused or failed",
+      "category": "connection",
+      "severity": "ERROR",
+      "count": 1,
+      "advice": "The remote device rejected or dropped the connection. Check it is powered, in range, not connected elsewhere, and still paired.",
+      "first_seen": {
+        "timestamp": "Dec 09 06:43:05",
+        "source": "bluetoothd",
+        "message": "connect error: Connection refused (111)"
+      },
+      "last_seen": {
+        "timestamp": "Dec 09 06:43:05",
+        "source": "bluetoothd",
+        "message": "connect error: Connection refused (111)"
+      }
+    },
+    {
+      "rule": "pairing_problem",
+      "title": "Pairing problem",
+      "category": "pairing",
+      "severity": "WARNING",
+      "count": 1,
+      "advice": "Pairing did not complete. Remove the device from both sides ('bluetoothctl remove <MAC>') and pair again.",
+      "first_seen": {
+        "timestamp": "Dec 09 06:44:02",
+        "source": "bluetoothd",
+        "message": "Retrying pairing with <MAC>"
+      },
+      "last_seen": {
+        "timestamp": "Dec 09 06:44:02",
+        "source": "bluetoothd",
+        "message": "Retrying pairing with <MAC>"
+      }
+    },
+    {
+      "rule": "set_mode_failed",
+      "title": "Adapter mode change failed",
+      "category": "adapter",
+      "severity": "ERROR",
+      "count": 1,
+      "advice": "The daemon could not power or reconfigure the adapter. Check 'rfkill list', the adapter state in 'bluetoothctl show' and 'systemctl status bluetooth'.",
+      "first_seen": {
+        "timestamp": "Dec 09 06:42:10",
+        "source": "bluetoothd",
+        "message": "Failed to set mode: Failed (0x03)"
+      },
+      "last_seen": {
+        "timestamp": "Dec 09 06:42:10",
+        "source": "bluetoothd",
+        "message": "Failed to set mode: Failed (0x03)"
+      }
+    }
+  ],
+  "first_errors": [
+    {
+      "timestamp": "Dec 09 06:42:10",
+      "source": "bluetoothd",
+      "message": "Failed to set mode: Failed (0x03)"
+    },
+    {
+      "timestamp": "Dec 09 06:43:05",
+      "source": "bluetoothd",
+      "message": "connect error: Connection refused (111)"
+    }
+  ],
+  "warnings": [
+    {
+      "code": "unrecognised_lines",
+      "message": "1 line(s) were not in a recognised log format and were analysed as plain text.",
+      "count": 1
+    }
+  ],
+  "entries": [
+    {
+      "timestamp": "Dec 09 06:40:01",
+      "source": "systemd",
+      "message": "Starting bluetooth.service - Bluetooth service...",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "Dec 09 06:40:01",
+      "source": "bluetoothd",
+      "message": "Bluetooth daemon 5.79",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "Dec 09 06:40:01",
+      "source": "systemd",
+      "message": "Started bluetooth.service - Bluetooth service.",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "Dec 09 06:40:02",
+      "source": "bluetoothd",
+      "message": "Starting SDP server",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "Dec 09 06:40:02",
+      "source": "bluetoothd",
+      "message": "Bluetooth management interface 1.23 initialized",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "Dec 09 06:41:15",
+      "source": "bluetoothd",
+      "message": "Battery Provider Manager is deprecated",
+      "severity": "WARNING",
+      "rules": []
+    },
+    {
+      "timestamp": "Dec 09 06:42:10",
+      "source": "bluetoothd",
+      "message": "Failed to set mode: Failed (0x03)",
+      "severity": "ERROR",
+      "rules": [
+        "set_mode_failed"
+      ]
+    },
+    {
+      "timestamp": "Dec 09 06:43:05",
+      "source": "bluetoothd",
+      "message": "connect error: Connection refused (111)",
+      "severity": "ERROR",
+      "rules": [
+        "connection_refused"
+      ]
+    },
+    {
+      "timestamp": "Dec 09 06:43:40",
+      "source": "bluetoothd",
+      "message": "Device <MAC> connected",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "Dec 09 06:44:02",
+      "source": "bluetoothd",
+      "message": "Retrying pairing with <MAC>",
+      "severity": "WARNING",
+      "rules": [
+        "pairing_problem"
+      ]
+    },
+    {
+      "timestamp": null,
+      "source": null,
+      "message": "this line is in no known format",
+      "severity": "INFO",
+      "rules": []
+    }
+  ],
+  "entries_total": 11,
+  "entries_truncated": false,
+  "report": {
+    "available": true,
+    "format": "markdown",
+    "filename": "bluetooth-report-9607ecec.md",
+    "url": "/api/results/9607ececd74740d3b4708606097a4c81/report"
+  }
+}

@@ -65,9 +65,30 @@ export function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+// Titles for the backend's stable error codes (docs/api-contract.md section 5).
+// The text shown to the user is always the backend's own error.message.
+const CODE_TITLES = {
+  missing_file: 'No file received',
+  empty_file: 'The file is empty',
+  invalid_request: 'The request was not understood',
+  file_too_large: 'File too large',
+  unsupported_file_content: 'Not a plain-text log',
+  not_found: 'Analysis not found',
+  method_not_allowed: 'Request not allowed',
+  internal_error: 'The backend hit an internal error',
+};
+
 export function describeError(error) {
   if (error && error.name === 'ApiError') {
-    return { title: errorTitle(error.kind), text: error.message, detail: error.detail || (error.url ? error.url : undefined) };
+    let title = (error.code && CODE_TITLES[error.code]) || errorTitle(error.kind);
+    if (error.code === 'not_found') title = 'This analysis has expired';
+    let detail = error.detail || undefined;
+    if (error.code === 'file_too_large' && Number.isFinite(error.details?.max_bytes)) {
+      detail = `The backend accepts files up to ${formatBytes(error.details.max_bytes)}.`;
+    }
+    if (!detail && error.status && error.kind === 'http') detail = `HTTP ${error.status}${error.code ? ` · ${error.code}` : ''}`;
+    if (!detail && error.url && error.kind !== 'http') detail = error.url;
+    return { title, text: error.message, detail };
   }
   return { title: 'Something went wrong', text: String((error && error.message) || error) };
 }
@@ -82,6 +103,37 @@ function errorTitle(kind) {
       bad_request: 'Request could not be sent',
     }[kind] || 'Something went wrong'
   );
+}
+
+/** Notes from result.warnings[] (truncated_lines, unrecognised_lines, invalid_utf8, ...). null when none. */
+export function warningsBox(view) {
+  if (!view.warnings.length) return null;
+  return h(
+    'div',
+    { class: 'notice notice-warn', id: 'upload-warnings', role: 'note' },
+    h('strong', { text: view.warnings.length === 1 ? 'Note about this upload' : 'Notes about this upload' }),
+    h('ul', {}, view.warnings.map((w) => h('li', { dataset: { code: w.code }, text: w.message }))),
+  );
+}
+
+/** Visible when the backend returned fewer entries than the log has. null otherwise. */
+export function truncationNotice(view, summary) {
+  if (!summary) return null;
+  return h(
+    'div',
+    { class: 'notice notice-warn', id: 'truncation-notice', role: 'note' },
+    h('strong', { text: `${summary} ` }),
+    'This affects only the entries table and the charts built from entries (errors and warnings by source, event timeline). ' +
+      'Severity counts, statistics, findings, repeated problems and the report always cover the whole log.',
+  );
+}
+
+/** Whether MAC addresses were masked in this result. */
+export function redactionBadge(view) {
+  if (view.redacted === null) return null;
+  return view.redacted
+    ? h('span', { class: 'badge redact-on', title: 'MAC addresses are shown as <MAC>', text: 'MACs masked' })
+    : h('span', { class: 'badge redact-off', title: 'This result contains real MAC addresses. Treat it as sensitive.', text: 'MACs NOT masked' });
 }
 
 export function downloadText(filename, text, type = 'text/plain') {
