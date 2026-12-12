@@ -11,6 +11,8 @@ Variable                 Default     Meaning
 ======================== =========== ==========================================
 BTLA_MAX_UPLOAD_BYTES    5242880     Largest accepted upload (bytes)
 BTLA_MAX_LINE_LENGTH     4096        Longer log lines are truncated
+BTLA_MAX_RESULT_ENTRIES  2000        Log entries returned per result (errors and
+                                     warnings are kept first)
 BTLA_STORE_MAX_ITEMS     100         Results kept in memory (oldest dropped)
 BTLA_STORE_TTL_SECONDS   3600        How long a result stays available
 BTLA_RULES_FILE          (none)      JSON rules file replacing the built-in rules
@@ -33,6 +35,8 @@ DEFAULT_CORS_ORIGINS: Tuple[str, ...] = (
     "http://127.0.0.1:3000",
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    "http://localhost:8080",
+    "http://127.0.0.1:8080",
 )
 
 _ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(?::\d{1,5})?\Z")
@@ -50,6 +54,7 @@ class Settings:
     max_line_length: int = 4096
     top_n: int = 5
     max_errors: int = 10
+    max_result_entries: int = 2000
     store_max_items: int = 100
     store_ttl_seconds: int = 3600
     rules_file: Optional[str] = None
@@ -78,6 +83,9 @@ class Settings:
             ),
             top_n=defaults.top_n,
             max_errors=defaults.max_errors,
+            max_result_entries=_int_setting(
+                source, "BTLA_MAX_RESULT_ENTRIES", defaults.max_result_entries, 1, 50000
+            ),
             store_max_items=_int_setting(
                 source, "BTLA_STORE_MAX_ITEMS", defaults.store_max_items, 1, 10000
             ),

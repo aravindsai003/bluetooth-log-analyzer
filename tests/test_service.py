@@ -49,16 +49,17 @@ def test_record_for_the_dmesg_sample():
     assert result["schema_version"] == SCHEMA_VERSION
     assert result["analysis_id"] == "a" * 32
     assert result["redacted"] is True
-    assert result["source"] == {
-        "filename": "dmesg_sample.log",
+    assert result["generated_at"] == "2026-12-11T05:30:00Z"
+    assert result["source"] == "dmesg_sample.log"
+    assert result["upload"] == {
         "size_bytes": len(_sample("dmesg_sample.log")),
         "unrecognised_lines": 0,
         "truncated_lines": 0,
     }
-    assert result["summary"]["total_entries"] == 12
-    assert result["summary"]["severity_counts"] == {"ERROR": 3, "WARNING": 2, "INFO": 7}
-    assert result["summary"]["time_span"] == {"first": "3.512345", "last": "25.000001"}
-    assert result["summary"]["finding_count"] == 4
+    assert result["total_entries"] == 12
+    assert result["severity_counts"] == {"ERROR": 3, "WARNING": 2, "INFO": 7}
+    assert result["time_span"] == {"first": "3.512345", "last": "25.000001"}
+    assert result["finding_count"] == 4
     assert result["warnings"] == []
     assert result["report"] == {
         "available": True,
@@ -113,7 +114,7 @@ def test_result_is_json_serialisable_and_round_trips():
 def test_structured_priorities_are_used():
     result = _analyze(_sample("journal_json_sample.log")).result
 
-    assert result["summary"]["severity_counts"] == {"ERROR": 2, "WARNING": 1, "INFO": 4}
+    assert result["severity_counts"] == {"ERROR": 2, "WARNING": 1, "INFO": 4}
 
 
 def test_custom_rules_are_used():
@@ -187,7 +188,7 @@ def test_upload_exactly_at_the_limit_is_accepted():
     line = b"[ 1.0] Bluetooth: ok\n"
     record = _analyze(line, settings=Settings(max_upload_bytes=len(line)))
 
-    assert record.result["summary"]["total_entries"] == 1
+    assert record.result["total_entries"] == 1
 
 
 def test_size_is_checked_before_content():
@@ -224,7 +225,7 @@ def test_a_few_bad_bytes_are_tolerated_with_a_warning():
 
     result = _analyze(data).result
 
-    assert result["summary"]["total_entries"] == 21
+    assert result["total_entries"] == 21
     assert [w["code"] for w in result["warnings"]] == ["invalid_utf8"]
 
 
@@ -233,8 +234,8 @@ def test_utf8_bom_is_ignored():
 
     result = _analyze(data).result
 
-    assert result["summary"]["time_span"]["first"] == "1.0"
-    assert result["source"]["unrecognised_lines"] == 0
+    assert result["time_span"]["first"] == "1.0"
+    assert result["upload"]["unrecognised_lines"] == 0
 
 
 def test_upload_with_only_blank_and_whitespace_after_validation_is_empty():
@@ -247,7 +248,7 @@ def test_upload_with_only_blank_and_whitespace_after_validation_is_empty():
 def test_windows_and_old_mac_line_endings():
     data = b"[ 1.0] Bluetooth: a\r\n[ 2.0] Bluetooth: b\r[ 3.0] Bluetooth: c\n"
 
-    assert _analyze(data).result["summary"]["total_entries"] == 3
+    assert _analyze(data).result["total_entries"] == 3
 
 
 # --- long lines, odd content ----------------------------------------------
@@ -257,8 +258,8 @@ def test_overlong_lines_are_truncated_with_a_warning():
 
     result = _analyze(data, settings=Settings(max_line_length=128)).result
 
-    assert result["source"]["truncated_lines"] == 1
-    assert result["summary"]["total_entries"] == 2
+    assert result["upload"]["truncated_lines"] == 1
+    assert result["total_entries"] == 2
     warning = result["warnings"][0]
     assert warning["code"] == "truncated_lines"
     assert warning["count"] == 1
@@ -269,7 +270,7 @@ def test_unrecognised_lines_are_counted_and_warned_about():
 
     result = _analyze(data).result
 
-    assert result["source"]["unrecognised_lines"] == 2
+    assert result["upload"]["unrecognised_lines"] == 2
     assert result["warnings"] == [{
         "code": "unrecognised_lines",
         "message": "2 line(s) were not in a recognised log format and were analysed as plain text.",
@@ -280,8 +281,8 @@ def test_unrecognised_lines_are_counted_and_warned_about():
 def test_content_with_no_log_lines_at_all_is_still_analysed_as_text():
     result = _analyze(b"just some words\n").result
 
-    assert result["summary"]["total_entries"] == 1
-    assert result["source"]["unrecognised_lines"] == 1
+    assert result["total_entries"] == 1
+    assert result["upload"]["unrecognised_lines"] == 1
 
 
 def test_html_or_script_content_is_kept_as_inert_text():
@@ -289,7 +290,7 @@ def test_html_or_script_content_is_kept_as_inert_text():
 
     result = _analyze(data).result
 
-    assert result["summary"]["total_entries"] == 2  # analysed as text, never executed
+    assert result["total_entries"] == 2  # analysed as text, never executed
     assert json.loads(json.dumps(result)) == result
 
 
@@ -306,7 +307,7 @@ def test_mac_addresses_never_appear_in_result_or_report():
 def test_mac_addresses_in_the_file_name_are_masked():
     record = _analyze(_sample("dmesg_sample.log"), "capture AA:BB:CC:DD:EE:FF.log")
 
-    assert record.result["source"]["filename"] == "capture <MAC>.log"
+    assert record.result["source"] == "capture <MAC>.log"
     assert "AA:BB:CC:DD:EE:FF" not in record.report_markdown
 
 
@@ -352,3 +353,151 @@ def test_builtin_patterns_have_no_unbounded_wildcards():
     for rule in DEFAULT_RULES:
         assert ".*" not in rule.pattern.pattern, rule.name
         assert ".+" not in rule.pattern.pattern, rule.name
+
+
+# --- entries[]: the log lines with severity and matched rules ---------------------
+
+MAC = "AA:BB:CC:DD:EE:FF"
+
+
+def _prio(level, message, second=1):
+    """One line in `dmesg -r` format, which carries a real priority."""
+    return f"<{level}>[{second:>5}.000000] Bluetooth: {message}"
+
+
+def _log(*lines):
+    return ("\n".join(lines) + "\n").encode()
+
+
+def test_entries_mirror_the_log_in_order():
+    data = _sample("dmesg_sample.log")
+    result = _analyze(data).result
+
+    assert result["entries_total"] == result["total_entries"] == 12
+    assert result["entries_truncated"] is False
+    assert len(result["entries"]) == 12
+    raw_stamps = re.findall(r"\[\s*([\d.]+)\]", data.decode())  # read straight from the file text
+    assert [e["timestamp"] for e in result["entries"]] == raw_stamps
+    for entry in result["entries"]:
+        assert set(entry) == {"timestamp", "source", "message", "severity", "rules"}
+        assert entry["severity"] in {"ERROR", "WARNING", "INFO"}
+    counts = {s: sum(e["severity"] == s for e in result["entries"]) for s in ("ERROR", "WARNING", "INFO")}
+    assert counts == result["severity_counts"]
+
+
+def test_entries_carry_the_rules_they_matched():
+    result = _analyze(_sample("dmesg_sample.log")).result
+
+    by_rule = {}
+    for entry in result["entries"]:
+        for rule in entry["rules"]:
+            by_rule[rule] = by_rule.get(rule, 0) + 1
+    # Every finding's count equals the number of entries that name its rule.
+    assert by_rule == {f["rule"]: f["count"] for f in result["findings"]}
+    assert result["findings"]  # the sample really has findings
+
+
+def test_identical_lines_each_keep_their_rules():
+    line = _prio(3, "hci0: command 0x0c03 tx timeout")
+    result = _analyze(_log(line, line, _prio(6, "all fine", 2))).result
+
+    assert [e["rules"] for e in result["entries"]] == [["hci_command_timeout"], ["hci_command_timeout"], []]
+
+
+def test_an_entry_can_match_more_than_one_rule():
+    rules = rules_from_dicts([
+        {"name": "one", "title": "One", "pattern": "banana", "advice": "a"},
+        {"name": "two", "title": "Two", "pattern": "split", "advice": "b"},
+    ])
+
+    result = _analyze(_log(_prio(6, "banana split")), rules=rules).result
+
+    assert result["entries"][0]["rules"] == ["one", "two"]
+
+
+def test_entries_are_capped_with_errors_then_warnings_then_the_rest():
+    lines = []
+    for i in range(10):
+        lines.append(_prio(6, f"info {i}", i * 3))
+        if i == 2:
+            lines.append(_prio(4, "warn A", 100))
+        if i == 4:
+            lines.append(_prio(3, "error A", 101))
+        if i == 6:
+            lines.append(_prio(4, "warn B", 102))
+        if i == 8:
+            lines.append(_prio(3, "error B", 103))
+    settings = Settings(max_result_entries=5)
+
+    result = _analyze(_log(*lines), settings=settings).result
+
+    assert result["entries_total"] == result["total_entries"] == 14
+    assert result["entries_truncated"] is True
+    messages = [e["message"] for e in result["entries"]]
+    # 2 errors + 2 warnings + the first info line, kept in log order
+    assert messages == ["info 0", "warn A", "error A", "warn B", "error B"]
+    # Statistics still count everything
+    assert result["severity_counts"] == {"ERROR": 2, "WARNING": 2, "INFO": 10}
+
+
+def test_errors_alone_over_the_cap_keep_the_earliest_errors():
+    lines = [_prio(3, f"error {i}", i) for i in range(8)] + [_prio(4, "a warning", 50)]
+
+    result = _analyze(_log(*lines), settings=Settings(max_result_entries=3)).result
+
+    assert [e["message"] for e in result["entries"]] == ["error 0", "error 1", "error 2"]
+    assert result["entries_truncated"] is True
+
+
+def test_exactly_at_the_cap_is_not_truncated():
+    lines = [_prio(6, f"info {i}", i) for i in range(5)]
+
+    result = _analyze(_log(*lines), settings=Settings(max_result_entries=5)).result
+
+    assert len(result["entries"]) == 5
+    assert result["entries_truncated"] is False
+
+
+# --- redact on / off ---------------------------------------------------------------
+
+def _mac_log():
+    return _log(
+        _prio(3, f"hci0: command 0x0c03 tx timeout talking to {MAC}", 1),
+        _prio(6, f"device {MAC} connected", 2),
+    )
+
+
+def test_masking_is_the_default_everywhere():
+    record = _analyze(_mac_log(), "capture-aa-bb-cc-dd-ee-ff.log")
+
+    everything = json.dumps(record.result) + record.report_markdown
+    assert MAC not in everything and MAC.lower() not in everything
+    assert record.result["redacted"] is True
+    assert "<MAC>" in record.result["entries"][0]["message"]
+    assert "<MAC>" in record.result["first_errors"][0]["message"]
+
+
+def test_redact_false_keeps_addresses_in_text_but_the_file_name_stays_masked():
+    record = _analyze(_mac_log(), f"capture {MAC}.log", redact=False)
+    result = record.result
+
+    assert result["redacted"] is False
+    assert MAC in result["entries"][0]["message"]
+    assert MAC in result["first_errors"][0]["message"]
+    assert MAC in record.report_markdown
+    assert MAC not in result["source"] and "<MAC>" in result["source"]
+
+
+def test_redact_false_changes_nothing_else():
+    masked = _analyze(_sample("dmesg_sample.log"), analysis_id="a" * 32).result
+    raw = _analyze(_sample("dmesg_sample.log"), analysis_id="a" * 32, redact=False).result
+
+    assert {**raw, "redacted": True} == masked  # the sample has no addresses
+
+
+def test_sources_that_only_differ_by_address_are_added_not_overwritten():
+    lines = [f"<6>[    1.000000] {MAC}: one", "<6>[    2.000000] 11:22:33:44:55:66: two"]
+
+    result = _analyze(_log(*lines)).result
+
+    assert sum(result["sources"].values()) == result["total_entries"] == 2

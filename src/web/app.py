@@ -8,7 +8,7 @@ This file only wires them to HTTP. The engine works without it.
 import logging
 from typing import Any, Dict, Optional, Sequence
 
-from fastapi import FastAPI, File, Request, UploadFile
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
@@ -18,11 +18,15 @@ from src.config import Settings, load_configured_rules
 from src.contract import (
     ANALYZE_PATH,
     API_VERSION,
+    CODE_INVALID_REQUEST,
+    ERROR_STATUS,
     HEALTH_PATH,
     MULTIPART_OVERHEAD_BYTES,
     REPORT_PATH,
     RESULT_PATH,
+    error_body,
     health_body,
+    parse_redact,
 )
 from src.detectors import DEFAULT_RULES, Rule
 from src.service import UploadError, analyze_upload, is_valid_analysis_id
@@ -104,12 +108,22 @@ def create_app(
         return _json(200, health_body(settings, rule_count))
 
     @app.post(ANALYZE_PATH, status_code=201)
-    def analyze(file: UploadFile = File(...)) -> JSONResponse:
+    def analyze(file: UploadFile = File(...), redact: Optional[str] = Form(None)) -> JSONResponse:
+        try:
+            redact_flag = parse_redact(redact)
+        except ValueError as exc:
+            file.file.close()
+            return _error((
+                ERROR_STATUS[CODE_INVALID_REQUEST],
+                error_body(CODE_INVALID_REQUEST, str(exc), {"field": "redact"}),
+            ))
         try:
             # The body limiter already capped the request; this read cap is a
             # second guard so the file can never be read without bound.
             data = file.file.read(settings.max_upload_bytes + MULTIPART_OVERHEAD_BYTES + 1)
-            record = analyze_upload(data, file.filename, settings=settings, rules=rules)
+            record = analyze_upload(
+                data, file.filename, settings=settings, rules=rules, redact=redact_flag
+            )
             store.save(record)
         except UploadError as exc:
             return _error(errors.upload_error_response(exc))

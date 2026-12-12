@@ -45,8 +45,10 @@ def client():
     return make_client()
 
 
-def upload(client, data=LOG_WITH_MAC, name="bt.log", headers=None):
-    return client.post("/api/analyze", files={"file": (name, data, "text/plain")}, headers=headers)
+def upload(client, data=LOG_WITH_MAC, name="bt.log", headers=None, fields=None):
+    return client.post(
+        "/api/analyze", files={"file": (name, data, "text/plain")}, data=fields, headers=headers
+    )
 
 
 def sample(name):
@@ -75,6 +77,7 @@ def test_health(client):
     assert body["version"] == "1.0"
     assert body["rule_count"] == len(DEFAULT_RULES)
     assert body["limits"]["max_upload_bytes"] == Settings().max_upload_bytes
+    assert body["limits"]["max_result_entries"] == Settings().max_result_entries
     assert response.headers["cache-control"] == "no-store"
 
 
@@ -90,9 +93,9 @@ def test_analyze_returns_201_with_location_and_the_engines_real_result(client):
     assert ID_RE.match(body["analysis_id"])
     assert response.headers["location"] == "/api/results/" + body["analysis_id"]
     expected = analyze_upload(data, "dmesg_sample.log").result
-    assert body["summary"] == expected["summary"]
-    assert body["findings"] == expected["findings"]
-    assert body["source"]["filename"] == "dmesg_sample.log"
+    for key in ("total_entries", "severity_counts", "time_span", "sources", "top_problems", "findings"):
+        assert body[key] == expected[key], key
+    assert body["source"] == "dmesg_sample.log"
     assert body["report"]["available"] is True
     assert body["report"]["url"] == "/api/results/{}/report".format(body["analysis_id"])
 
@@ -101,7 +104,7 @@ def test_analyze_json_journal_log(client):
     response = upload(client, sample("journal_json_sample.log"), "journal.json")
 
     assert response.status_code == 201
-    assert response.json()["summary"]["total_entries"] > 0
+    assert response.json()["total_entries"] > 0
 
 
 def test_each_upload_gets_its_own_id(client):
@@ -396,3 +399,90 @@ def test_results_expire(client):
     clock["now"] += 61
 
     assert_error(expiring.get("/api/results/" + analysis_id), 404, "not_found")
+
+
+# --- the fields the frontend reads --------------------------------------------
+
+def test_the_result_has_the_flat_shape_the_frontend_requires(client):
+    body = upload(client).json()
+
+    assert isinstance(body["total_entries"], int)
+    assert set(body["severity_counts"]) == {"ERROR", "WARNING", "INFO"}
+    assert isinstance(body["findings"], list)
+    assert isinstance(body["source"], str)
+    assert body["generated_at"].endswith("Z")
+    assert body["redacted"] is True
+
+
+def test_entries_come_back_with_severity_and_rules(client):
+    body = upload(client).json()
+
+    assert body["entries_total"] == body["total_entries"] == len(body["entries"]) == 3
+    assert body["entries_truncated"] is False
+    per_severity = {s: sum(e["severity"] == s for e in body["entries"]) for s in ("ERROR", "WARNING", "INFO")}
+    assert per_severity == body["severity_counts"]
+    assert any(e["rules"] for e in body["entries"])
+    assert MAC not in json.dumps(body)
+
+
+def test_entries_are_capped_by_the_setting():
+    small = make_client(dataclasses.replace(Settings(), max_result_entries=2))
+
+    body = upload(small).json()
+
+    assert len(body["entries"]) == 2
+    assert body["entries_total"] == 3 and body["entries_truncated"] is True
+    assert body["total_entries"] == 3  # statistics are never capped
+
+
+# --- the optional redact field -------------------------------------------------
+
+def test_redact_false_returns_real_addresses_in_result_and_report(client):
+    created = upload(client, fields={"redact": "false"})
+    body = created.json()
+
+    assert created.status_code == 201
+    assert body["redacted"] is False
+    assert MAC in json.dumps(body)
+    assert MAC in client.get("/api/results/" + body["analysis_id"]).text
+    assert MAC in client.get(body["report"]["url"]).text
+
+
+@pytest.mark.parametrize("value", ["true", "TRUE"])
+def test_redact_true_masks(client, value):
+    body = upload(client, fields={"redact": value}).json()
+
+    assert body["redacted"] is True
+    assert MAC not in json.dumps(body)
+
+
+def test_the_file_name_is_masked_even_with_redact_false(client):
+    body = upload(client, name="capture-" + MAC + ".log", fields={"redact": "false"}).json()
+
+    assert MAC not in body["source"]
+
+
+@pytest.mark.parametrize("value", ["", "yes", "0", "maybe"])
+def test_invalid_redact_is_a_400_naming_the_field(client, value):
+    response = upload(client, fields={"redact": value})
+
+    assert_error(response, 400, "invalid_request")
+    assert response.json()["error"]["details"] == {"field": "redact"}
+
+
+def test_an_unknown_extra_field_is_ignored(client):
+    assert upload(client, fields={"something_else": "x"}).status_code == 201
+
+
+def test_cors_allows_the_frontends_dev_server_by_default(client):
+    response = client.options(
+        "/api/analyze",
+        headers={
+            "Origin": "http://localhost:8080",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://localhost:8080"

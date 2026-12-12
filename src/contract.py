@@ -41,6 +41,7 @@ MESSAGE_MISSING_FILE = (
 MESSAGE_INVALID_REQUEST = "The request could not be understood."
 MESSAGE_NOT_FOUND = "No analysis with this ID exists. It may have expired."
 MESSAGE_ROUTE_NOT_FOUND = "No such endpoint."
+MESSAGE_INVALID_REDACT = "The 'redact' field must be 'true' or 'false'."
 MESSAGE_METHOD_NOT_ALLOWED = "This endpoint does not support that HTTP method."
 MESSAGE_INTERNAL_ERROR = "An unexpected error occurred. The analysis was not completed."
 
@@ -52,6 +53,25 @@ REPORT_PATH = "/api/results/{analysis_id}/report"
 # Extra bytes allowed on top of the file limit for multipart framing
 # (boundaries, part headers); the limit applies to the whole request body.
 MULTIPART_OVERHEAD_BYTES = 64 * 1024
+
+
+def parse_redact(value: Optional[str]) -> bool:
+    """Read the optional ``redact`` form field.
+
+    Absent means ``True`` (MAC addresses are masked by default). Only the
+    words ``true`` and ``false`` are accepted, in any letter case.
+
+    Raises:
+        ValueError: For any other value.
+    """
+    if value is None:
+        return True
+    word = value.strip().lower()
+    if word == "true":
+        return True
+    if word == "false":
+        return False
+    raise ValueError(MESSAGE_INVALID_REDACT)
 
 
 def error_body(code: str, message: str, details: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -68,6 +88,7 @@ def health_body(settings: Settings, rule_count: int) -> Dict[str, Any]:
         "limits": {
             "max_upload_bytes": settings.max_upload_bytes,
             "max_line_length": settings.max_line_length,
+            "max_result_entries": settings.max_result_entries,
             "max_stored_results": settings.store_max_items,
             "result_ttl_seconds": settings.store_ttl_seconds,
         },

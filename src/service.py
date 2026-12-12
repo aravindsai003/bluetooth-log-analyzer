@@ -7,15 +7,16 @@ dictionary following the contract in ``docs/api-contract.md``.
 
 Because the bytes come from an untrusted user, this layer validates them
 (size, emptiness, binary content), truncates absurdly long lines, sanitises
-the file name, and **always masks MAC addresses**. The raw upload is never
-kept; only the masked result and report exist afterwards.
+the file name, and masks MAC addresses by default (``redact=False`` keeps
+them, for a user who asked for it). The raw upload is never kept; only the
+result and report exist afterwards.
 """
 
 import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from src.analyzer import analyze_entries
 from src.config import Settings
@@ -130,15 +131,22 @@ def _split_lines(text: str, max_line_length: int) -> "tuple[List[str], int]":
     return lines, truncated
 
 
-def _entry_dict(entry: LogEntry) -> Dict[str, Any]:
+Text = Callable[[str], str]
+
+
+def _identity(value: str) -> str:
+    return value
+
+
+def _entry_dict(entry: LogEntry, text: Text) -> Dict[str, Any]:
     return {
         "timestamp": entry.timestamp,
         "source": entry.source,
-        "message": redact_macs(entry.message),
+        "message": text(entry.message),
     }
 
 
-def _finding_dict(finding: Finding) -> Dict[str, Any]:
+def _finding_dict(finding: Finding, text: Text) -> Dict[str, Any]:
     rule = finding.rule
     return {
         "rule": rule.name,
@@ -147,9 +155,54 @@ def _finding_dict(finding: Finding) -> Dict[str, Any]:
         "severity": rule.severity.value,
         "count": finding.count,
         "advice": rule.advice,
-        "first_seen": _entry_dict(finding.first),
-        "last_seen": _entry_dict(finding.last),
+        "first_seen": _entry_dict(finding.first, text),
+        "last_seen": _entry_dict(finding.last, text),
     }
+
+
+_SELECTION_RANK = {Severity.ERROR: 0, Severity.WARNING: 1}  # everything else ranks 2
+
+
+def _select_entries(entries: Sequence[LogEntry], limit: int) -> "tuple[List[LogEntry], bool]":
+    """Choose which entries go into the result.
+
+    Everything is kept when it fits. Otherwise errors come first, then
+    warnings, then the rest, each in log order, until ``limit`` is reached;
+    the chosen entries are returned in their original log order.
+
+    Returns:
+        ``(chosen entries, truncated)``.
+    """
+    if len(entries) <= limit:
+        return list(entries), False
+    ranked = sorted(
+        range(len(entries)),
+        key=lambda i: (_SELECTION_RANK.get(entries[i].severity, 2), i),
+    )
+    chosen = sorted(ranked[:limit])
+    return [entries[i] for i in chosen], True
+
+
+def _entries_list(
+    entries: Sequence[LogEntry], findings: Sequence[Finding], limit: int, text: Text
+) -> "tuple[List[Dict[str, Any]], int, bool]":
+    """Build ``entries[]``: each entry with the names of the rules it matched."""
+    rules_by_entry: Dict[int, List[str]] = {}
+    for finding in findings:
+        for entry in finding.entries:
+            rules_by_entry.setdefault(id(entry), []).append(finding.rule.name)
+    chosen, truncated = _select_entries(entries, limit)
+    rows = [
+        {
+            "timestamp": e.timestamp,
+            "source": text(e.source) if e.source is not None else None,
+            "message": text(e.message),
+            "severity": e.severity.value,
+            "rules": rules_by_entry.get(id(e), []),
+        }
+        for e in chosen
+    ]
+    return rows, len(entries), truncated
 
 
 def _warnings(
@@ -187,6 +240,7 @@ def analyze_upload(
     rules: Optional[Sequence[Rule]] = None,
     now: Optional[datetime] = None,
     analysis_id: Optional[str] = None,
+    redact: bool = True,
 ) -> AnalysisRecord:
     """Validate and analyze an uploaded log.
 
@@ -197,6 +251,8 @@ def analyze_upload(
         rules: Detection rules; defaults to the built-in rules.
         now: Creation time (UTC); defaults to the current time. For tests.
         analysis_id: ID to use; defaults to a new random ID. For tests.
+        redact: Mask MAC addresses in every text value (default). The upload's
+            file name is always masked.
 
     Returns:
         An :class:`AnalysisRecord` whose ``result`` follows the API contract.
@@ -209,46 +265,54 @@ def analyze_upload(
     analysis_id = analysis_id or new_analysis_id()
     display_name = sanitize_filename(filename)
 
-    text = _decode(data, settings)
-    lines, truncated = _split_lines(text, settings.max_line_length)
+    decoded = _decode(data, settings)
+    lines, truncated = _split_lines(decoded, settings.max_line_length)
     entries = list(parse_lines(lines))
     if not entries:
         raise UploadError(CODE_EMPTY_FILE, "The file contains no log lines.")
 
     analysis = analyze_entries(entries, top_n=settings.top_n, rules=rules)
     summary = analysis.summary
+    text: Text = redact_macs if redact else _identity
     unrecognised = sum(1 for e in entries if e.timestamp is None)
     report_filename = f"bluetooth-report-{analysis_id[:8]}.md"
     errors = [e for e in entries if e.severity is Severity.ERROR][: settings.max_errors]
+    entry_rows, entries_total, entries_truncated = _entries_list(
+        entries, analysis.findings, settings.max_result_entries, text
+    )
+    sources: Dict[str, int] = {}
+    for name, count in summary.by_source.items():
+        sources[text(name)] = sources.get(text(name), 0) + count
 
     result: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "analysis_id": analysis_id,
-        "created_at": created.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "redacted": True,
-        "source": {
-            "filename": display_name,
+        "generated_at": created.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "redacted": redact,
+        "source": display_name,
+        "upload": {
             "size_bytes": len(data),
             "unrecognised_lines": unrecognised,
             "truncated_lines": truncated,
         },
-        "summary": {
-            "total_entries": summary.total,
-            "severity_counts": {sev.value: n for sev, n in summary.by_severity.items()},
-            "time_span": {
-                "first": summary.first_timestamp,
-                "last": summary.last_timestamp,
-            },
-            "sources": {redact_macs(name): n for name, n in summary.by_source.items()},
-            "finding_count": len(analysis.findings),
-            "top_problems": [
-                {"message": redact_macs(p.message), "severity": p.severity.value, "count": p.count}
-                for p in summary.top_problems
-            ],
+        "total_entries": summary.total,
+        "time_span": {
+            "first": summary.first_timestamp,
+            "last": summary.last_timestamp,
         },
-        "findings": [_finding_dict(f) for f in analysis.findings],
-        "first_errors": [_entry_dict(e) for e in errors],
-        "warnings": _warnings(truncated, unrecognised, "�" in text, settings),
+        "severity_counts": {sev.value: n for sev, n in summary.by_severity.items()},
+        "sources": sources,
+        "finding_count": len(analysis.findings),
+        "top_problems": [
+            {"message": text(p.message), "severity": p.severity.value, "count": p.count}
+            for p in summary.top_problems
+        ],
+        "findings": [_finding_dict(f, text) for f in analysis.findings],
+        "first_errors": [_entry_dict(e, text) for e in errors],
+        "warnings": _warnings(truncated, unrecognised, "�" in decoded, settings),
+        "entries": entry_rows,
+        "entries_total": entries_total,
+        "entries_truncated": entries_truncated,
         "report": {
             "available": True,
             "format": "markdown",
@@ -262,13 +326,13 @@ def analyze_upload(
         analysis.findings,
         summary,
         source_name=display_name,
-        redact=True,
+        redact=redact,
         generated_at=created,
         max_errors=settings.max_errors,
     )
     return AnalysisRecord(
         analysis_id=analysis_id,
-        created_at=result["created_at"],
+        created_at=result["generated_at"],
         result=result,
         report_markdown=report,
         report_filename=report_filename,

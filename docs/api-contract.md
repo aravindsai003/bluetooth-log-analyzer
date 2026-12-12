@@ -8,9 +8,12 @@ engine** on `sample_logs/dmesg_sample.log` (only the analysis ID and creation
 time are fixed placeholder values). A test fails if this document and the code
 disagree.
 
-> **Status:** v1.0 is the proposed contract. Please confirm it, or list changes
-> you need, **before** building against it. After confirmation, changes follow
-> the [change policy](#10-change-policy). Nothing changes silently.
+> **Status:** v1.0 is the proposed contract, **aligned with the frontend's own
+> proposal** (`web/API_CONTRACT.md`): the result object is flat and its core
+> fields are the same ones the CLI prints with `--format json`. Please confirm
+> it, or list changes you need, **before** building against it. After
+> confirmation, changes follow the [change policy](#10-change-policy). Nothing
+> changes silently.
 
 ## Contents
 
@@ -44,13 +47,13 @@ disagree.
   here start with `/api`. URLs inside responses (such as `report.url`) are
   **relative to the base URL**.
 - **Analysis ID:** 32 lowercase hexadecimal characters.
-- **`created_at`:** ISO 8601, UTC, always `YYYY-MM-DDTHH:MM:SSZ`.
+- **`generated_at`:** ISO 8601, UTC, always `YYYY-MM-DDTHH:MM:SSZ`.
 - **Severity values:** exactly `ERROR`, `WARNING` or `INFO` (uppercase).
 - **Log timestamps** (`timestamp` inside entries and `time_span`) are **strings
   exactly as they appear in the log, not normalised**. Depending on the log they
   look like `12.883301` (seconds since boot), `Dec 09 06:42:10` (no year or time
   zone) or `2025-12-10T01:20:00+0000`. Display them as text; do not parse them.
-  `created_at` is the only timestamp guaranteed to be ISO 8601.
+  `generated_at` is the only timestamp guaranteed to be ISO 8601.
 - **Nullable fields** are documented as `string | null`; they are always present,
   never omitted.
 - **Unknown fields:** clients must ignore fields they do not know, so additive
@@ -81,6 +84,7 @@ No parameters. Returns `200`:
   "limits": {
     "max_upload_bytes": 5242880,
     "max_line_length": 4096,
+    "max_result_entries": 2000,
     "max_stored_results": 100,
     "result_ttl_seconds": 3600
   }
@@ -95,6 +99,7 @@ No parameters. Returns `200`:
 | `limits` | object | The backend's current limits (fields below) |
 | `limits.max_upload_bytes` | integer | Largest accepted upload, in bytes |
 | `limits.max_line_length` | integer | Longer lines are truncated (with a warning) |
+| `limits.max_result_entries` | integer | Most log entries returned in `entries` |
 | `limits.max_stored_results` | integer | Results kept at once; the oldest are dropped |
 | `limits.result_ttl_seconds` | integer | How long a result stays available |
 
@@ -102,8 +107,13 @@ No parameters. Returns `200`:
 
 Uploads one log file and analyzes it synchronously.
 
-**Request:** `Content-Type: multipart/form-data` with **one file field named
-`file`**. Other parts are ignored.
+**Request:** `Content-Type: multipart/form-data` with a **file field named
+`file`** and, optionally, a text field `redact`. Other parts are ignored.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `file` | yes | The log file |
+| `redact` | no | `"true"` (default) masks MAC addresses as `<MAC>` in every text value; `"false"` keeps them. Any other value is `400 invalid_request` with `details.field` = `"redact"`. The result's `redacted` field says what was done |
 
 ```bash
 curl -F "file=@sample_logs/dmesg_sample.log" http://localhost:8000/api/analyze
@@ -112,6 +122,7 @@ curl -F "file=@sample_logs/dmesg_sample.log" http://localhost:8000/api/analyze
 ```javascript
 const form = new FormData();
 form.append("file", fileInput.files[0]);   // field name must be "file"
+form.append("redact", "true");             // optional; "true" is the default
 const response = await fetch(`${API_BASE}/api/analyze`, { method: "POST", body: form });
 // Do NOT set the Content-Type header yourself; the browser adds the boundary.
 ```
@@ -124,58 +135,56 @@ Body: the [analysis result object](#4-the-analysis-result-object):
 {
   "schema_version": "1.0",
   "analysis_id": "0123456789abcdef0123456789abcdef",
-  "created_at": "2026-12-11T05:30:00Z",
+  "generated_at": "2026-12-11T05:30:00Z",
   "redacted": true,
-  "source": {
-    "filename": "dmesg_sample.log",
+  "source": "dmesg_sample.log",
+  "upload": {
     "size_bytes": 758,
     "unrecognised_lines": 0,
     "truncated_lines": 0
   },
-  "summary": {
-    "total_entries": 12,
-    "severity_counts": {
-      "ERROR": 3,
-      "WARNING": 2,
-      "INFO": 7
-    },
-    "time_span": {
-      "first": "3.512345",
-      "last": "25.000001"
-    },
-    "sources": {
-      "Bluetooth": 11,
-      "NET": 1
-    },
-    "finding_count": 4,
-    "top_problems": [
-      {
-        "message": "hci0: Direct firmware load for intel/ibt-<N>-<N>-<N>.sfi failed with error -<N>",
-        "severity": "ERROR",
-        "count": 1
-      },
-      {
-        "message": "hci0: Opcode <HEX> failed: -<N>",
-        "severity": "ERROR",
-        "count": 1
-      },
-      {
-        "message": "hci0: Retrying controller reset",
-        "severity": "WARNING",
-        "count": 1
-      },
-      {
-        "message": "hci0: Warning: firmware version is older than expected",
-        "severity": "WARNING",
-        "count": 1
-      },
-      {
-        "message": "hci0: command <HEX> tx timeout",
-        "severity": "ERROR",
-        "count": 1
-      }
-    ]
+  "total_entries": 12,
+  "time_span": {
+    "first": "3.512345",
+    "last": "25.000001"
   },
+  "severity_counts": {
+    "ERROR": 3,
+    "WARNING": 2,
+    "INFO": 7
+  },
+  "sources": {
+    "Bluetooth": 11,
+    "NET": 1
+  },
+  "finding_count": 4,
+  "top_problems": [
+    {
+      "message": "hci0: Direct firmware load for intel/ibt-<N>-<N>-<N>.sfi failed with error -<N>",
+      "severity": "ERROR",
+      "count": 1
+    },
+    {
+      "message": "hci0: Opcode <HEX> failed: -<N>",
+      "severity": "ERROR",
+      "count": 1
+    },
+    {
+      "message": "hci0: Retrying controller reset",
+      "severity": "WARNING",
+      "count": 1
+    },
+    {
+      "message": "hci0: Warning: firmware version is older than expected",
+      "severity": "WARNING",
+      "count": 1
+    },
+    {
+      "message": "hci0: command <HEX> tx timeout",
+      "severity": "ERROR",
+      "count": 1
+    }
+  ],
   "findings": [
     {
       "rule": "hci_command_timeout",
@@ -268,6 +277,104 @@ Body: the [analysis result object](#4-the-analysis-result-object):
     }
   ],
   "warnings": [],
+  "entries": [
+    {
+      "timestamp": "3.512345",
+      "source": "Bluetooth",
+      "message": "Core ver 2.22",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "3.512367",
+      "source": "NET",
+      "message": "Registered PF_BLUETOOTH protocol family",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "3.512369",
+      "source": "Bluetooth",
+      "message": "HCI device and connection manager initialized",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "3.512377",
+      "source": "Bluetooth",
+      "message": "HCI socket layer initialized",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "4.101820",
+      "source": "Bluetooth",
+      "message": "hci0: Bootloader revision 0.4 build 0 week 30 2018",
+      "severity": "INFO",
+      "rules": []
+    },
+    {
+      "timestamp": "4.150002",
+      "source": "Bluetooth",
+      "message": "hci0: Warning: firmware version is older than expected",
+      "severity": "WARNING",
+      "rules": []
+    },
+    {
+      "timestamp": "4.220114",
+      "source": "Bluetooth",
+      "message": "hci0: Direct firmware load for intel/ibt-19-0-4.sfi failed with error -2",
+      "severity": "ERROR",
+      "rules": [
+        "firmware_load_failure"
+      ]
+    },
+    {
+      "timestamp": "12.883301",
+      "source": "Bluetooth",
+      "message": "hci0: command 0x0c03 tx timeout",
+      "severity": "ERROR",
+      "rules": [
+        "hci_command_timeout"
+      ]
+    },
+    {
+      "timestamp": "14.901122",
+      "source": "Bluetooth",
+      "message": "hci0: Opcode 0x0c03 failed: -110",
+      "severity": "ERROR",
+      "rules": [
+        "hci_opcode_failed"
+      ]
+    },
+    {
+      "timestamp": "20.004455",
+      "source": "Bluetooth",
+      "message": "hci0: Retrying controller reset",
+      "severity": "WARNING",
+      "rules": [
+        "controller_reset"
+      ]
+    },
+    {
+      "timestamp": "22.310987",
+      "source": "Bluetooth",
+      "message": "hci0: Controller reset complete",
+      "severity": "INFO",
+      "rules": [
+        "controller_reset"
+      ]
+    },
+    {
+      "timestamp": "25.000001",
+      "source": "Bluetooth",
+      "message": "MGMT ver 1.22",
+      "severity": "INFO",
+      "rules": []
+    }
+  ],
+  "entries_total": 12,
+  "entries_truncated": false,
   "report": {
     "available": true,
     "format": "markdown",
@@ -298,8 +405,8 @@ Returns the diagnostic report as **Markdown** (`200`):
 Fetch it with a normal link (the browser downloads it), or with `fetch()` and
 render the text yourself. Errors: `404 not_found`.
 
-The report is generated when the analysis runs. It is always masked (see
-[section 8](#8-retention-privacy-and-security)).
+The report is generated when the analysis runs, with the same `redact` choice
+as the result (see [section 8](#8-retention-privacy-and-security)).
 
 ## 4. The analysis result object
 
@@ -309,27 +416,30 @@ Returned by `POST /api/analyze` and `GET /api/results/{analysis_id}`.
 |---|---|---|
 | `schema_version` | string | Contract version of this object (`"1.0"`) |
 | `analysis_id` | string | 32 hex characters |
-| `created_at` | string | When the analysis ran (UTC, ISO 8601) |
-| `redacted` | boolean | Always `true` in v1.0: MAC addresses are masked as `<MAC>` |
-| `source.filename` | string | Sanitised upload file name (path removed, MACs masked) |
-| `source.size_bytes` | integer | Size of the upload |
-| `source.unrecognised_lines` | integer | Lines not in a known log format (analysed as plain text) |
-| `source.truncated_lines` | integer | Lines cut to `max_line_length` |
-| `summary.total_entries` | integer | Non-blank lines analysed |
-| `summary.severity_counts` | object | Integers for **all three** keys `ERROR`, `WARNING`, `INFO` |
-| `summary.time_span.first` / `.last` | string \| null | First and last log timestamp found (as logged) |
-| `summary.sources` | object | Entry count per source (for example `Bluetooth`, `bluetoothd`); `(unknown)` if none |
-| `summary.finding_count` | integer | Length of `findings` |
-| `summary.top_problems` | array | Most repeated ERROR/WARNING messages, see below |
+| `generated_at` | string | When the analysis ran (UTC, ISO 8601) |
+| `redacted` | boolean | `true` when MAC addresses were masked as `<MAC>` (the default); `false` only if the upload asked for `redact=false` |
+| `source` | string | Sanitised upload file name (path removed, MACs always masked) |
+| `upload.size_bytes` | integer | Size of the upload |
+| `upload.unrecognised_lines` | integer | Lines not in a known log format (analysed as plain text) |
+| `upload.truncated_lines` | integer | Lines cut to `max_line_length` |
+| `total_entries` | integer | Non-blank lines analysed |
+| `severity_counts` | object | Integers for **all three** keys `ERROR`, `WARNING`, `INFO` |
+| `time_span.first` / `.last` | string \| null | First and last log timestamp found (as logged) |
+| `sources` | object | Entry count per source (for example `Bluetooth`, `bluetoothd`); `(unknown)` if none |
+| `finding_count` | integer | Length of `findings` |
+| `top_problems` | array | Most repeated ERROR/WARNING messages, see below |
 | `findings` | array | Detected known failure patterns, see below |
 | `first_errors` | array | The first 10 ERROR-level log entries, see *entry* below |
 | `warnings` | array | Notes about the upload that did not stop the analysis |
+| `entries` | array | The log entries themselves, with severity and matched rules, see below |
+| `entries_total` | integer | Number of entries in the analysed log (equals `total_entries`) |
+| `entries_truncated` | boolean | `true` when `entries` holds fewer than `entries_total` |
 | `report.available` | boolean | `true` when a report can be downloaded |
 | `report.format` | string | `"markdown"` |
 | `report.filename` | string | Suggested download file name |
 | `report.url` | string | Relative URL of the report |
 
-**`summary.top_problems[]`**: repeated problems with numbers and addresses
+**`top_problems[]`**: repeated problems with numbers and addresses
 normalised so repeats group (`0x0c03` becomes `<HEX>`):
 `message` (string), `severity` (`ERROR`\|`WARNING`), `count` (integer).
 Ordered by `count` descending, then by `message`.
@@ -348,7 +458,22 @@ Ordered by `count` descending, then by `message`.
 | `last_seen` | entry | Last matching log entry (equals `first_seen` when `count` is 1) |
 
 **entry** (used by `first_seen`, `last_seen` and `first_errors`):
-`timestamp` (string \| null), `source` (string \| null), `message` (string, masked).
+`timestamp` (string \| null), `source` (string \| null), `message` (string, masked
+unless `redacted` is `false`).
+
+**`entries[]`**: the log lines, in log order. Each item is an *entry* plus:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `severity` | string | `ERROR`, `WARNING` or `INFO`. Taken from the log's real priority when it has one (`journalctl -o json`, `dmesg -x`/`-r`), otherwise from keywords |
+| `rules` | array of string | `rule` names of the `findings` this entry matched (empty if none) |
+
+At most `limits.max_result_entries` entries are returned (default 2000). When the
+log has more, **errors are kept first, then warnings, then the rest**, and the
+chosen entries stay in log order; `entries_truncated` is then `true` and
+`entries_total` tells you how many there were. Show a notice such as "Showing
+2,000 of 14,310 entries". Every entry still counts in `severity_counts`,
+`sources` and the findings.
 
 **`warnings[]`**: `code` (string), `message` (string), `count` (integer \| null).
 Codes in v1.0: `truncated_lines`, `unrecognised_lines`, `invalid_utf8`.
@@ -518,7 +643,7 @@ Browsers only let a page call an API on another origin if the API allows it.
 By default the backend allows these origins (local development):
 
 `http://localhost:3000`, `http://127.0.0.1:3000`, `http://localhost:5173`,
-`http://127.0.0.1:5173`
+`http://127.0.0.1:5173`, `http://localhost:8080`, `http://127.0.0.1:8080`
 
 Any other origin must be configured by the operator with the environment
 variable `BTLA_CORS_ORIGINS` (comma-separated, no trailing slash). Allowed
@@ -533,9 +658,13 @@ not used.
   `limits.result_ttl_seconds` (default 3600 s). After that, or after a backend
   restart, the result is gone and `GET` returns `404 not_found`. Show a clear
   message such as "This analysis has expired. Please upload the log again."
-- **The uploaded log itself is never stored**, only the masked result and report.
-- **MAC addresses are always masked** as `<MAC>` in results, reports and file
-  names. There is no option to disable this through the API.
+- **The uploaded log itself is never stored**, only the result and report.
+- **MAC addresses are masked by default** as `<MAC>` in results and reports. The
+  upload can opt out with `redact=false` (the same as the CLI's `--no-redact`),
+  for example to tell two devices apart; `redacted` in the result then says
+  `false`. The uploaded file's **name** is always masked. Raw MAC addresses are
+  only ever returned to whoever holds the result's ID, so treat such results as
+  sensitive.
 - **No authentication in v1.0.** Anyone who can reach the API can upload and can
   read a result if they know its random 128-bit ID. Do not expose the backend to
   the public internet without a gateway or authentication in front of it.
@@ -559,6 +688,7 @@ Optional settings (environment variables):
 |---|---|---|
 | `BTLA_MAX_UPLOAD_BYTES` | `5242880` | Largest accepted upload |
 | `BTLA_MAX_LINE_LENGTH` | `4096` | Longer lines are truncated |
+| `BTLA_MAX_RESULT_ENTRIES` | `2000` | Log entries returned per result (1 to 50000) |
 | `BTLA_STORE_MAX_ITEMS` | `100` | Results kept in memory |
 | `BTLA_STORE_TTL_SECONDS` | `3600` | Result lifetime |
 | `BTLA_RULES_FILE` | none | JSON rules file replacing the built-in rules |
@@ -578,12 +708,13 @@ Optional settings (environment variables):
 | Version | Date | Change |
 |---|---|---|
 | 1.0 | 2026-12-11 | First version of the contract (proposed, awaiting confirmation) |
+| 1.0 | 2026-12-12 | **Draft revised before any client existed**, to match the frontend's proposal (`web/API_CONTRACT.md`): result object flattened (`summary.*` moved to the top level), `created_at` renamed `generated_at`, `source` is now the file name string with the upload facts in `upload`, `entries[]` with `entries_total` and `entries_truncated` added, optional `redact` upload field, `limits.max_result_entries` added to health, ports 8080 added to the default CORS origins. Not a breaking change for anyone: no client had been built against the earlier draft |
 
 ## 11. Open items to confirm
 
 1. **Origins:** which origin(s) will the web app be served from? (Needed for CORS.)
 2. **Limits:** is 5 MiB enough for your users' logs?
-3. **Entry browsing:** v1.0 returns findings, statistics and the first errors, not
-   every log line. Does the UI need a paginated list of all entries? (It would
-   be added as a new endpoint, a compatible change.)
+3. **Entry browsing:** `entries` is capped (default 2000, errors first). If the UI
+   needs every line of very large logs, a paginated entries endpoint can be
+   added as a compatible change.
 4. **Persistence:** is losing results after one hour or a restart acceptable?

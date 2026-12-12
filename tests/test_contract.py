@@ -22,6 +22,7 @@ from src.contract import (
     RESULT_PATH,
     error_body,
     health_body,
+    parse_redact,
 )
 from src.detectors import DEFAULT_RULES
 from src.service import (
@@ -64,8 +65,8 @@ def test_documented_example_text_is_exactly_what_the_generator_prints(name):
 def test_analyze_example_is_a_genuine_analysis_of_the_sample_log():
     result = json.loads(DOCUMENTED["analyze-response"])
 
-    assert result["source"]["filename"] == "dmesg_sample.log"
-    assert result["summary"]["total_entries"] == 12
+    assert result["source"] == "dmesg_sample.log"
+    assert result["total_entries"] == 12
     assert [f["rule"] for f in result["findings"]] == [
         "hci_command_timeout", "hci_opcode_failed", "firmware_load_failure", "controller_reset",
     ]
@@ -136,7 +137,7 @@ def test_default_cors_origins_are_documented():
 
 def _leaf_paths(prefix, value):
     """Dotted paths of a result's fields (stopping at lists and the 'sources' map)."""
-    if isinstance(value, dict) and prefix not in {"summary.sources", "summary.severity_counts"}:
+    if isinstance(value, dict) and prefix not in {"sources", "severity_counts"}:
         for key, child in value.items():
             yield from _leaf_paths(f"{prefix}.{key}" if prefix else key, child)
     else:
@@ -147,8 +148,8 @@ def test_every_result_field_is_documented():
     result = example_objects()["analyze-response"]
 
     for path in _leaf_paths("", result):
-        if path in {"summary.time_span.first", "summary.time_span.last"}:
-            assert "`summary.time_span.first` / `.last`" in DOC
+        if path in {"time_span.first", "time_span.last"}:
+            assert "`time_span.first` / `.last`" in DOC
         else:
             assert f"`{path}`" in DOC, f"result field {path} is not documented"
 
@@ -162,8 +163,10 @@ def test_every_finding_and_entry_field_is_documented():
         assert f"`{key}`" in DOC, f"entry field {key} is not documented"
     for key in result["warnings"][0] if result["warnings"] else ("code", "message", "count"):
         assert f"`{key}`" in DOC
-    for key in result["summary"]["top_problems"][0]:
+    for key in result["top_problems"][0]:
         assert f"`{key}`" in DOC
+    for key in result["entries"][0]:
+        assert f"`{key}`" in DOC, f"entries[] field {key} is not documented"
 
 
 def test_every_health_field_is_documented():
@@ -184,7 +187,7 @@ def test_error_body_always_has_details():
 
 def test_health_body_reflects_settings():
     settings = Settings(max_upload_bytes=1234, max_line_length=256, store_max_items=7,
-                        store_ttl_seconds=99)
+                        store_ttl_seconds=99, max_result_entries=55)
 
     body = health_body(settings, 3)
 
@@ -192,6 +195,7 @@ def test_health_body_reflects_settings():
     assert body["limits"] == {
         "max_upload_bytes": 1234,
         "max_line_length": 256,
+        "max_result_entries": 55,
         "max_stored_results": 7,
         "result_ttl_seconds": 99,
     }
@@ -199,3 +203,31 @@ def test_health_body_reflects_settings():
 
 def test_builtin_rule_count_in_the_document():
     assert json.loads(DOCUMENTED["health"])["rule_count"] == len(DEFAULT_RULES)
+
+
+# --- the optional "redact" upload field --------------------------------------
+
+@pytest.mark.parametrize("value, expected", [
+    (None, True), ("true", True), ("TRUE", True), (" True ", True),
+    ("false", False), ("False", False), (" false\t", False),
+])
+def test_parse_redact_accepts_only_true_and_false(value, expected):
+    assert parse_redact(value) is expected
+
+
+@pytest.mark.parametrize("value", ["", "yes", "no", "0", "1", "on", "truee", "null"])
+def test_parse_redact_rejects_everything_else(value):
+    with pytest.raises(ValueError, match="redact"):
+        parse_redact(value)
+
+
+def test_the_redact_field_and_its_error_are_documented():
+    assert "`redact`" in DOC
+    assert "details.field" in DOC
+
+
+def test_default_cors_origins_in_the_document_match_the_code():
+    from src.config import DEFAULT_CORS_ORIGINS
+
+    for origin in DEFAULT_CORS_ORIGINS:
+        assert f"`{origin}`" in DOC, f"{origin} is not documented"
