@@ -23,6 +23,7 @@ def test_defaults():
     assert settings.store_max_items == 100
     assert settings.store_ttl_seconds == 3600
     assert settings.rules_file is None
+    assert settings.store_dir is None
     assert settings.cors_origins == DEFAULT_CORS_ORIGINS
 
 
@@ -38,6 +39,7 @@ def test_from_env_reads_every_variable():
         "BTLA_STORE_MAX_ITEMS": "10",
         "BTLA_STORE_TTL_SECONDS": "60",
         "BTLA_RULES_FILE": "/etc/btla/rules.json",
+        "BTLA_STORE_DIR": " /var/lib/btla/results ",
         "BTLA_CORS_ORIGINS": "https://app.example.com, http://localhost:8080",
     })
 
@@ -47,6 +49,7 @@ def test_from_env_reads_every_variable():
     assert settings.store_max_items == 10
     assert settings.store_ttl_seconds == 60
     assert settings.rules_file == "/etc/btla/rules.json"
+    assert settings.store_dir == "/var/lib/btla/results"
     assert settings.cors_origins == ("https://app.example.com", "http://localhost:8080")
 
 
@@ -54,6 +57,7 @@ def test_blank_values_fall_back_to_defaults():
     settings = Settings.from_env({
         "BTLA_MAX_UPLOAD_BYTES": "  ",
         "BTLA_RULES_FILE": " ",
+        "BTLA_STORE_DIR": "  ",
         "BTLA_CORS_ORIGINS": ",,",
     })
 

@@ -663,12 +663,18 @@ not used.
 
 ## 8. Retention, privacy and security
 
-- **Retention:** results are kept **in memory only**: at most
-  `limits.max_stored_results` (default 100), each for
-  `limits.result_ttl_seconds` (default 3600 s). After that, or after a backend
-  restart, the result is gone and `GET` returns `404 not_found`. Show a clear
-  message such as "This analysis has expired. Please upload the log again."
-- **The uploaded log itself is never stored**, only the result and report.
+- **Retention:** at most `limits.max_stored_results` (default 100) results are
+  kept, each for `limits.result_ttl_seconds` (default 3600 s). By default they
+  live **in memory only**, so a backend restart also loses them. If the operator
+  sets `BTLA_STORE_DIR` to a folder, results are kept in files there and survive
+  a restart; the limits above still apply. Either way, an unknown or expired
+  result makes `GET` return `404 not_found`. Show a clear message such as "This
+  analysis has expired. Please upload the log again." Clients cannot tell which
+  storage is in use, and need not.
+- **The uploaded log itself is never stored**, only the result and report. With
+  `BTLA_STORE_DIR` set, those are written exactly as the API serves them (so
+  masked unless the upload said `redact=false`), to files readable by the owner
+  only.
 - **MAC addresses are masked by default** as `<MAC>` in results and reports. The
   upload can opt out with `redact=false` (the same as the CLI's `--no-redact`),
   for example to tell two devices apart; `redacted` in the result then says
@@ -686,8 +692,15 @@ not used.
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn src.web.main:app --port 8000
+python -m src.web                      # web app and API together
+# open http://127.0.0.1:8000/?mode=live
 ```
+
+`python -m src.web` serves the `web/` folder at `/` and the API under `/api`
+from one server, so they share one origin and no CORS setup is needed. It listens
+on `127.0.0.1:8000` by default (`--host`, `--port`; `--api-only` skips the site).
+Everything under `/api` behaves exactly as documented in this file whether or not
+the site is served. To run only the API: `uvicorn src.web.main:app --port 8000`.
 
 Interactive OpenAPI documentation (generated from the code) is served at
 `/docs`, and the machine-readable schema at `/openapi.json`.
@@ -699,8 +712,9 @@ Optional settings (environment variables):
 | `BTLA_MAX_UPLOAD_BYTES` | `5242880` | Largest accepted upload |
 | `BTLA_MAX_LINE_LENGTH` | `4096` | Longer lines are truncated |
 | `BTLA_MAX_RESULT_ENTRIES` | `2000` | Log entries returned per result (1 to 50000) |
-| `BTLA_STORE_MAX_ITEMS` | `100` | Results kept in memory |
+| `BTLA_STORE_MAX_ITEMS` | `100` | Results kept (in memory, or in `BTLA_STORE_DIR`) |
 | `BTLA_STORE_TTL_SECONDS` | `3600` | Result lifetime |
+| `BTLA_STORE_DIR` | none | Folder to keep results in so they survive a restart (default: memory only) |
 | `BTLA_RULES_FILE` | none | JSON rules file replacing the built-in rules |
 | `BTLA_CORS_ORIGINS` | localhost dev origins | Allowed browser origins |
 
@@ -720,6 +734,7 @@ Optional settings (environment variables):
 | 1.0 | 2026-12-11 | First version of the contract (proposed, awaiting confirmation) |
 | 1.0 | 2026-12-12 | **Draft revised before any client existed**, to match the frontend's proposal (`web/API_CONTRACT.md`): result object flattened (`summary.*` moved to the top level), `created_at` renamed `generated_at`, `source` is now the file name string with the upload facts in `upload`, `entries[]` with `entries_total` and `entries_truncated` added, optional `redact` upload field, `limits.max_result_entries` added to health, ports 8080 added to the default CORS origins. Not a breaking change for anyone: no client had been built against the earlier draft |
 | 1.0 | 2026-12-12 | Compatible: built-in detection rules grew from 9 to 19 (new `rule` names appear in `findings`; `rule_count` in health changes; `controller_reset` no longer reports failed resets, which now come as `controller_reset_failed` with severity `ERROR`). Existing rule names, categories and field shapes are unchanged |
+| 1.0 | 2026-12-13 | Compatible, no change to any endpoint or response: the operator can now keep results across restarts (`BTLA_STORE_DIR`, off by default), and `python -m src.web` serves the web app and the API from one server. `/api/...` behaviour is identical with or without the site |
 
 ## 11. Open items to confirm
 
@@ -728,4 +743,6 @@ Optional settings (environment variables):
 3. **Entry browsing:** `entries` is capped (default 2000, errors first). If the UI
    needs every line of very large logs, a paginated entries endpoint can be
    added as a compatible change.
-4. **Persistence:** is losing results after one hour or a restart acceptable?
+4. **Persistence:** results last one hour and, by default, vanish on a restart.
+   Set `BTLA_STORE_DIR` to keep them across restarts. Is that enough, or is a
+   longer retention or a database needed?

@@ -493,3 +493,157 @@ def test_cors_allows_the_frontends_dev_server_by_default(client):
 
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == "http://localhost:8080"
+
+
+# --- saved results (BTLA_STORE_DIR) ------------------------------------------
+
+def test_results_survive_an_app_restart(tmp_path):
+    settings = Settings(store_dir=str(tmp_path / "results"))
+    first = make_client(settings)
+    analysis_id = upload(first).json()["analysis_id"]
+
+    second = make_client(settings)  # a new app and a new store over the same folder
+
+    result = second.get(f"/api/results/{analysis_id}")
+    assert result.status_code == 200
+    assert result.json()["analysis_id"] == analysis_id
+    report = second.get(f"/api/results/{analysis_id}/report")
+    assert report.status_code == 200
+    assert report.text.startswith("#")
+
+
+def test_saved_results_are_masked_on_disk(tmp_path):
+    folder = tmp_path / "results"
+    client = make_client(Settings(store_dir=str(folder)))
+
+    assert upload(client).status_code == 201
+
+    on_disk = "".join(path.read_text(encoding="utf-8") for path in folder.glob("*.json"))
+    assert on_disk
+    assert MAC not in on_disk
+    assert "<MAC>" in on_disk
+
+
+def test_the_default_store_keeps_nothing_on_disk(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client = make_client()
+
+    assert upload(client).status_code == 201
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_unusable_results_folder_stops_the_app_from_starting(tmp_path):
+    blocker = tmp_path / "results"
+    blocker.write_text("i am a file")
+
+    from src.config import ConfigError
+
+    with pytest.raises(ConfigError, match="BTLA_STORE_DIR"):
+        create_app(Settings(store_dir=str(blocker)))
+
+
+# --- serving the web app beside the API (create_app(web_dir=...)) ------------
+
+@pytest.fixture()
+def site(tmp_path):
+    folder = tmp_path / "site"
+    folder.mkdir()
+    (folder / "index.html").write_text("<!doctype html><title>the site</title>", encoding="utf-8")
+    (folder / "app.js").write_text("export const answer = 42;\n", encoding="utf-8")
+    (folder / "style.css").write_text("body { margin: 0 }\n", encoding="utf-8")
+    return folder
+
+
+def test_the_site_is_served_at_the_root(site):
+    client = make_client(web_dir=site)
+
+    home = client.get("/")
+
+    assert home.status_code == 200
+    assert "<title>the site</title>" in home.text
+    assert home.headers["content-type"].startswith("text/html")
+    assert client.get("/index.html").status_code == 200
+
+
+def test_site_files_get_sensible_content_types(site):
+    client = make_client(web_dir=site)
+
+    assert "javascript" in client.get("/app.js").headers["content-type"]
+    assert client.get("/style.css").headers["content-type"].startswith("text/css")
+
+
+def test_the_api_works_beside_the_site(site):
+    client = make_client(web_dir=site)
+
+    assert client.get("/api/health").json()["status"] == "ok"
+    created = upload(client)
+    assert created.status_code == 201
+    analysis_id = created.json()["analysis_id"]
+    assert client.get(f"/api/results/{analysis_id}").status_code == 200
+    assert client.get(f"/api/results/{analysis_id}/report").status_code == 200
+
+
+def test_api_errors_are_unchanged_by_the_site(site):
+    client = make_client(web_dir=site)
+
+    assert_error(client.get("/api/nothing"), 404, "not_found")
+    assert_error(client.get("/api"), 404, "not_found")
+    wrong_method = client.get("/api/analyze")
+    assert_error(wrong_method, 405, "method_not_allowed")
+    assert "POST" in wrong_method.headers["allow"]
+    assert_error(client.post("/api/health"), 405, "method_not_allowed")
+    assert_error(client.get("/api/health/"), 404, "not_found")
+
+
+def test_a_file_named_like_an_api_path_cannot_shadow_it(site):
+    (site / "api").mkdir()
+    (site / "api" / "health").write_text("not the API", encoding="utf-8")
+
+    response = make_client(web_dir=site).get("/api/health")
+
+    assert response.json()["status"] == "ok"
+
+
+def test_missing_site_files_get_the_json_error(site):
+    assert_error(make_client(web_dir=site).get("/missing.html"), 404, "not_found")
+
+
+def test_the_site_is_read_only(site):
+    response = make_client(web_dir=site).post("/", data={"a": "b"})
+
+    assert_error(response, 405, "method_not_allowed")
+
+
+def test_the_site_cannot_read_outside_its_folder(site, tmp_path):
+    (tmp_path / "secret.txt").write_text("secret", encoding="utf-8")
+    client = make_client(web_dir=site)
+
+    for path in ("/../secret.txt", "/%2e%2e/secret.txt", "/..%2fsecret.txt"):
+        response = client.get(path)
+        assert "secret" not in response.text, path
+
+
+def test_without_a_site_the_root_is_still_a_json_404():
+    assert_error(make_client().get("/"), 404, "not_found")
+
+
+@pytest.mark.parametrize("bad", ["missing-folder", "empty"])
+def test_web_dir_must_hold_an_index(tmp_path, bad):
+    folder = tmp_path / bad
+    if bad == "empty":
+        folder.mkdir()
+
+    with pytest.raises(ValueError, match="index.html"):
+        create_app(Settings(), web_dir=folder)
+
+
+def test_the_real_web_app_is_served_with_its_scripts():
+    from src.web.__main__ import default_web_dir
+
+    client = make_client(web_dir=default_web_dir())
+
+    assert client.get("/").status_code == 200
+    config_js = client.get("/js/config.js")
+    assert config_js.status_code == 200
+    assert "javascript" in config_js.headers["content-type"]

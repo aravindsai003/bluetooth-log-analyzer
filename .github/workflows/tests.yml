@@ -40,6 +40,26 @@ jobs:
           test "$CODE" = "413"
           python -c "import json; assert json.load(open('big.json'))['error']['code']=='file_too_large'"
           kill $SERVER
+      - name: Smoke test the one-command run (site, API and saved results across a restart)
+        run: |
+          export BTLA_STORE_DIR="$RUNNER_TEMP/btla-results"
+          python -m src.web --port 8001 &
+          SERVER=$!
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8001/api/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:8001/ | grep -qi "<title"
+          curl -sf -D js.txt -o /dev/null http://127.0.0.1:8001/js/config.js
+          grep -i "^content-type:.*javascript" js.txt
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8001/api/analyze)" = "405"
+          curl -sf -F "file=@sample_logs/dmesg_sample.log" http://127.0.0.1:8001/api/analyze -o saved.json
+          ID=$(python -c "import json; print(json.load(open('saved.json'))['analysis_id'])")
+          kill $SERVER
+          wait $SERVER || true
+          python -m src.web --port 8001 &
+          SERVER=$!
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8001/api/health && break; sleep 1; done
+          curl -sf "http://127.0.0.1:8001/api/results/$ID" | python -c "import json,sys; assert json.load(sys.stdin)['analysis_id']=='$ID'"
+          curl -sf "http://127.0.0.1:8001/api/results/$ID/report" | head -1 | grep -q '^#'
+          kill $SERVER
 
   frontend:
     name: web app (unit tests and browser tests against the real backend)

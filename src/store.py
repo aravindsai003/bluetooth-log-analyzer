@@ -1,8 +1,8 @@
 """Where finished analyses are kept so they can be fetched by ID.
 
-The API depends only on the small :class:`ResultStore` interface, so the
-in-memory implementation here can later be replaced by a database or files
-without touching the API code.
+The API depends only on the small :class:`ResultStore` interface. Two
+implementations exist: the in-memory store here (the default) and
+:class:`src.file_store.FileResultStore`, chosen with ``BTLA_STORE_DIR``.
 
 What is stored: the masked result and the masked Markdown report. The raw
 uploaded log is never stored.
@@ -13,7 +13,8 @@ import time
 from collections import OrderedDict
 from typing import Callable, Optional, Protocol, Tuple
 
-from src.config import Settings
+from src.config import ConfigError, Settings
+from src.file_store import FileResultStore, StoreError
 from src.service import AnalysisRecord
 
 
@@ -87,8 +88,24 @@ class InMemoryResultStore:
             return len(self._items)
 
 
-def create_store(settings: Settings) -> InMemoryResultStore:
-    """Build the default store from settings."""
+def create_store(settings: Settings) -> ResultStore:
+    """Build the store the settings ask for.
+
+    With ``store_dir`` set (``BTLA_STORE_DIR``) results are kept in files and
+    survive a restart; otherwise they live in memory only.
+
+    Raises:
+        ConfigError: If the results folder cannot be used.
+    """
+    if settings.store_dir is not None:
+        try:
+            return FileResultStore(
+                settings.store_dir,
+                max_items=settings.store_max_items,
+                ttl_seconds=settings.store_ttl_seconds,
+            )
+        except StoreError as exc:
+            raise ConfigError(f"BTLA_STORE_DIR: {exc}") from exc
     return InMemoryResultStore(
         max_items=settings.store_max_items,
         ttl_seconds=settings.store_ttl_seconds,

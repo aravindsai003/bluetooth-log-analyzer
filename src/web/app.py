@@ -6,7 +6,8 @@ This file only wires them to HTTP. The engine works without it.
 """
 
 import logging
-from typing import Any, Dict, Optional, Sequence
+from pathlib import Path
+from typing import Any, Dict, Optional, Sequence, Union
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -33,6 +34,7 @@ from src.service import UploadError, analyze_upload, is_valid_analysis_id
 from src.store import ResultStore, create_store
 from src.web import errors
 from src.web.limits import BodySizeLimitMiddleware
+from src.web.site import SiteMiddleware
 
 logger = logging.getLogger("btla.web")
 
@@ -55,20 +57,30 @@ def create_app(
     settings: Optional[Settings] = None,
     store: Optional[ResultStore] = None,
     rules: Optional[Sequence[Rule]] = None,
+    web_dir: Optional[Union[str, Path]] = None,
 ) -> FastAPI:
     """Build the application.
 
     Args:
         settings: Limits and options; defaults to the environment (``BTLA_*``).
-        store: Where results are kept; defaults to the in-memory store.
+        store: Where results are kept; defaults to the store the settings ask
+            for (in memory, or files with ``BTLA_STORE_DIR``).
         rules: Detection rules; defaults to the rules file named in the
             settings, or the built-in rules.
+        web_dir: A folder with a built web app (an ``index.html``). When given,
+            the same server also serves it at ``/``, so site and API share one
+            origin. ``/api/...`` always wins. Default: API only.
 
     Raises:
         src.config.ConfigError: If an environment setting is invalid.
         src.detectors.RuleConfigError: If the rules file is invalid. The app
             refuses to start rather than silently analysing with other rules.
+        ValueError: If ``web_dir`` is not a folder containing ``index.html``.
     """
+    if web_dir is not None:
+        web_dir = Path(web_dir)
+        if not (web_dir / "index.html").is_file():
+            raise ValueError(f"web_dir {str(web_dir)!r} is not a folder with an index.html")
     if settings is None:
         settings = Settings.from_env()
     if rules is None:
@@ -180,4 +192,7 @@ def create_app(
         expose_headers=["Location", "Content-Disposition"],
         allow_credentials=False,
     )
+    if web_dir is not None:
+        # Outermost: /api/... goes straight to the API above, other paths to the files.
+        app.add_middleware(SiteMiddleware, web_dir=web_dir)
     return app

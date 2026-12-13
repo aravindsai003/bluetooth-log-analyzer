@@ -15,6 +15,8 @@ BTLA_MAX_RESULT_ENTRIES  2000        Log entries returned per result (errors and
                                      warnings are kept first)
 BTLA_STORE_MAX_ITEMS     100         Results kept in memory (oldest dropped)
 BTLA_STORE_TTL_SECONDS   3600        How long a result stays available
+BTLA_STORE_DIR           (none)      Folder to keep results in, so they survive
+                                     a restart (default: memory only)
 BTLA_RULES_FILE          (none)      JSON rules file replacing the built-in rules
 BTLA_CORS_ORIGINS        localhost   Comma-separated browser origins allowed to
                                      call the API, e.g. ``https://app.example``
@@ -57,6 +59,7 @@ class Settings:
     max_result_entries: int = 2000
     store_max_items: int = 100
     store_ttl_seconds: int = 3600
+    store_dir: Optional[str] = None
     rules_file: Optional[str] = None
     cors_origins: Tuple[str, ...] = DEFAULT_CORS_ORIGINS
 
@@ -74,6 +77,7 @@ class Settings:
         defaults = cls()
         origins = _parse_origins(source.get("BTLA_CORS_ORIGINS"), defaults.cors_origins)
         rules_file = (source.get("BTLA_RULES_FILE") or "").strip() or None
+        store_dir = (source.get("BTLA_STORE_DIR") or "").strip() or None
         return cls(
             max_upload_bytes=_int_setting(
                 source, "BTLA_MAX_UPLOAD_BYTES", defaults.max_upload_bytes, 1, 100 * MIB
@@ -92,6 +96,7 @@ class Settings:
             store_ttl_seconds=_int_setting(
                 source, "BTLA_STORE_TTL_SECONDS", defaults.store_ttl_seconds, 1, 7 * 24 * 3600
             ),
+            store_dir=store_dir,
             rules_file=rules_file,
             cors_origins=origins,
         )

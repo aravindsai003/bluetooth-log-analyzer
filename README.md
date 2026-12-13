@@ -204,8 +204,10 @@ curl -OJ http://localhost:8000/api/results/<analysis_id>/report                 
 | GET | `/api/results/{analysis_id}` | Fetch a stored result |
 | GET | `/api/results/{analysis_id}/report` | Download the Markdown report |
 
-Results are kept in memory (100 results, one hour) and uploads are never written
-to disk. MAC addresses are masked by default; an upload can opt out with the form
+Results are kept for one hour, at most 100 of them. By default they live in memory and
+are lost on restart; set `BTLA_STORE_DIR` to a folder to keep them in files that survive a
+restart (owner-readable only, masked like the API responses). The uploaded log itself is
+never written to disk. MAC addresses are masked by default; an upload can opt out with the form
 field `redact=false`. Settings come from `BTLA_*` environment
 variables. The full contract (response shapes, error codes, upload limits, CORS) is
 in [docs/api-contract.md](docs/api-contract.md); it is versioned and will not change
@@ -214,7 +216,19 @@ silently.
 ## Web app
 
 The browser front end lives in `web/` (plain HTML, CSS and JavaScript, no build step;
-details in [web/README.md](web/README.md)). Start the API, then serve the pages:
+details in [web/README.md](web/README.md)). One command starts the API and serves the
+pages from the same server:
+
+```bash
+pip install -r requirements.txt
+python -m src.web
+# open http://127.0.0.1:8000/?mode=live
+```
+
+It listens on this computer only (`--host` and `--port` change that; `--api-only` skips
+the pages). There is no login, so do not expose it to a network you do not trust.
+
+The two-terminal setup still works, for example when developing the front end:
 
 ```bash
 uvicorn src.web.main:app --port 8000        # terminal 1: the analysis API
@@ -244,7 +258,9 @@ bluetooth-log-analyzer/
 │   ├── service.py      # validate + analyze an uploaded log (no web framework)
 │   ├── stats.py        # summary statistics
 │   ├── store.py        # in-memory result store with expiry
-│   └── web/            # FastAPI layer: app, upload size limiter, error mapping
+│   ├── file_store.py   # optional on-disk result store (BTLA_STORE_DIR)
+│   └── web/            # FastAPI layer: app, upload size limiter, error mapping,
+│                       #   site.py (serves web/), __main__.py (python -m src.web)
 ├── web/                # browser front end (by PLANY), see web/README.md
 ├── docs/api-contract.md          # the API contract for the web front end
 ├── tests/              # pytest tests for every module
