@@ -76,8 +76,10 @@ export function renderDiagnostics(container) {
   }
 
   container.append(
-    h('div', { class: 'view-sub' }, h('span', { class: 'muted', text: view.source }), originBadge(view.origin), redactionBadge(view)),
-    warningsBox(view),
+    ...[
+      h('div', { class: 'view-sub' }, h('span', { class: 'muted', text: view.source }), originBadge(view.origin), redactionBadge(view)),
+      warningsBox(view), // null when there are no warnings; append(null) would print "null"
+    ].filter(Boolean),
   );
 
   if (view.findings.length === 0) {

@@ -109,6 +109,22 @@ def fixture(name):
 
 # =============================================================================== MOCK
 
+STRAY = re.compile(r"(^|\s)(null|undefined|NaN|\[object Object\])(\s|$)", re.M)
+
+
+def no_stray_text(S, p, label):
+    """No page may show JavaScript leftovers such as 'null' or 'undefined' as visible text."""
+    bad = []
+    for route in ("dashboard", "upload", "results", "diagnostics", "charts", "reports"):
+        p.go(route)
+        p.page.wait_for_timeout(300)
+        text = p.page.locator("#view").inner_text() if p.page.locator("#view").count() else p.page.inner_text("body")
+        if STRAY.search(text):
+            bad.append(route)
+    check(S, f"no stray 'null'/'undefined' text on any page ({label})", not bad, ", ".join(bad))
+    p.go("dashboard")
+
+
 def run_mock(browser, tmp):
     S = "MOCK"
     index = json.loads((WEB / "mock" / "index.json").read_text())
@@ -130,6 +146,7 @@ def run_mock(browser, tmp):
         p.go(route)
         ok &= pg.locator("h1.view-title").inner_text() == title
     check(S, "navigation reaches every section", ok)
+    no_stray_text(S, p, "nothing analysed")
     for route in ("results", "diagnostics", "charts", "reports"):
         p.go(route)
         check(S, f"{route}: empty state when nothing analysed", pg.locator(".state-empty").is_visible())
@@ -231,6 +248,7 @@ def run_mock(browser, tmp):
     # --- large: truncation notice + warnings from the backend
     p.upload(tmp / "my_large_log.txt")
     check(S, "file name containing 'large' selects the truncated recording", p.last_id() == fl["analysis_id"])
+    no_stray_text(S, p, "truncated sample with warnings")
     p.go("results")
     summary = f"Showing {len(fl['entries']):,} of {fl['entries_total']:,} entries (errors and warnings first)."
     notice = pg.locator("#truncation-notice").inner_text()
@@ -435,6 +453,7 @@ def run_live(browser, api, tmp):
     check(S, "exactly one POST /api/analyze, sent as multipart/form-data", len(requests) == 1 and requests[0].method == "POST" and "multipart/form-data; boundary=" in requests[0].all_headers().get("content-type", ""))
     check(S, "the real file reached the backend (name and line count match the sample)", api_json["source"] == sample.name and api_json["total_entries"] == len(lines), f"{api_json['source']} {api_json['total_entries']} vs {len(lines)}")
     check(S, "analysis shown straight from the POST response (no extra GET /api/results)", not any(aid in u for u in gets), str(gets))
+    no_stray_text(S, p, "after a real analysis without warnings")
     check(S, "dashboard numbers equal GET /api/results", (stat(p, "Entries analysed"), stat(p, "Errors"), stat(p, "Warnings"), stat(p, "Info events"), stat(p, "Detected issues"))
           == (api_json["total_entries"], api_json["severity_counts"]["ERROR"], api_json["severity_counts"]["WARNING"], api_json["severity_counts"]["INFO"], api_json["finding_count"]))
     check(S, "LIVE badge and masking state on latest analysis", "LIVE" in pg.locator(".panel-head").inner_text() and "MACs masked" in pg.locator(".panel-head").inner_text())
