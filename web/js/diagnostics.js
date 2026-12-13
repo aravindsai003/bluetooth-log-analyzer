@@ -3,7 +3,7 @@
 
 import { categoryLabel } from './model.js';
 import { state } from './state.js';
-import { clear, describeError, h, originBadge, redactionBadge, severityBadge, stateBox, warningsBox } from './ui.js';
+import { appendNodes, clear, describeError, h, originBadge, redactionBadge, severityBadge, stateBox, warningsBox } from './ui.js';
 
 function entryLine(entry) {
   if (!entry) return '—';
@@ -51,20 +51,20 @@ function findingCard(finding, view) {
 
 export function renderDiagnostics(container) {
   clear(container);
-  container.append(h('h1', { class: 'view-title', text: 'Bluetooth diagnostics' }));
+  appendNodes(container, h('h1', { class: 'view-title', text: 'Bluetooth diagnostics' }));
 
   if (state.loading) {
-    container.append(stateBox({ kind: 'loading', title: 'Loading analysis…' }));
+    appendNodes(container, stateBox({ kind: 'loading', title: 'Loading analysis…' }));
     return;
   }
   if (state.error) {
     const { title, text, detail } = describeError(state.error);
-    container.append(stateBox({ kind: 'error', title, text, detail }));
+    appendNodes(container, stateBox({ kind: 'error', title, text, detail }));
     return;
   }
   const view = state.current;
   if (!view) {
-    container.append(
+    appendNodes(container, 
       stateBox({
         kind: 'empty',
         title: 'No analysis loaded',
@@ -75,13 +75,13 @@ export function renderDiagnostics(container) {
     return;
   }
 
-  container.append(
+  appendNodes(container,
     h('div', { class: 'view-sub' }, h('span', { class: 'muted', text: view.source }), originBadge(view.origin), redactionBadge(view)),
     warningsBox(view),
   );
 
   if (view.findings.length === 0) {
-    container.append(
+    appendNodes(container, 
       stateBox({
         kind: 'success',
         title: 'No known failure patterns detected',
@@ -99,7 +99,7 @@ export function renderDiagnostics(container) {
   }
 
   for (const [category, findings] of groups) {
-    container.append(
+    appendNodes(container, 
       h(
         'section',
         { class: 'category-group', dataset: { category } },

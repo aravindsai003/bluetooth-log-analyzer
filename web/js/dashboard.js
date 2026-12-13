@@ -2,7 +2,7 @@
 // Every number comes from the current analysis; with none loaded, nothing is shown.
 
 import { forgetLast, lastAnalysisId, loadAnalysis, state } from './state.js';
-import { button, clear, describeError, formatBytes, formatDateTime, h, originBadge, redactionBadge, severityBadge, stateBox, truncationNotice, warningsBox } from './ui.js';
+import { appendNodes, button, clear, describeError, formatBytes, formatDateTime, h, originBadge, redactionBadge, severityBadge, stateBox, truncationNotice, warningsBox } from './ui.js';
 import { categoryLabel, truncationSummary } from './model.js';
 
 function statCard(label, value, tone, hint) {
@@ -17,10 +17,10 @@ function statCard(label, value, tone, hint) {
 
 export function renderDashboard(container) {
   clear(container);
-  container.append(h('h1', { class: 'view-title', text: 'Dashboard' }));
+  appendNodes(container, h('h1', { class: 'view-title', text: 'Dashboard' }));
 
   if (state.loading) {
-    container.append(stateBox({ kind: 'loading', title: 'Loading analysis…' }));
+    appendNodes(container, stateBox({ kind: 'loading', title: 'Loading analysis…' }));
     return;
   }
 
@@ -28,7 +28,7 @@ export function renderDashboard(container) {
     const { title, text, detail } = describeError(state.error);
     const id = lastAnalysisId();
     const gone = state.error?.code === 'not_found'; // expired: retrying cannot help
-    container.append(
+    appendNodes(container, 
       stateBox({
         kind: 'error',
         title,
@@ -46,7 +46,7 @@ export function renderDashboard(container) {
 
   const view = state.current;
   if (!view) {
-    container.append(
+    appendNodes(container, 
       stateBox({
         kind: 'empty',
         title: 'No analysis yet',
@@ -57,7 +57,7 @@ export function renderDashboard(container) {
     return;
   }
 
-  container.append(
+  appendNodes(container, 
     h(
       'div',
       { class: 'stat-grid' },
@@ -94,7 +94,7 @@ export function renderDashboard(container) {
       )
     : h('p', { class: 'muted', text: 'No known Bluetooth failure patterns were detected.' });
 
-  container.append(
+  appendNodes(container, 
     h(
       'section',
       { class: 'panel', 'aria-labelledby': 'latest-title' },

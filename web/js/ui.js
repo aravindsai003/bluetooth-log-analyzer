@@ -19,6 +19,12 @@ export function h(tag, attrs = {}, ...children) {
   return el;
 }
 
+/** Like parent.append(...) but skips null/undefined/false (plain append(null) would print the text "null"). */
+export function appendNodes(parent, ...nodes) {
+  parent.append(...nodes.flat().filter((n) => n != null && n !== false));
+  return parent;
+}
+
 export function clear(el) {
   el.replaceChildren();
   return el;

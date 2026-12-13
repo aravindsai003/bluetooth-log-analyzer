@@ -4,7 +4,7 @@
 import { analyze } from './api.js';
 import { COMMON_EXTENSIONS, getConfig } from './config.js';
 import { adoptResult, maxUploadBytes } from './state.js';
-import { button, clear, describeError, formatBytes, h, originBadge, stateBox } from './ui.js';
+import { appendNodes, button, clear, describeError, formatBytes, h, originBadge, stateBox } from './ui.js';
 
 /**
  * Client-side checks only; the backend validates again (size while streaming,
@@ -109,7 +109,7 @@ export function renderUpload(container) {
     h('span', { class: 'muted', id: 'limit-hint', text: `Plain-text UTF-8 logs, up to ${formatBytes(maxUploadBytes())}` }),
   );
 
-  container.append(
+  appendNodes(container,
     h('h1', { class: 'view-title', text: 'Upload log' }),
     mode === 'mock'
       ? h('p', { class: 'mock-note', text: 'Mock mode: the file is NOT sent anywhere and its contents are ignored. A recorded sample analysis (real backend output from an earlier run) is returned instead: a file name containing “large” gives a truncated sample with upload warnings, “json” the journal JSON sample, “dmesg” the dmesg sample, anything else the journal sample. Switch to live mode in Settings to analyse the file with the backend.' })
