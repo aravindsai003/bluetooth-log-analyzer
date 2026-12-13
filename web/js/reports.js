@@ -3,7 +3,7 @@
 import { getReport } from './api.js';
 import { categoryLabel } from './model.js';
 import { state } from './state.js';
-import { button, clear, describeError, downloadText, formatDateTime, h, originBadge, redactionBadge, severityBadge, stateBox, truncationNotice, warningsBox } from './ui.js';
+import { appendNodes, button, clear, describeError, downloadText, formatDateTime, h, originBadge, redactionBadge, severityBadge, stateBox, truncationNotice, warningsBox } from './ui.js';
 import { truncationSummary } from './model.js';
 
 // Report text cache for the current analysis only (id + origin).
@@ -20,20 +20,20 @@ function downloadName(view, backendName, fallback, ext) {
 
 export function renderReports(container) {
   clear(container);
-  container.append(h('h1', { class: 'view-title', text: 'Reports' }));
+  appendNodes(container, h('h1', { class: 'view-title', text: 'Reports' }));
 
   if (state.loading) {
-    container.append(stateBox({ kind: 'loading', title: 'Loading analysis…' }));
+    appendNodes(container, stateBox({ kind: 'loading', title: 'Loading analysis…' }));
     return;
   }
   if (state.error) {
     const { title, text, detail } = describeError(state.error);
-    container.append(stateBox({ kind: 'error', title, text, detail }));
+    appendNodes(container, stateBox({ kind: 'error', title, text, detail }));
     return;
   }
   const view = state.current;
   if (!view) {
-    container.append(
+    appendNodes(container, 
       stateBox({
         kind: 'empty',
         title: 'No analysis loaded',
@@ -44,7 +44,7 @@ export function renderReports(container) {
     return;
   }
 
-  container.append(
+  appendNodes(container, 
     h('div', { class: 'view-sub' }, h('span', { class: 'muted', text: view.source }), originBadge(view.origin), redactionBadge(view)),
     truncationNotice(view, truncationSummary(view)),
     warningsBox(view),
@@ -86,7 +86,7 @@ export function renderReports(container) {
   );
 
   const reportHost = h('section', { class: 'panel', id: 'report-text' });
-  container.append(reportHost);
+  appendNodes(container, reportHost);
   loadReportText(reportHost, view);
 }
 

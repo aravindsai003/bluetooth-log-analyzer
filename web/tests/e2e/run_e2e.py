@@ -109,17 +109,24 @@ def fixture(name):
 
 # =============================================================================== MOCK
 
-STRAY = re.compile(r"(^|\s)(null|undefined|NaN|\[object Object\])(\s|$)", re.M)
+STRAY_JS = """() => {
+  const bad = [];
+  const w = document.createTreeWalker(document.querySelector('#main'), NodeFilter.SHOW_TEXT);
+  while (w.nextNode()) {
+    const t = w.currentNode.textContent.trim();
+    if (/^(null|undefined|NaN|\\[object Object\\])+$/.test(t)) bad.push(t);
+  }
+  return bad;
+}"""
 
 
 def no_stray_text(S, p, label):
-    """No page may show JavaScript leftovers such as 'null' or 'undefined' as visible text."""
+    """No page may show JavaScript leftovers (null, undefined, NaN, nullnull...) as a visible text node."""
     bad = []
     for route in ("dashboard", "upload", "results", "diagnostics", "charts", "reports"):
         p.go(route)
         p.page.wait_for_timeout(300)
-        text = p.page.locator("#view").inner_text() if p.page.locator("#view").count() else p.page.inner_text("body")
-        if STRAY.search(text):
+        if p.page.evaluate(STRAY_JS):
             bad.append(route)
     check(S, f"no stray 'null'/'undefined' text on any page ({label})", not bad, ", ".join(bad))
     p.go("dashboard")
@@ -249,6 +256,12 @@ def run_mock(browser, tmp):
     p.upload(tmp / "my_large_log.txt")
     check(S, "file name containing 'large' selects the truncated recording", p.last_id() == fl["analysis_id"])
     no_stray_text(S, p, "truncated sample with warnings")
+    for fname, label in (("plain.log", "warnings only, no truncation"), ("dmesg.log", "no warnings, no truncation"), ("json.log", "journal JSON sample")):
+        f = tmp / fname
+        f.write_text("Dec 09 06:40:01 host bluetoothd[1]: x\n")
+        p.upload(f)
+        no_stray_text(S, p, label)
+    p.upload(tmp / "my_large_log.txt")  # back to the truncated sample for the checks below
     p.go("results")
     summary = f"Showing {len(fl['entries']):,} of {fl['entries_total']:,} entries (errors and warnings first)."
     notice = pg.locator("#truncation-notice").inner_text()

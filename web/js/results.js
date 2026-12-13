@@ -2,7 +2,7 @@
 
 import { categoriesIn, categoryLabel, filterEntries, SEVERITIES, sortEntries, truncationSummary } from './model.js';
 import { state } from './state.js';
-import { clear, describeError, h, originBadge, redactionBadge, severityBadge, stateBox, truncationNotice, warningsBox } from './ui.js';
+import { appendNodes, clear, describeError, h, originBadge, redactionBadge, severityBadge, stateBox, truncationNotice, warningsBox } from './ui.js';
 
 const PAGE = 200;
 
@@ -17,20 +17,20 @@ const COLUMNS = [
 
 export function renderResults(container) {
   clear(container);
-  container.append(h('h1', { class: 'view-title', text: 'Log entries' }));
+  appendNodes(container, h('h1', { class: 'view-title', text: 'Log entries' }));
 
   if (state.loading) {
-    container.append(stateBox({ kind: 'loading', title: 'Loading analysis…' }));
+    appendNodes(container, stateBox({ kind: 'loading', title: 'Loading analysis…' }));
     return;
   }
   if (state.error) {
     const { title, text, detail } = describeError(state.error);
-    container.append(stateBox({ kind: 'error', title, text, detail }));
+    appendNodes(container, stateBox({ kind: 'error', title, text, detail }));
     return;
   }
   const view = state.current;
   if (!view) {
-    container.append(
+    appendNodes(container, 
       stateBox({
         kind: 'empty',
         title: 'No analysis loaded',
@@ -44,7 +44,7 @@ export function renderResults(container) {
   const f = state.filters;
   let shown = PAGE;
 
-  container.append(
+  appendNodes(container, 
     h(
       'div',
       { class: 'view-sub' },
@@ -145,13 +145,13 @@ export function renderResults(container) {
     },
   });
 
-  container.append(
+  appendNodes(container, 
     h('div', { class: 'toolbar' }, search, h('div', { class: 'chips', role: 'group', 'aria-label': 'Severity filters' }, chips), categorySelect, sortSelect, clearBtn),
   );
 
   const counter = h('p', { class: 'muted small', id: 'result-count', 'aria-live': 'polite' });
   const tableHost = h('div', { class: 'table-wrap' });
-  container.append(counter, tableHost);
+  appendNodes(container, counter, tableHost);
 
   function drawTable() {
     const filtered = sortEntries(filterEntries(view.entries, f), f.sortKey, f.sortDir);

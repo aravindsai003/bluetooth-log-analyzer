@@ -4,7 +4,7 @@
 
 import { buildTimeline, categoryDistribution, problemsBySource, truncationSummary } from './model.js';
 import { state } from './state.js';
-import { clear, describeError, h, originBadge, stateBox, truncationNotice } from './ui.js';
+import { appendNodes, clear, describeError, h, originBadge, stateBox, truncationNotice } from './ui.js';
 
 export const SEVERITY_COLORS = { ERROR: '#ef6b6b', WARNING: '#f2b84b', INFO: '#6aa9f4' };
 const CATEGORY_COLORS = ['#6aa9f4', '#b48ef5', '#4fd1b0', '#f2b84b', '#ef6b6b', '#8fd14f', '#f58ec5', '#9aa4b2'];
@@ -62,20 +62,20 @@ function applyTheme() {
 export function renderCharts(container) {
   destroyCharts();
   clear(container);
-  container.append(h('h1', { class: 'view-title', text: 'Statistics' }));
+  appendNodes(container, h('h1', { class: 'view-title', text: 'Statistics' }));
 
   if (state.loading) {
-    container.append(stateBox({ kind: 'loading', title: 'Loading analysis…' }));
+    appendNodes(container, stateBox({ kind: 'loading', title: 'Loading analysis…' }));
     return;
   }
   if (state.error) {
     const { title, text, detail } = describeError(state.error);
-    container.append(stateBox({ kind: 'error', title, text, detail }));
+    appendNodes(container, stateBox({ kind: 'error', title, text, detail }));
     return;
   }
   const view = state.current;
   if (!view) {
-    container.append(
+    appendNodes(container, 
       stateBox({
         kind: 'empty',
         title: 'No analysis loaded',
@@ -86,7 +86,7 @@ export function renderCharts(container) {
     return;
   }
   if (typeof Chart === 'undefined') {
-    container.append(
+    appendNodes(container, 
       stateBox({
         kind: 'error',
         title: 'Chart library did not load',
@@ -97,13 +97,13 @@ export function renderCharts(container) {
   }
   applyTheme();
 
-  container.append(
+  appendNodes(container, 
     h('div', { class: 'view-sub' }, h('span', { class: 'muted', text: view.source }), originBadge(view.origin)),
   );
   const notice = truncationNotice(view, truncationSummary(view));
-  if (notice) container.append(notice);
+  if (notice) appendNodes(container, notice);
   const grid = h('div', { class: 'chart-grid' });
-  container.append(grid);
+  appendNodes(container, grid);
 
   // 1. Severity distribution (always available)
   {
