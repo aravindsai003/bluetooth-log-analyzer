@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "analysis_id": "7d62d825793646ee9b31f8f0d4a2e5bd",
-  "generated_at": "2026-12-12T05:51:46Z",
+  "analysis_id": "1e2b8ebaa07a44d689e63b861339b738",
+  "generated_at": "2026-12-12T18:05:21Z",
   "redacted": true,
   "source": "dmesg_sample.log",
   "upload": {
@@ -244,7 +244,7 @@
   "report": {
     "available": true,
     "format": "markdown",
-    "filename": "bluetooth-report-7d62d825.md",
-    "url": "/api/results/7d62d825793646ee9b31f8f0d4a2e5bd/report"
+    "filename": "bluetooth-report-1e2b8eba.md",
+    "url": "/api/results/1e2b8ebaa07a44d689e63b861339b738/report"
   }
 }
