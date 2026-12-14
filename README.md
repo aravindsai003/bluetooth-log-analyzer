@@ -35,6 +35,55 @@ engineering: Python, Linux, Git, testing and automation.
 - Web app and HTTP API: upload a log in the browser, see findings, statistics and log
   entries, and download the report. One command runs it (`python -m src.web`).
 
+## Where things live
+
+The code is split into four layers. A layer only uses layers with a smaller number,
+never a bigger one, so you can read the engine without knowing anything about the web:
+
+| Layer | Files | What it does | Needs |
+|---|---|---|---|
+| 1. Engine | `parser`, `reader`, `collector`, `detectors`, `stats`, `privacy`, `report`, `analyzer` (all in `src/`) | Turn log text into entries, findings, statistics and a report; the command line is `analyzer.py` | standard library |
+| 2. Service | `config`, `service`, `contract`, `store`, `file_store` | Settings, "uploaded bytes in, result out", the API's constants, and where results are kept | standard library |
+| 3. Web | `src/web/app.py`, `site.py`, `__main__.py`, plus `errors.py`, `limits.py`, `main.py` | HTTP endpoints, serving the pages, size limit, error format | FastAPI, uvicorn |
+| 4. Front end | `web/` | The pages in the browser (written by PLANY) | a browser |
+
+Only `src/web/app.py`, `site.py` and `__main__.py` import a web framework directly.
+
+### I want to change...
+
+| ...this | Look in | Its tests |
+|---|---|---|
+| How a log line is read, or how severity is decided | `src/parser.py` | `test_parser.py`, `test_structured_severity.py` |
+| A failure rule, or a new one | `src/detectors.py` (`DEFAULT_RULES`), or a JSON rules file via `BTLA_RULES_FILE` | `test_detectors.py`, `test_rules_config.py` |
+| Counts, repeated problems, time span | `src/stats.py` | `test_stats.py` |
+| MAC address masking | `src/privacy.py` | `test_stats.py` |
+| Report wording or layout (Markdown, JSON) | `src/report.py` | `test_report.py`, `test_json_report.py` |
+| Command-line options and exit codes | `src/analyzer.py` | `test_analyzer.py` |
+| Live collection from `journalctl` / `dmesg` | `src/collector.py` | `test_collector.py` |
+| Upload limits and other `BTLA_*` settings | `src/config.py` | `test_config.py` |
+| What the API returns for an analysis | `src/service.py` | `test_service.py`, `test_contract.py` |
+| Endpoints, status codes, error JSON | `src/web/app.py`, `src/web/errors.py` | `test_api.py` |
+| Rejecting oversized uploads | `src/web/limits.py` | `test_web_limits.py` |
+| Where results are stored | `src/store.py` (memory), `src/file_store.py` (files) | `test_store.py`, `test_file_store.py` |
+| Serving the pages, `python -m src.web` | `src/web/site.py`, `src/web/__main__.py` | `test_web_main.py`, `test_api.py` |
+| What the pages look like | `web/` (see [web/README.md](web/README.md)) | `web/tests/` |
+
+Two documents must follow your change. Only the first is checked by a test:
+- A rule or API change must also appear in [docs/api-contract.md](docs/api-contract.md)
+  (a test fails if it is out of date; get the current rules table with
+  `python -c "from tests.contract_examples import rules_table; print(rules_table())"`).
+- The rule table in this README (under "Detected failures") has no test, so update it by hand.
+
+### One upload, step by step
+
+1. The browser sends `POST /api/analyze`. `src/web/limits.py` refuses a body that is too big.
+2. `src/web/app.py` reads the `file` and `redact` fields.
+3. `src/service.py` decodes the bytes and splits them into lines, then runs the engine:
+   `src/parser.py` makes entries, `src/detectors.py` and `src/stats.py` analyse them
+   (coordinated by `src/analyzer.py`), and `src/report.py` writes the Markdown report.
+4. `src/store.py` (or `src/file_store.py`) keeps the result under a random ID.
+5. `src/web/app.py` returns the JSON; `GET /api/results/{id}` and `.../report` read it back.
+
 ## Setup (Fedora / Linux)
 
 ```bash
