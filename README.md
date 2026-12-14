@@ -2,12 +2,15 @@
 
 [![tests](https://github.com/aravindsai003/bluetooth-log-analyzer/actions/workflows/tests.yml/badge.svg)](https://github.com/aravindsai003/bluetooth-log-analyzer/actions/workflows/tests.yml)
 
-A Python command-line tool that reads Linux Bluetooth logs (`dmesg`,
-`journalctl`, syslog, `bluetoothd`), classifies every entry as ERROR, WARNING
-or INFO, detects known Bluetooth failure patterns, and writes a readable
-Markdown report with a suggested first troubleshooting step for each failure.
+A Python tool that reads Linux Bluetooth logs (`dmesg`, `journalctl`, syslog,
+`bluetoothd`), classifies every entry as ERROR, WARNING or INFO, detects known
+Bluetooth failure patterns, and writes a readable Markdown report with a suggested
+first troubleshooting step for each failure. Use it from the command line, or
+upload logs in the browser through the bundled web app.
 
-It uses only the Python standard library. `pytest` is needed to run the tests.
+The analysis engine and the command line use only the Python standard library
+(`pytest` is needed to run the tests). The web API and web app add FastAPI and
+uvicorn; install them with `pip install -r requirements.txt`.
 
 Built as part of a learning roadmap towards AI and network automation
 engineering: Python, Linux, Git, testing and automation.
@@ -29,6 +32,8 @@ engineering: Python, Linux, Git, testing and automation.
   **MAC addresses are masked by default**.
 - Reads a saved file, or collects live from `journalctl` / `dmesg`.
 - Script-friendly: meaningful exit codes and `--fail-on-findings`.
+- Web app and HTTP API: upload a log in the browser, see findings, statistics and log
+  entries, and download the report. One command runs it (`python -m src.web`).
 
 ## Setup (Fedora / Linux)
 
@@ -302,6 +307,15 @@ synthetic.
   common time zone, so entries from different sources are not merged by time.
 - `dmesg` output is filtered by Bluetooth-related keywords, which can miss
   unusual driver names.
+- The failure rules are written from the message formats in the Linux kernel and
+  BlueZ source. A driver or firmware that words a failure differently is not
+  matched; the rules file (`BTLA_RULES_FILE`) lets you add or change rules without
+  editing code.
+- The web app has no login. It listens on this computer only by default; do not
+  expose it to a network you do not trust. Results are held for one hour and, unless
+  `BTLA_STORE_DIR` is set, are lost on restart.
+- The timeline chart needs absolute timestamps (`journalctl -o json` or
+  `-o short-iso`); `dmesg` uptime stamps have none.
 
 ## Roadmap
 
@@ -316,5 +330,7 @@ synthetic.
 - [x] JSON output for automation
 - [x] Continuous integration (tests on every push)
 - [x] HTTP API and API contract for the web front end
+- [x] Web app (upload, results, diagnostics, statistics, reports)
+- [x] One-command run (`python -m src.web`) and optional saved results
 - [ ] Intelligent log classification
 - [ ] AI-assisted troubleshooting
