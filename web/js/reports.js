@@ -9,10 +9,10 @@ import { truncationSummary } from './model.js';
 // Report text cache for the current analysis only (id + origin).
 let cache = { key: null, report: null };
 
-const MOCK_BANNER = '> MOCK DATA: recorded sample analysis (real backend output from an earlier run), not your log.\n\n';
+export const MOCK_BANNER = '> MOCK DATA: recorded sample analysis (real backend output from an earlier run), not your log.\n\n';
 
 /** Filename for a download. Live: exactly what the backend named it. Mock: marked so it cannot be mistaken for a real report. */
-function downloadName(view, backendName, fallback, ext) {
+export function downloadName(view, backendName, fallback, ext) {
   const name = backendName || fallback;
   if (view.origin !== 'mock') return name;
   return name.replace(/(\.[^.]+)?$/, (m) => `-MOCK${m || ext}`);

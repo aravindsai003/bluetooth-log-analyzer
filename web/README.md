@@ -49,6 +49,8 @@ serves `web/` itself.
 | `entries_truncated`, `entries_total` | Visible notice, e.g. "Showing 2,000 of 14,310 entries (errors and warnings first)", saying it affects only the entries table and the charts built from entries; severity counts, findings and the report always cover the whole log. |
 | `warnings[]` | Every `message` is shown (dashboard, entries, diagnostics, reports). |
 | Error envelope `{"error": {code, message, details}}` | The backend's `message` is shown; `code` drives the title. 413 also shows `details.max_bytes`. 404 on results or report is shown as "This analysis has expired. Please upload the log again." |
+| `GET /api/results?limit=50&offset=0` → `{items, total, limit, offset}` | The **History** page lists the backend's saved analyses (file, date, expiry, entries, errors, warnings, findings, MAC masking), 50 per page with Previous/Next, in the order the backend returns them. Nothing is stored in the browser. A backend without this endpoint (404/405) gets the message "This backend does not offer analysis history". |
+| `DELETE /api/results/{id}` | The History **Delete** button asks for confirmation inline, sends the request, and reloads the list. HTTP 204 is success; 404 is shown as "already deleted or has expired". Deleting the open analysis closes it. |
 | `redact` / `redacted` | Checkbox "Mask MAC addresses (default: on)"; the result shows a "MACs masked" or "MACs NOT masked" badge. The uploaded file name is always masked by the backend. |
 | `Content-Disposition` on the report | Used as the download file name (`bluetooth-report-<8 chars>.md`); falls back to `report.filename`. |
 | Log timestamps | Displayed as text exactly as logged. Only ISO-8601 ones are parsed, for the timeline. |
@@ -67,6 +69,7 @@ web/
     app.js              router, nav, header, settings dialog  (new section = one ROUTES entry)
     api.js              the ONLY module that talks to the backend / fixtures
     config.js           mode, base URL, fallback limit, timeouts
+    history.js          History page: list, open, download report, delete, paging
     model.js            pure logic: normalise, filter, sort, chart data (no DOM)
     state.js            limits, current analysis, filters
     ui.js               DOM helpers, error / warning / truncation notices
@@ -102,6 +105,11 @@ python3 web/tests/e2e/run_e2e.py --skip-mock --live-url http://127.0.0.1:8000
 | `tests/unit/model.test.mjs` | recorded fixtures | normalising, truncation summary, filtering, sorting, timeline, chart data |
 | `tests/unit/api.test.mjs` | stubbed `fetch` with the contract's response shapes | multipart request, every documented error code, expiry mapping, Content-Disposition file name, size limit from health, timeout |
 | e2e `[MOCK]` | recorded fixtures, no backend | page load, navigation, validation, drag and drop, loading and error states, filters, charts, truncation notice, warnings, downloads, responsive layout |
+| `tests/unit/history.test.mjs` | stubbed `fetch` with the agreed list/delete shapes | list and delete calls: paging parameters, empty list, malformed bodies, 204/404/405/500, network errors, id validation; row and paging helpers |
+| `tests/unit/history-mock.test.mjs` | recorded fixtures, `fetch` limited to local files | mock list built from the recordings, paging, simulated delete (nothing leaves the machine) |
+| e2e `[MOCK/history]` | recorded fixtures | History page in mock mode: loading, MOCK labelling, rows, Open, report download, inline delete confirmation, simulated delete, empty and error states, upload workflow unchanged |
+| e2e `[LIVE-BACKEND/history-ui [simulated]]` | history endpoints **faked by the test** (route interception) | paging over 120 fake items, delete 204/404/500, list errors, empty list, expired Open. Proves the page logic only |
+| e2e `[LIVE-BACKEND/history]` | the real backend | contract checks for list and delete, CORS preflight for DELETE, then Open, report download, delete and paging through the UI. **Reported as NOT RUN when the backend has no `GET /api/results`** |
 | e2e `[LIVE-BACKEND]` | the real backend | direct HTTP checks of the backend against the contract, then real uploads through the UI: numbers equal `GET /api/results`, truncation, warnings, masking, real 400/404/413/415 errors, report download |
 
 A few live checks fake one response on purpose (listed in the script's summary):
@@ -115,5 +123,7 @@ demand (500, malformed JSON). They are labelled `[simulated]` or listed under
 - Analysis is synchronous; a very large log may hit the 120 s client timeout (`js/config.js`).
 - Entries are capped by the backend (default 2,000, errors first); the table shows up to 200 rows at a time with "show more".
 - The timeline needs absolute ISO-8601 timestamps; dmesg uptime and syslog-style stamps are not plotted.
-- No history list: the backend has none, so "latest analysis" is the last one opened in this browser, and results expire after about an hour.
+- History shows only what the backend still holds: results expire (about an hour by default) and, unless the operator keeps them on disk, a backend restart empties the list. "Latest analysis" on reload is still remembered by id in this browser.
+- History mock mode lists the bundled samples only; their `expires_at` is empty because the recordings have none, and a mock "delete" only hides a sample until the page is reloaded.
+- Deleting from History needs the backend's CORS settings to allow `DELETE` when the app is served from another origin (not needed with `python -m src.web`, which serves both from one origin).
 - No authentication (none in the backend v1.0 either).
