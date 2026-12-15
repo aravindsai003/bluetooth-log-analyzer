@@ -499,7 +499,9 @@ Returns `200`:
   automatically, ISO 8601 UTC, the same format as `generated_at`); `redacted`;
   `total_entries`; `severity_counts` (`ERROR`, `WARNING`, `INFO`);
   `finding_count`; and `report` (`available`, `filename`, `url`, the same
-  values as in the full result).
+  values as in the full result). The item's `report` has exactly those three
+  keys: it does **not** carry the full result's `report.format` (always `"markdown"`),
+  so compare the three shared keys, not the whole object.
 - Open one with `GET /api/results/{analysis_id}`.
 - The list is **not filtered by who uploaded**: see
   [section 8](#8-retention-privacy-and-security) for what that means.
