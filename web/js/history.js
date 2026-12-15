@@ -169,18 +169,22 @@ function row(r, origin) {
   return h(
     'tr',
     { dataset: { id: r.id } },
-    h('td', { class: 'history-file' }, h('span', { text: r.source, title: r.source })),
+    h('td', { class: 'history-file', 'data-label': 'File' }, h('span', { text: r.source, title: r.source })),
     h(
       'td',
-      {},
-      h('div', { text: formatDateTime(r.generatedAt) }),
-      r.expiresAt ? h('div', { class: 'muted small', text: `Expires ${formatDateTime(r.expiresAt)}` }) : null,
+      { 'data-label': 'Analysed' },
+      h(
+        'div',
+        {},
+        h('div', { text: formatDateTime(r.generatedAt) }),
+        r.expiresAt ? h('div', { class: 'muted small', text: `Expires ${formatDateTime(r.expiresAt)}` }) : null,
+      ),
     ),
-    h('td', { class: 'num', text: String(r.total) }),
-    h('td', { class: `num${r.errors ? ' error-text' : ''}`, text: String(r.errors) }),
-    h('td', { class: 'num', text: String(r.warnings) }),
-    h('td', { class: 'num', text: String(r.findings) }),
-    h('td', {}, redactionBadge({ redacted: r.redacted })),
+    h('td', { class: 'num', 'data-label': 'Entries', text: String(r.total) }),
+    h('td', { class: `num${r.errors ? ' error-text' : ''}`, 'data-label': 'Errors', text: String(r.errors) }),
+    h('td', { class: 'num', 'data-label': 'Warnings', text: String(r.warnings) }),
+    h('td', { class: 'num', 'data-label': 'Findings', text: String(r.findings) }),
+    h('td', { 'data-label': 'MAC addresses' }, redactionBadge({ redacted: r.redacted })),
     h('td', { class: 'history-actions' }, actions(r, origin, working)),
   );
 }

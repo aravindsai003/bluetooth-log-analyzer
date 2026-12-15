@@ -436,6 +436,23 @@ def run_mock_history(browser, tmp):
     check(S, "no page errors", not p.errors, "; ".join(p.errors))
     p.close()
 
+    # phone width: rows become cards, every action is reachable without sideways scrolling
+    m = Page(browser, APP, viewport={"width": 390, "height": 800})
+    m.go("history")
+    m.page.wait_for_selector("#history-table")
+    first = m.page.locator("#history-table tbody tr").first
+    box = first.locator("[data-action=delete]").bounding_box()
+    m.page.locator("#history-table tbody tr").first.locator("[data-action=delete]").click()
+    confirm = first.locator("[data-action=confirm-delete]").bounding_box()
+    check(S, "phone width: no horizontal scroll (page or table), thead hidden, actions inside the screen",
+          m.page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+          and not m.page.evaluate("(() => { const w = document.querySelector('.table-wrap'); return w.scrollWidth > w.clientWidth; })()")
+          and not m.page.locator("#history-table thead").is_visible()
+          and box and box["x"] + box["width"] <= 390 and confirm and confirm["x"] + confirm["width"] <= 390, f"{box} {confirm}")
+    check(S, "phone width: each field is labelled (Entries, Errors, Warnings, Findings)", all(
+        first.locator(f"td[data-label='{label}']").count() == 1 for label in ("Entries", "Errors", "Warnings", "Findings", "MAC addresses")))
+    m.close()
+
     # the upload workflow is unchanged and now also links to History
     u = Page(browser, APP)
     u.upload(tmp / "my_large_log.txt")
