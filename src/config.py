@@ -13,10 +13,15 @@ BTLA_MAX_UPLOAD_BYTES    5242880     Largest accepted upload (bytes)
 BTLA_MAX_LINE_LENGTH     4096        Longer log lines are truncated
 BTLA_MAX_RESULT_ENTRIES  2000        Log entries returned per result (errors and
                                      warnings are kept first)
-BTLA_STORE_MAX_ITEMS     100         Results kept in memory (oldest dropped)
-BTLA_STORE_TTL_SECONDS   3600        How long a result stays available
-BTLA_STORE_DIR           (none)      Folder to keep results in, so they survive
-                                     a restart (default: memory only)
+BTLA_STORE_MAX_ITEMS     100 / 1000  Results kept (oldest dropped); 1000 when a
+                                     database is used
+BTLA_STORE_TTL_SECONDS   3600 / 30d  How long a result stays available (up to 366
+                                     days); 30 days when a database is used
+BTLA_DB_PATH             (none)      SQLite database file for saved analyses and
+                                     history; survives restarts. ``python -m
+                                     src.web`` defaults it to DEFAULT_DB_PATH
+BTLA_STORE_DIR           (none)      Folder of JSON files to keep results in
+                                     instead (ignored when BTLA_DB_PATH is set)
 BTLA_RULES_FILE          (none)      JSON rules file replacing the built-in rules
 BTLA_CORS_ORIGINS        localhost   Comma-separated browser origins allowed to
                                      call the API, e.g. ``https://app.example``
@@ -31,6 +36,13 @@ from typing import List, Mapping, Optional, Tuple
 from src.detectors import Rule, load_rules_file
 
 MIB = 1024 * 1024
+
+# Where ``python -m src.web`` keeps the history database unless told otherwise.
+DEFAULT_DB_PATH = "~/.local/share/bluetooth-log-analyzer/analyses.db"
+# Retention defaults that apply when a database is used (memory keeps 100 for an hour).
+DB_DEFAULT_MAX_ITEMS = 1000
+DB_DEFAULT_TTL_SECONDS = 30 * 24 * 3600
+MAX_TTL_SECONDS = 366 * 24 * 3600
 
 DEFAULT_CORS_ORIGINS: Tuple[str, ...] = (
     "http://localhost:3000",
@@ -60,15 +72,21 @@ class Settings:
     store_max_items: int = 100
     store_ttl_seconds: int = 3600
     store_dir: Optional[str] = None
+    db_path: Optional[str] = None
     rules_file: Optional[str] = None
     cors_origins: Tuple[str, ...] = DEFAULT_CORS_ORIGINS
 
     @classmethod
-    def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Settings":
+    def from_env(
+        cls, env: Optional[Mapping[str, str]] = None, default_db_path: Optional[str] = None
+    ) -> "Settings":
         """Build settings from environment variables.
 
         Args:
             env: Mapping to read from; defaults to ``os.environ``.
+            default_db_path: Database file to use when neither ``BTLA_DB_PATH``
+                nor ``BTLA_STORE_DIR`` is set (an explicit choice of storage is
+                never overridden). ``None`` keeps results in memory.
 
         Raises:
             ConfigError: If a value is missing its type or outside its range.
@@ -78,6 +96,12 @@ class Settings:
         origins = _parse_origins(source.get("BTLA_CORS_ORIGINS"), defaults.cors_origins)
         rules_file = (source.get("BTLA_RULES_FILE") or "").strip() or None
         store_dir = (source.get("BTLA_STORE_DIR") or "").strip() or None
+        db_path = (source.get("BTLA_DB_PATH") or "").strip() or None
+        if db_path is None and store_dir is None:
+            db_path = default_db_path
+        # A database is for history, so it keeps more, for longer, than memory does.
+        max_items_default = DB_DEFAULT_MAX_ITEMS if db_path else defaults.store_max_items
+        ttl_default = DB_DEFAULT_TTL_SECONDS if db_path else defaults.store_ttl_seconds
         return cls(
             max_upload_bytes=_int_setting(
                 source, "BTLA_MAX_UPLOAD_BYTES", defaults.max_upload_bytes, 1, 100 * MIB
@@ -91,12 +115,13 @@ class Settings:
                 source, "BTLA_MAX_RESULT_ENTRIES", defaults.max_result_entries, 1, 50000
             ),
             store_max_items=_int_setting(
-                source, "BTLA_STORE_MAX_ITEMS", defaults.store_max_items, 1, 10000
+                source, "BTLA_STORE_MAX_ITEMS", max_items_default, 1, 10000
             ),
             store_ttl_seconds=_int_setting(
-                source, "BTLA_STORE_TTL_SECONDS", defaults.store_ttl_seconds, 1, 7 * 24 * 3600
+                source, "BTLA_STORE_TTL_SECONDS", ttl_default, 1, MAX_TTL_SECONDS
             ),
             store_dir=store_dir,
+            db_path=db_path,
             rules_file=rules_file,
             cors_origins=origins,
         )

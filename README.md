@@ -43,7 +43,7 @@ never a bigger one, so you can read the engine without knowing anything about th
 | Layer | Files | What it does | Needs |
 |---|---|---|---|
 | 1. Engine | `parser`, `reader`, `collector`, `detectors`, `stats`, `privacy`, `report`, `analyzer` (all in `src/`) | Turn log text into entries, findings, statistics and a report; the command line is `analyzer.py` | standard library |
-| 2. Service | `config`, `service`, `contract`, `store`, `file_store` | Settings, "uploaded bytes in, result out", the API's constants, and where results are kept | standard library |
+| 2. Service | `config`, `service`, `contract`, `store`, `file_store`, `storage/` | Settings, "uploaded bytes in, result out", the API's constants, and where results are kept (memory, files or SQLite) | standard library |
 | 3. Web | `src/web/app.py`, `site.py`, `__main__.py`, plus `errors.py`, `limits.py`, `main.py` | HTTP endpoints, serving the pages, size limit, error format | FastAPI, uvicorn |
 | 4. Front end | `web/` | The pages in the browser (written by PLANY) | a browser |
 
@@ -64,7 +64,8 @@ Only `src/web/app.py`, `site.py` and `__main__.py` import a web framework direct
 | What the API returns for an analysis | `src/service.py` | `test_service.py`, `test_contract.py` |
 | Endpoints, status codes, error JSON | `src/web/app.py`, `src/web/errors.py` | `test_api.py` |
 | Rejecting oversized uploads | `src/web/limits.py` | `test_web_limits.py` |
-| Where results are stored | `src/store.py` (memory), `src/file_store.py` (files) | `test_store.py`, `test_file_store.py` |
+| Where results are stored | `src/store.py` (memory, store choice), `src/file_store.py` (files), `src/storage/` (SQLite repository, migrations, shared types) | `test_store.py`, `test_file_store.py`, `test_sqlite_repository.py`, `test_storage_base.py` |
+| The history list and delete endpoints | `src/web/app.py`, `src/contract.py` (pagination, list body) | `test_api.py`, `test_contract.py` |
 | Serving the pages, `python -m src.web` | `src/web/site.py`, `src/web/__main__.py` | `test_web_main.py`, `test_api.py` |
 | What the pages look like | `web/` (see [web/README.md](web/README.md)) | `web/tests/` |
 
@@ -81,7 +82,7 @@ Two documents must follow your change. Only the first is checked by a test:
 3. `src/service.py` decodes the bytes and splits them into lines, then runs the engine:
    `src/parser.py` makes entries, `src/detectors.py` and `src/stats.py` analyse them
    (coordinated by `src/analyzer.py`), and `src/report.py` writes the Markdown report.
-4. `src/store.py` (or `src/file_store.py`) keeps the result under a random ID.
+4. The store (`src/storage/sqlite_repository.py`, `src/file_store.py` or the in-memory one in `src/store.py`) keeps the result under a random ID.
 5. `src/web/app.py` returns the JSON; `GET /api/results/{id}` and `.../report` read it back.
 
 ## Setup (Fedora / Linux)
@@ -257,11 +258,32 @@ curl -OJ http://localhost:8000/api/results/<analysis_id>/report                 
 | POST | `/api/analyze` | Upload a log (`multipart/form-data`, field `file`) |
 | GET | `/api/results/{analysis_id}` | Fetch a stored result |
 | GET | `/api/results/{analysis_id}/report` | Download the Markdown report |
+| GET | `/api/results?limit=50&offset=0` | List saved analyses, newest first (`limit` 1-200) |
+| DELETE | `/api/results/{analysis_id}` | Delete one analysis and its report (204, or 404) |
 
-Results are kept for one hour, at most 100 of them. By default they live in memory and
-are lost on restart; set `BTLA_STORE_DIR` to a folder to keep them in files that survive a
-restart (owner-readable only, masked like the API responses). The uploaded log itself is
-never written to disk. MAC addresses are masked by default; an upload can opt out with the form
+```bash
+curl "http://localhost:8000/api/results?limit=10"                    # history, newest first
+curl -X DELETE http://localhost:8000/api/results/<analysis_id>       # 204 No Content
+```
+
+**Where results are kept.** `python -m src.web` saves them in a SQLite database at
+`~/.local/share/bluetooth-log-analyzer/analyses.db` (override with `BTLA_DB_PATH`), so
+history survives restarts. Defaults: 30 days and 1,000 analyses; the oldest go first.
+`BTLA_STORE_DIR` (one JSON file per result) is still supported, and `--in-memory` or a
+plain `uvicorn src.web.main:app` keeps results in memory only (one hour, 100 results, lost
+on restart). If both `BTLA_DB_PATH` and `BTLA_STORE_DIR` are set, the database wins.
+The database folder is created owner-only (0700) and the file is 0600. The uploaded
+log itself is never written to disk; the stored result holds the analysis, the findings,
+up to `BTLA_MAX_RESULT_ENTRIES` parsed entries and the Markdown report.
+
+**Security note.** The app has no login, so the history list lets anyone who can reach
+the API see, download and delete every saved analysis (before, only someone who knew a
+random ID could read one). That is fine for the default `127.0.0.1`; do not expose it to a
+network you do not trust. Stored data is protected by file permissions only, not
+encrypted, and uploads with `redact=false` keep raw MAC addresses on disk. Delete an
+analysis with the endpoint above to remove it.
+
+MAC addresses are masked by default; an upload can opt out with the form
 field `redact=false`. Settings come from `BTLA_*` environment
 variables. The full contract (response shapes, error codes, upload limits, CORS) is
 in [docs/api-contract.md](docs/api-contract.md); it is versioned and will not change
@@ -311,8 +333,12 @@ bluetooth-log-analyzer/
 │   ├── report.py       # Markdown report rendering and saving
 │   ├── service.py      # validate + analyze an uploaded log (no web framework)
 │   ├── stats.py        # summary statistics
-│   ├── store.py        # in-memory result store with expiry
+│   ├── store.py        # in-memory result store; chooses the store (DB, files, memory)
 │   ├── file_store.py   # optional on-disk result store (BTLA_STORE_DIR)
+│   ├── storage/        # database-independent storage layer
+│   │   ├── base.py               # repository interface, shared types, StorageError
+│   │   ├── sqlite_migrations.py  # versioned schema
+│   │   └── sqlite_repository.py  # SQLite repository (all SQL lives here)
 │   └── web/            # FastAPI layer: app, upload size limiter, error mapping,
 │                       #   site.py (serves web/), __main__.py (python -m src.web)
 ├── web/                # browser front end (by PLANY), see web/README.md
@@ -361,8 +387,11 @@ synthetic.
   matched; the rules file (`BTLA_RULES_FILE`) lets you add or change rules without
   editing code.
 - The web app has no login. It listens on this computer only by default; do not
-  expose it to a network you do not trust. Results are held for one hour and, unless
-  `BTLA_STORE_DIR` is set, are lost on restart.
+  expose it to a network you do not trust. The history list shows every saved analysis
+  to anyone who can reach the API. `python -m src.web` keeps results for 30 days (at most
+  1,000) in SQLite; with `--in-memory` or plain `uvicorn` they last one hour and are lost
+  on restart. The database is not encrypted, and results saved before this feature are
+  not migrated.
 - The timeline chart needs absolute timestamps (`journalctl -o json` or
   `-o short-iso`); `dmesg` uptime stamps have none.
 
@@ -381,5 +410,6 @@ synthetic.
 - [x] HTTP API and API contract for the web front end
 - [x] Web app (upload, results, diagnostics, statistics, reports)
 - [x] One-command run (`python -m src.web`) and optional saved results
+- [x] Persistent analysis history (SQLite): list, reload and delete saved analyses
 - [ ] Intelligent log classification
 - [ ] AI-assisted troubleshooting

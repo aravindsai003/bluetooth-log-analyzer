@@ -1,7 +1,8 @@
 """A result store that keeps analyses on disk, so they survive a restart.
 
 It follows the same small interface as :class:`src.store.InMemoryResultStore`
-(``save`` and ``get``), so the API does not know which one it is using. It is
+(``save``, ``get``, ``list`` and ``delete``), so the API does not know which one
+it is using. It is
 opt-in: set ``BTLA_STORE_DIR`` to a folder.
 
 What is written: one JSON file per analysis, holding the result and the
@@ -36,6 +37,7 @@ from pathlib import Path
 from typing import Callable, Optional, Union
 
 from src.service import AnalysisRecord, is_valid_analysis_id
+from src.storage.base import ResultPage, listed_from_record
 
 _FORMAT = 1
 _RECORD_NAME_RE = re.compile(r"^[0-9a-f]{32}\.json\Z")
@@ -147,6 +149,51 @@ class FileResultStore:
             if record is None:
                 self._remove(path)  # corrupt: do not keep failing on it
             return record
+
+    def list(self, limit: int, offset: int) -> ResultPage:
+        """Return one page of summaries (newest first) and the total count.
+
+        Only the files of the requested page are read.
+
+        Raises:
+            ValueError: If ``limit`` is below 1 or ``offset`` below 0.
+        """
+        if limit < 1 or offset < 0:
+            raise ValueError("limit must be at least 1 and offset at least 0")
+        with self._lock:
+            self._prune(self._clock())
+            files = sorted(self._record_files(), key=lambda item: (item[1], item[0].name), reverse=True)
+            items = []
+            unreadable = 0
+            for path, saved_at in files[offset:offset + limit]:
+                record = self._read(path, path.stem)
+                if record is None:
+                    self._remove(path)  # corrupt: not part of the history
+                    unreadable += 1
+                    continue
+                items.append(listed_from_record(record, saved_at, self._ttl))
+            return ResultPage(items=items, total=len(files) - unreadable)
+
+    def delete(self, analysis_id: str) -> bool:
+        """Remove a record. False if it was unknown, expired or already deleted.
+
+        Raises:
+            OSError: If the file exists but cannot be removed.
+        """
+        if not is_valid_analysis_id(analysis_id):
+            return False
+        path = self._path(analysis_id)
+        with self._lock:
+            try:
+                saved_at = path.stat().st_mtime
+            except OSError:
+                return False
+            expired = self._clock() - saved_at >= self._ttl
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                return False
+            return not expired
 
     def __len__(self) -> int:
         with self._lock:

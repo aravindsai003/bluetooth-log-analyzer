@@ -10,9 +10,12 @@ one process, one port and one origin (no CORS setup):
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import List, Mapping, Optional, Sequence
+
+from src.config import DEFAULT_DB_PATH, Settings
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
@@ -47,10 +50,53 @@ def build_parser() -> argparse.ArgumentParser:
                         help=f"port to listen on (default {DEFAULT_PORT})")
     parser.add_argument("--api-only", action="store_true",
                         help="do not serve the web app, only /api (like uvicorn src.web.main:app)")
+    parser.add_argument("--in-memory", action="store_true",
+                        help="keep analyses in memory only (nothing is saved; BTLA_DB_PATH and "
+                        "BTLA_STORE_DIR are ignored)")
     return parser
 
 
-def startup_lines(host: str, port: int, api_only: bool) -> List[str]:
+def build_settings(in_memory: bool, env: Optional[Mapping[str, str]] = None) -> Settings:
+    """Settings for this launcher.
+
+    Unless ``BTLA_DB_PATH`` or ``BTLA_STORE_DIR`` says otherwise, analyses are
+    saved in the history database at :data:`src.config.DEFAULT_DB_PATH`.
+    ``in_memory`` turns saving off, whatever the environment says.
+
+    Raises:
+        src.config.ConfigError: If a ``BTLA_*`` variable has an invalid value.
+    """
+    source = dict(os.environ if env is None else env)
+    if in_memory:
+        source.pop("BTLA_DB_PATH", None)
+        source.pop("BTLA_STORE_DIR", None)
+        return Settings.from_env(source)
+    return Settings.from_env(source, default_db_path=DEFAULT_DB_PATH)
+
+
+def _duration(seconds: int) -> str:
+    if seconds % 86400 == 0:
+        days = seconds // 86400
+        return f"{days} day" + ("" if days == 1 else "s")
+    if seconds % 3600 == 0:
+        hours = seconds // 3600
+        return f"{hours} hour" + ("" if hours == 1 else "s")
+    return f"{seconds} seconds"
+
+
+def describe_storage(settings: Settings) -> str:
+    """One line saying where analyses go and how long they are kept."""
+    kept = f"kept {_duration(settings.store_ttl_seconds)}, newest {settings.store_max_items}"
+    if settings.db_path is not None:
+        return f"Analyses are saved in {os.path.expanduser(settings.db_path)} ({kept})"
+    if settings.store_dir is not None:
+        return f"Analyses are saved as files in {os.path.expanduser(settings.store_dir)} ({kept})"
+    return f"Analyses are kept in memory only and are lost when the server stops ({kept})"
+
+
+def startup_lines(
+    host: str, port: int, api_only: bool, storage: Optional[str] = None
+) -> List[str]:
     """The text shown before the server starts (kept separate so it can be tested)."""
     shown = DEFAULT_HOST if host in ("0.0.0.0", "::") else host
     base = f"http://{shown}:{port}"
@@ -60,10 +106,12 @@ def startup_lines(host: str, port: int, api_only: bool) -> List[str]:
     else:
         lines.append(f"Bluetooth Log Analyzer: open {base}/?mode=live")
         lines.append(f"API health check:       {base}/api/health")
+    if storage:
+        lines.append(storage)
     if host not in _LOOPBACK:
         lines.append(
             "WARNING: listening beyond this computer. There is no login, so anyone who "
-            "can reach this address can upload logs and read results."
+            "can reach this address can upload logs and list, read and delete every saved analysis."
         )
     return lines
 
@@ -84,12 +132,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     try:
-        app = create_app(web_dir=None if args.api_only else default_web_dir())
+        settings = build_settings(args.in_memory)
+        app = create_app(settings=settings, web_dir=None if args.api_only else default_web_dir())
     except (ConfigError, RuleConfigError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    for line in startup_lines(args.host, args.port, args.api_only):
+    for line in startup_lines(args.host, args.port, args.api_only, describe_storage(settings)):
         print(line, file=sys.stderr if line.startswith("WARNING") else sys.stdout, flush=True)
     uvicorn.run(app, host=args.host, port=args.port)
     return 0

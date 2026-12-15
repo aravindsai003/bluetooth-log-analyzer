@@ -231,3 +231,80 @@ def test_default_cors_origins_in_the_document_match_the_code():
 
     for origin in DEFAULT_CORS_ORIGINS:
         assert f"`{origin}`" in DOC, f"{origin} is not documented"
+
+
+# --- the history list: pagination and response body ---------------------------
+
+def test_pagination_defaults():
+    from src.contract import parse_pagination
+
+    assert parse_pagination(None, None) == (50, 0)
+
+
+@pytest.mark.parametrize("limit,offset,expected", [
+    ("1", "0", (1, 0)), ("200", "0", (200, 0)), ("50", "25", (50, 25)), ("007", "010", (7, 10)),
+    ("10", None, (10, 0)), (None, "3", (50, 3)), ("5", "999999999", (5, 999999999)),
+])
+def test_pagination_accepts(limit, offset, expected):
+    from src.contract import parse_pagination
+
+    assert parse_pagination(limit, offset) == expected
+
+
+@pytest.mark.parametrize("bad", ["0", "201", "-1", "+5", "1.5", "1e2", " 5", "5 ", "", "abc", "1_0", "٣", "1000000000", "10\n"])
+def test_pagination_rejects_a_bad_limit(bad):
+    from src.contract import PaginationError, parse_pagination
+
+    with pytest.raises(PaginationError) as info:
+        parse_pagination(bad, None)
+
+    assert info.value.field == "limit"
+    assert "1 to 200" in str(info.value)
+
+
+@pytest.mark.parametrize("bad", ["-1", "+5", "1.5", " 5", "", "abc", "1_0", "٣", "1000000000", "5\n"])
+def test_pagination_rejects_a_bad_offset(bad):
+    from src.contract import PaginationError, parse_pagination
+
+    with pytest.raises(PaginationError) as info:
+        parse_pagination(None, bad)
+
+    assert info.value.field == "offset"
+
+
+def test_the_list_body_has_exactly_the_documented_fields_in_order():
+    from datetime import datetime, timezone
+
+    from src.contract import list_body
+    from src.service import analyze_upload
+    from src.storage.base import ResultPage, listed_from_record
+
+    record = analyze_upload(
+        (Path(__file__).resolve().parent.parent / "sample_logs" / "dmesg_sample.log").read_bytes(),
+        "dmesg_sample.log", analysis_id="a" * 32,
+        now=datetime(2026, 12, 15, 5, 30, tzinfo=timezone.utc),
+    )
+    item = listed_from_record(record, saved_at_seconds=1_800_000_000, ttl_seconds=3600)
+
+    body = list_body(ResultPage(items=[item], total=7), limit=50, offset=0)
+
+    assert list(body) == ["items", "total", "limit", "offset"]
+    assert (body["total"], body["limit"], body["offset"]) == (7, 50, 0)
+    (entry,) = body["items"]
+    assert list(entry) == [
+        "analysis_id", "source", "generated_at", "expires_at", "redacted", "total_entries",
+        "severity_counts", "finding_count", "report",
+    ]
+    assert list(entry["report"]) == ["available", "filename", "url"]
+    assert entry["report"] == {
+        "available": True,
+        "filename": "bluetooth-report-aaaaaaaa.md",
+        "url": "/api/results/" + "a" * 32 + "/report",
+    }
+    assert entry["generated_at"] == "2026-12-15T05:30:00Z"
+    assert entry["expires_at"] == "2027-01-15T09:00:00Z"
+    assert entry["severity_counts"] == record.result["severity_counts"]
+    assert entry["finding_count"] == record.result["finding_count"]
+    assert entry["total_entries"] == record.result["total_entries"]
+    assert entry["redacted"] is True
+    json.dumps(body)  # serialisable as is

@@ -25,3 +25,9 @@ reports/*
 # Real logs may contain MAC addresses and other private data.
 # Name them *.private.log and they will never be committed.
 sample_logs/*.private.log
+
+# SQLite history database (may hold analysis results)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3

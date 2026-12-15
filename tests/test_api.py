@@ -272,12 +272,15 @@ def test_wrong_method_is_405_with_allow_header(client):
     assert "POST" in response.headers["allow"]
 
 
-def test_openapi_lists_the_four_contract_endpoints(client):
+def test_openapi_lists_the_contract_endpoints(client):
     paths = client.get("/openapi.json").json()["paths"]
 
     assert set(paths) == {
-        "/api/health", "/api/analyze", "/api/results/{analysis_id}", "/api/results/{analysis_id}/report",
+        "/api/health", "/api/analyze", "/api/results", "/api/results/{analysis_id}",
+        "/api/results/{analysis_id}/report",
     }
+    assert set(paths["/api/results"]) == {"get"}
+    assert set(paths["/api/results/{analysis_id}"]) == {"get", "delete"}
 
 
 # --- CORS --------------------------------------------------------------------
@@ -342,12 +345,19 @@ class BrokenStore:
     def get(self, analysis_id):
         raise RuntimeError("disk on fire: secret-internal-detail")
 
+    def list(self, limit, offset):
+        raise RuntimeError("disk on fire: secret-internal-detail")
+
+    def delete(self, analysis_id):
+        raise RuntimeError("disk on fire: secret-internal-detail")
+
 
 def test_store_failure_is_a_500_that_leaks_nothing():
     broken = make_client(store=BrokenStore())
 
     for response in (upload(broken), broken.get("/api/results/" + "0" * 32),
-                     broken.get("/api/results/{}/report".format("0" * 32))):
+                     broken.get("/api/results/{}/report".format("0" * 32)),
+                     broken.get("/api/results"), broken.delete("/api/results/" + "0" * 32)):
         assert_error(response, 500, "internal_error")
         assert "secret-internal-detail" not in response.text
 
@@ -647,3 +657,277 @@ def test_the_real_web_app_is_served_with_its_scripts():
     config_js = client.get("/js/config.js")
     assert config_js.status_code == 200
     assert "javascript" in config_js.headers["content-type"]
+
+
+# --- history: list and delete ---------------------------------------------------
+
+ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+LIST_FIELDS = [
+    "analysis_id", "source", "generated_at", "expires_at", "redacted", "total_entries",
+    "severity_counts", "finding_count", "report",
+]
+
+
+def test_the_empty_history(client):
+    response = client.get("/api/results")
+
+    assert response.status_code == 200
+    assert response.json() == {"items": [], "total": 0, "limit": 50, "offset": 0}
+
+
+def test_list_has_the_documented_shape(client):
+    created = upload(client).json()
+
+    response = client.get("/api/results")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert list(body) == ["items", "total", "limit", "offset"]
+    assert (body["total"], body["limit"], body["offset"]) == (1, 50, 0)
+    (item,) = body["items"]
+    assert list(item) == LIST_FIELDS
+    assert item["analysis_id"] == created["analysis_id"]
+    assert item["source"] == created["source"]
+    assert item["generated_at"] == created["generated_at"]
+    assert ISO_RE.match(item["expires_at"]) and item["expires_at"] > item["generated_at"]
+    assert item["redacted"] is True
+    assert item["total_entries"] == created["total_entries"]
+    assert item["severity_counts"] == created["severity_counts"]
+    assert item["finding_count"] == created["finding_count"]
+    assert item["report"] == {
+        "available": True,
+        "filename": created["report"]["filename"],
+        "url": created["report"]["url"],
+    }
+
+
+def test_list_marks_uploads_that_kept_mac_addresses(client):
+    upload(client, fields={"redact": "false"})
+
+    (item,) = client.get("/api/results").json()["items"]
+
+    assert item["redacted"] is False
+
+
+def test_list_is_newest_first_and_paginates(client):
+    ids = [upload(client).json()["analysis_id"] for _ in range(3)]
+    newest_first = ids[::-1]
+
+    first = client.get("/api/results", params={"limit": 2}).json()
+    rest = client.get("/api/results", params={"limit": 2, "offset": 2}).json()
+
+    assert [i["analysis_id"] for i in first["items"]] == newest_first[:2]
+    assert [i["analysis_id"] for i in rest["items"]] == newest_first[2:]
+    assert first["total"] == rest["total"] == 3
+    assert (first["limit"], first["offset"], rest["limit"], rest["offset"]) == (2, 0, 2, 2)
+    beyond = client.get("/api/results", params={"offset": 99}).json()
+    assert beyond["items"] == [] and beyond["total"] == 3
+
+
+def test_the_largest_page_is_allowed(client):
+    assert client.get("/api/results", params={"limit": 200}).status_code == 200
+
+
+@pytest.mark.parametrize("bad", ["0", "201", "-1", "1.5", "abc", "", "1e2", "+5"])
+def test_a_bad_limit_is_400_with_the_field_named(client, bad):
+    response = client.get("/api/results", params={"limit": bad})
+
+    assert_error(response, 400, "invalid_request")
+    assert response.json()["error"]["details"] == {"field": "limit"}
+
+
+@pytest.mark.parametrize("bad", ["-1", "1.5", "abc", "", "+5"])
+def test_a_bad_offset_is_400_with_the_field_named(client, bad):
+    response = client.get("/api/results", params={"offset": bad})
+
+    assert_error(response, 400, "invalid_request")
+    assert response.json()["error"]["details"] == {"field": "offset"}
+
+
+def test_the_list_endpoint_only_allows_get(client):
+    for response in (client.post("/api/results"), client.delete("/api/results"), client.put("/api/results")):
+        assert_error(response, 405, "method_not_allowed")
+        assert "GET" in response.headers["allow"]
+
+
+def test_delete_removes_the_result_and_its_report(client):
+    keep = upload(client).json()["analysis_id"]
+    drop = upload(client).json()["analysis_id"]
+
+    response = client.delete(f"/api/results/{drop}")
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert response.headers["cache-control"] == "no-store"
+    assert_error(client.get(f"/api/results/{drop}"), 404, "not_found")
+    assert_error(client.get(f"/api/results/{drop}/report"), 404, "not_found")
+    assert client.get(f"/api/results/{keep}").status_code == 200
+    assert [i["analysis_id"] for i in client.get("/api/results").json()["items"]] == [keep]
+
+
+def test_deleting_twice_is_404_the_second_time(client):
+    analysis_id = upload(client).json()["analysis_id"]
+
+    assert client.delete(f"/api/results/{analysis_id}").status_code == 204
+
+    assert_error(client.delete(f"/api/results/{analysis_id}"), 404, "not_found")
+
+
+@pytest.mark.parametrize("bad_id", ["0" * 32, "short", "A" * 32, "0" * 33, "not-an-id", "%20"])
+def test_deleting_the_unknown_or_malformed_is_404(client, bad_id):
+    assert_error(client.delete("/api/results/" + bad_id), 404, "not_found")
+
+
+def test_the_report_url_only_allows_get(client):
+    analysis_id = upload(client).json()["analysis_id"]
+
+    response = client.delete(f"/api/results/{analysis_id}/report")
+
+    assert_error(response, 405, "method_not_allowed")
+    assert client.get(f"/api/results/{analysis_id}").status_code == 200  # nothing was deleted
+
+
+def test_cors_preflight_allows_delete():
+    client = make_client()
+
+    response = client.options(
+        "/api/results/" + "0" * 32,
+        headers={"Origin": ORIGIN, "Access-Control-Request-Method": "DELETE"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == ORIGIN
+    assert "DELETE" in response.headers["access-control-allow-methods"]
+
+
+def test_delete_and_list_responses_carry_cors_headers(client):
+    analysis_id = upload(client).json()["analysis_id"]
+
+    listed = client.get("/api/results", headers={"Origin": ORIGIN})
+    deleted = client.delete(f"/api/results/{analysis_id}", headers={"Origin": ORIGIN})
+
+    assert listed.headers["access-control-allow-origin"] == ORIGIN
+    assert deleted.status_code == 204
+    assert deleted.headers["access-control-allow-origin"] == ORIGIN
+
+
+# --- history with a database (BTLA_DB_PATH) ---------------------------------------
+
+def test_a_database_changes_nothing_in_the_existing_responses(tmp_path):
+    memory = make_client()
+    database = make_client(Settings(db_path=str(tmp_path / "analyses.db")))
+
+    in_memory = upload(memory).json()
+    saved = upload(database).json()
+
+    assert list(saved) == list(in_memory)
+    assert list(saved["report"]) == list(in_memory["report"])
+    assert database.get(f"/api/results/{saved['analysis_id']}").json() == saved
+    report = database.get(f"/api/results/{saved['analysis_id']}/report")
+    assert report.status_code == 200
+    assert report.headers["content-disposition"] == f'attachment; filename="{saved["report"]["filename"]}"'
+
+
+def test_history_and_reports_survive_an_app_restart(tmp_path):
+    settings = Settings(db_path=str(tmp_path / "data" / "analyses.db"))
+    first = make_client(settings)
+    ids = [upload(first).json()["analysis_id"] for _ in range(2)]
+    created = first.get(f"/api/results/{ids[0]}").json()
+    report = first.get(f"/api/results/{ids[0]}/report").text
+
+    second = make_client(settings)  # a new app and a new repository over the same file
+
+    assert second.get(f"/api/results/{ids[0]}").json() == created
+    assert second.get(f"/api/results/{ids[0]}/report").text == report
+    listed = second.get("/api/results").json()
+    assert [i["analysis_id"] for i in listed["items"]] == ids[::-1]
+    assert listed["total"] == 2
+
+
+def test_a_deletion_survives_an_app_restart(tmp_path):
+    settings = Settings(db_path=str(tmp_path / "analyses.db"))
+    first = make_client(settings)
+    keep, drop = (upload(first).json()["analysis_id"] for _ in range(2))
+    assert first.delete(f"/api/results/{drop}").status_code == 204
+
+    second = make_client(settings)
+
+    assert_error(second.get(f"/api/results/{drop}"), 404, "not_found")
+    assert [i["analysis_id"] for i in second.get("/api/results").json()["items"]] == [keep]
+
+
+def test_the_database_holds_no_copy_of_the_upload(tmp_path):
+    marker = "UNIQUE-MARKER-NEVER-KEPT"
+    settings = Settings(db_path=str(tmp_path / "analyses.db"), max_result_entries=1)
+    client = make_client(settings)
+    log = (
+        "[    1.000000] Bluetooth: hci0: command 0x0c03 tx timeout\n"
+        "[    2.000000] Bluetooth: hci0: Opcode 0x0c03 failed: -110\n"
+        f"[    3.000000] Bluetooth: hci0: {marker}\n"
+    ).encode()
+
+    created = upload(client, data=log).json()
+
+    assert created["entries_truncated"] is True
+    stored = b"".join(p.read_bytes() for p in tmp_path.glob("analyses.db*"))
+    assert marker.encode() not in stored
+
+
+def test_database_retention_applies_to_get_list_and_delete(tmp_path):
+    from src.storage.sqlite_repository import SqliteAnalysisRepository
+
+    now = {"t": 1_800_000_000.0}
+    repository = SqliteAnalysisRepository(tmp_path / "analyses.db", ttl_seconds=60, clock=lambda: now["t"])
+    client = make_client(store=repository)
+    analysis_id = upload(client).json()["analysis_id"]
+    assert client.get("/api/results").json()["total"] == 1
+
+    now["t"] += 60
+
+    assert_error(client.get(f"/api/results/{analysis_id}"), 404, "not_found")
+    assert_error(client.delete(f"/api/results/{analysis_id}"), 404, "not_found")
+    assert client.get("/api/results").json() == {"items": [], "total": 0, "limit": 50, "offset": 0}
+
+
+def test_the_maximum_count_applies_through_the_api(tmp_path):
+    client = make_client(Settings(db_path=str(tmp_path / "analyses.db"), store_max_items=2))
+
+    ids = [upload(client).json()["analysis_id"] for _ in range(3)]
+
+    listed = client.get("/api/results").json()
+    assert [i["analysis_id"] for i in listed["items"]] == ids[::-1][:2]
+    assert_error(client.get(f"/api/results/{ids[0]}"), 404, "not_found")
+
+
+def test_an_unusable_database_stops_the_app_from_starting(tmp_path):
+    from src.config import ConfigError
+
+    broken = tmp_path / "broken.db"
+    broken.write_bytes(b"definitely not a database " * 30)
+
+    with pytest.raises(ConfigError, match="BTLA_DB_PATH"):
+        create_app(Settings(db_path=str(broken)))
+
+
+def test_history_also_works_with_the_file_store(tmp_path):
+    client = make_client(Settings(store_dir=str(tmp_path / "results")))
+    keep, drop = (upload(client).json()["analysis_id"] for _ in range(2))
+
+    listed = client.get("/api/results").json()
+    assert [i["analysis_id"] for i in listed["items"]] == [drop, keep]
+    assert client.delete(f"/api/results/{drop}").status_code == 204
+    assert [i["analysis_id"] for i in client.get("/api/results").json()["items"]] == [keep]
+
+
+def test_the_history_endpoints_work_beside_the_site(tmp_path):
+    folder = tmp_path / "site"
+    folder.mkdir()
+    (folder / "index.html").write_text("<!doctype html><title>x</title>", encoding="utf-8")
+    client = make_client(web_dir=folder)
+    analysis_id = upload(client).json()["analysis_id"]
+
+    assert client.get("/api/results").json()["total"] == 1
+    assert client.delete(f"/api/results/{analysis_id}").status_code == 204
+    assert_error(client.get("/api/results/" + analysis_id), 404, "not_found")
+    assert_error(client.post("/api/results"), 405, "method_not_allowed")

@@ -142,3 +142,56 @@ def test_the_default_origins_include_the_documented_frontend_dev_server():
     # `python3 -m http.server 8080 -d web` is how the frontend's README runs it.
     assert "http://localhost:8080" in DEFAULT_CORS_ORIGINS
     assert "http://127.0.0.1:8080" in DEFAULT_CORS_ORIGINS
+
+
+# --- database settings --------------------------------------------------------
+
+def test_db_path_is_read_and_trimmed():
+    settings = Settings.from_env({"BTLA_DB_PATH": "  /var/lib/btla/analyses.db "})
+
+    assert settings.db_path == "/var/lib/btla/analyses.db"
+
+
+def test_a_database_changes_the_retention_defaults_to_history_sized_ones():
+    memory = Settings.from_env({})
+    database = Settings.from_env({"BTLA_DB_PATH": "/x/a.db"})
+
+    assert (memory.store_max_items, memory.store_ttl_seconds) == (100, 3600)
+    assert (database.store_max_items, database.store_ttl_seconds) == (1000, 30 * 24 * 3600)
+
+
+def test_explicit_retention_settings_win_over_the_database_defaults():
+    settings = Settings.from_env({
+        "BTLA_DB_PATH": "/x/a.db", "BTLA_STORE_MAX_ITEMS": "5", "BTLA_STORE_TTL_SECONDS": "120",
+    })
+
+    assert (settings.store_max_items, settings.store_ttl_seconds) == (5, 120)
+
+
+def test_the_launcher_default_applies_only_when_no_storage_was_chosen():
+    default = "~/.local/share/bluetooth-log-analyzer/analyses.db"
+
+    assert Settings.from_env({}, default_db_path=default).db_path == default
+    assert Settings.from_env({"BTLA_DB_PATH": "/mine.db"}, default_db_path=default).db_path == "/mine.db"
+    chose_files = Settings.from_env({"BTLA_STORE_DIR": "/files"}, default_db_path=default)
+    assert chose_files.db_path is None and chose_files.store_dir == "/files"
+    assert Settings.from_env({}).db_path is None  # plain uvicorn / library use stays in memory
+
+
+def test_the_default_database_location_is_the_approved_one():
+    from src.config import DEFAULT_DB_PATH
+
+    assert DEFAULT_DB_PATH == "~/.local/share/bluetooth-log-analyzer/analyses.db"
+
+
+def test_retention_may_now_be_up_to_a_year():
+    assert Settings.from_env({"BTLA_STORE_TTL_SECONDS": str(366 * 24 * 3600)}).store_ttl_seconds == 366 * 24 * 3600
+    with pytest.raises(ConfigError, match="BTLA_STORE_TTL_SECONDS"):
+        Settings.from_env({"BTLA_STORE_TTL_SECONDS": str(366 * 24 * 3600 + 1)})
+
+
+def test_the_repository_defaults_match_the_settings_defaults():
+    from src.config import DB_DEFAULT_MAX_ITEMS, DB_DEFAULT_TTL_SECONDS
+    from src.storage.sqlite_repository import DEFAULT_MAX_ITEMS, DEFAULT_TTL_SECONDS
+
+    assert (DEFAULT_MAX_ITEMS, DEFAULT_TTL_SECONDS) == (DB_DEFAULT_MAX_ITEMS, DB_DEFAULT_TTL_SECONDS)

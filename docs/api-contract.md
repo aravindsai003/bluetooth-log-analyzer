@@ -38,6 +38,8 @@ disagree.
 3. Show the result. A "Download report" button links to `result.report.url`.
 4. `GET /api/results/{analysis_id}` re-fetches a result later (for example after
    a page reload, while the result is still retained, see [section 8](#8-retention-privacy-and-security)).
+5. `GET /api/results` lists the stored analyses (a history page) and
+   `DELETE /api/results/{analysis_id}` removes one.
 
 ## 2. Conventions
 
@@ -68,8 +70,10 @@ disagree.
 |---|---|---|---|
 | GET | `/api/health` | Liveness and limits | 200 |
 | POST | `/api/analyze` | Upload and analyze a log | 201 |
+| GET | `/api/results` | List stored analyses, newest first | 200 |
 | GET | `/api/results/{analysis_id}` | Fetch a stored result | 200 |
 | GET | `/api/results/{analysis_id}/report` | Download the Markdown report | 200 |
+| DELETE | `/api/results/{analysis_id}` | Delete an analysis, its findings and its report | 204 |
 
 ### 3.1 `GET /api/health`
 
@@ -408,6 +412,108 @@ render the text yourself. Errors: `404 not_found`.
 The report is generated when the analysis runs, with the same `redact` choice
 as the result (see [section 8](#8-retention-privacy-and-security)).
 
+### 3.5 `GET /api/results`
+
+Lists the stored analyses, **newest first**. Use it for a history page.
+
+Query parameters (both optional):
+
+| Parameter | Default | Rule |
+|---|---|---|
+| `limit` | `50` | A whole number from 1 to 200 |
+| `offset` | `0` | A whole number, 0 or more |
+
+Anything else (a negative number, a decimal, text, an empty value) is
+`400 invalid_request`, and `details.field` names the parameter:
+
+<!-- example:error-invalid-limit -->
+```json
+{
+  "error": {
+    "code": "invalid_request",
+    "message": "The 'limit' parameter must be a whole number from 1 to 200.",
+    "details": {
+      "field": "limit"
+    }
+  }
+}
+```
+
+Returns `200`:
+
+<!-- example:list-response -->
+```json
+{
+  "items": [
+    {
+      "analysis_id": "0123456789abcdef0123456789abcdef",
+      "source": "dmesg_sample.log",
+      "generated_at": "2026-12-11T05:30:00Z",
+      "expires_at": "2027-01-10T05:30:00Z",
+      "redacted": true,
+      "total_entries": 12,
+      "severity_counts": {
+        "ERROR": 3,
+        "WARNING": 2,
+        "INFO": 7
+      },
+      "finding_count": 4,
+      "report": {
+        "available": true,
+        "filename": "bluetooth-report-01234567.md",
+        "url": "/api/results/0123456789abcdef0123456789abcdef/report"
+      }
+    },
+    {
+      "analysis_id": "fedcba9876543210fedcba9876543210",
+      "source": "journal_json_sample.log",
+      "generated_at": "2026-12-10T03:30:00Z",
+      "expires_at": "2027-01-09T03:30:00Z",
+      "redacted": true,
+      "total_entries": 7,
+      "severity_counts": {
+        "ERROR": 2,
+        "WARNING": 1,
+        "INFO": 4
+      },
+      "finding_count": 3,
+      "report": {
+        "available": true,
+        "filename": "bluetooth-report-fedcba98.md",
+        "url": "/api/results/fedcba9876543210fedcba9876543210/report"
+      }
+    }
+  ],
+  "total": 2,
+  "limit": 50,
+  "offset": 0
+}
+```
+
+- `items`: one entry per analysis, newest first (an empty list when nothing is stored).
+- `total`: how many analyses are stored in all, not just on this page. Use it
+  to build page links: the number of pages is `ceil(total / limit)`.
+- `limit` and `offset`: the values that were used.
+- Each item has `analysis_id`; `source` (the file name, always masked);
+  `generated_at`; `expires_at` (when the analysis will be removed
+  automatically, ISO 8601 UTC, the same format as `generated_at`); `redacted`;
+  `total_entries`; `severity_counts` (`ERROR`, `WARNING`, `INFO`);
+  `finding_count`; and `report` (`available`, `filename`, `url`, the same
+  values as in the full result).
+- Open one with `GET /api/results/{analysis_id}`.
+- The list is **not filtered by who uploaded**: see
+  [section 8](#8-retention-privacy-and-security) for what that means.
+
+### 3.6 `DELETE /api/results/{analysis_id}`
+
+Permanently removes an analysis: its result, its findings and its report.
+Returns `204 No Content` with an empty body. It cannot be undone.
+
+Returns `404 not_found` if the ID is unknown, malformed, expired or already
+deleted (the same `404` in every case), so a second delete of the same ID is
+a `404`, not an error to worry about. Browsers need the backend to allow
+cross-origin `DELETE`, which it does (see [section 7](#7-cors)).
+
 ## 4. The analysis result object
 
 Returned by `POST /api/analyze` and `GET /api/results/{analysis_id}`.
@@ -522,8 +628,8 @@ Every error uses this envelope and an appropriate HTTP status:
 |---|---|---|---|
 | 400 | `missing_file` | No part named `file`, or it is not a file | `{}` |
 | 400 | `empty_file` | File is empty, whitespace only, or has no log lines | `{}` |
-| 400 | `invalid_request` | Malformed request (for example broken multipart) | `{}` |
-| 404 | `not_found` | Unknown ID, malformed ID, expired result, or unknown endpoint | `{}` |
+| 400 | `invalid_request` | Malformed request (for example broken multipart), an invalid `redact` value, or a bad `limit` / `offset` | `{}`, or `field` naming the parameter |
+| 404 | `not_found` | Unknown ID, malformed ID, expired or deleted result, or unknown endpoint | `{}` |
 | 405 | `method_not_allowed` | Wrong HTTP method for the endpoint | `{}` |
 | 413 | `file_too_large` | Upload exceeds the limit | `max_bytes`, `received_bytes` (when known) |
 | 415 | `unsupported_file_content` | File is binary or not UTF-8 text | `{}` |
@@ -657,33 +763,51 @@ By default the backend allows these origins (local development):
 
 Any other origin must be configured by the operator with the environment
 variable `BTLA_CORS_ORIGINS` (comma-separated, no trailing slash). Allowed
-methods: `GET`, `POST`, `OPTIONS`. The response headers `Location` and
+methods: `GET`, `POST`, `DELETE`, `OPTIONS`. The response headers `Location` and
 `Content-Disposition` are exposed to browser scripts. Credentials (cookies) are
 not used.
 
 ## 8. Retention, privacy and security
 
-- **Retention:** at most `limits.max_stored_results` (default 100) results are
-  kept, each for `limits.result_ttl_seconds` (default 3600 s). By default they
-  live **in memory only**, so a backend restart also loses them. If the operator
-  sets `BTLA_STORE_DIR` to a folder, results are kept in files there and survive
-  a restart; the limits above still apply. Either way, an unknown or expired
-  result makes `GET` return `404 not_found`. Show a clear message such as "This
-  analysis has expired. Please upload the log again." Clients cannot tell which
-  storage is in use, and need not.
-- **The uploaded log itself is never stored**, only the result and report. With
-  `BTLA_STORE_DIR` set, those are written exactly as the API serves them (so
-  masked unless the upload said `redact=false`), to files readable by the owner
-  only.
+- **Where analyses are kept** is the operator's choice (see
+  [section 9](#9-running-the-backend-locally)). Clients cannot tell which is in
+  use, and need not; `GET /api/health` always reports the limits in force.
+  - **A SQLite database** (what `python -m src.web` uses unless told otherwise)
+    keeps the result, its findings and its report across restarts, with a history
+    that `GET /api/results` lists. Defaults: the newest 1000 analyses, each for
+    30 days.
+  - **Files** (`BTLA_STORE_DIR`): one JSON file per analysis, with the same list
+    and delete behaviour.
+  - **Memory only** (plain `uvicorn src.web.main:app`, or
+    `python -m src.web --in-memory`): everything is lost on restart. At most
+    `limits.max_stored_results` (default 100) results are kept, each for
+    `limits.result_ttl_seconds` (default 3600 s).
+- An unknown, expired or deleted analysis makes `GET` and `DELETE` return
+  `404 not_found`. Show a clear message such as "This analysis has expired.
+  Please upload the log again."
+- **The uploaded log itself is never stored**, only the result and report. The
+  stored result holds the parsed log entries the API already returns (at most
+  `limits.max_result_entries`, errors first); lines beyond that cap are not kept
+  anywhere.
 - **MAC addresses are masked by default** as `<MAC>` in results and reports. The
   upload can opt out with `redact=false` (the same as the CLI's `--no-redact`),
   for example to tell two devices apart; `redacted` in the result then says
-  `false`. The uploaded file's **name** is always masked. Raw MAC addresses are
-  only ever returned to whoever holds the result's ID, so treat such results as
-  sensitive.
-- **No authentication in v1.0.** Anyone who can reach the API can upload and can
-  read a result if they know its random 128-bit ID. Do not expose the backend to
-  the public internet without a gateway or authentication in front of it.
+  `false`. The uploaded file's **name** is always masked. What is stored is what
+  the API returns, so a masked analysis is stored masked, and an analysis
+  uploaded with `redact=false` is stored **with raw MAC addresses** in the
+  database or files too. Delete such analyses when they are no longer needed.
+- **Stored data is protected by file permissions only.** The database file is
+  created readable by its owner only (mode 0600, in a folder created with mode
+  0700, where the platform supports it). It is not encrypted: anyone who can read
+  the owner's files can read it.
+- **No authentication in v1.0, and the history is global.** Before the history
+  existed, a result could be read only by someone who knew its random 128-bit
+  ID. `GET /api/results` now lists every stored analysis, so **anyone who can
+  reach the API can see all of them, read any result or report, and delete any of
+  them**. That is acceptable for a tool used on one's own computer, which is why
+  the server listens on `127.0.0.1` only by default. Do not expose the backend to
+  a network you do not trust without a gateway or authentication in front of it;
+  `python -m src.web` prints a warning when asked to listen beyond this computer.
 - **Treat all text from the API as untrusted.** Log messages come from uploaded
   files. Render them as plain text (for example `textContent`), never as HTML.
 
@@ -695,6 +819,12 @@ pip install -r requirements.txt
 python -m src.web                      # web app and API together
 # open http://127.0.0.1:8000/?mode=live
 ```
+
+By default analyses are saved in a SQLite database at
+`~/.local/share/bluetooth-log-analyzer/analyses.db` (the folder is created
+private to you), so they and the history survive restarts. `--in-memory` turns
+saving off. Plain `uvicorn src.web.main:app` keeps results in memory unless
+`BTLA_DB_PATH` (or `BTLA_STORE_DIR`) is set.
 
 `python -m src.web` serves the `web/` folder at `/` and the API under `/api`
 from one server, so they share one origin and no CORS setup is needed. It listens
@@ -712,9 +842,10 @@ Optional settings (environment variables):
 | `BTLA_MAX_UPLOAD_BYTES` | `5242880` | Largest accepted upload |
 | `BTLA_MAX_LINE_LENGTH` | `4096` | Longer lines are truncated |
 | `BTLA_MAX_RESULT_ENTRIES` | `2000` | Log entries returned per result (1 to 50000) |
-| `BTLA_STORE_MAX_ITEMS` | `100` | Results kept (in memory, or in `BTLA_STORE_DIR`) |
-| `BTLA_STORE_TTL_SECONDS` | `3600` | Result lifetime |
-| `BTLA_STORE_DIR` | none | Folder to keep results in so they survive a restart (default: memory only) |
+| `BTLA_DB_PATH` | none (`python -m src.web`: `~/.local/share/bluetooth-log-analyzer/analyses.db`) | SQLite database file for saved analyses and history |
+| `BTLA_STORE_MAX_ITEMS` | `100`; `1000` with a database | Analyses kept; the oldest are removed first |
+| `BTLA_STORE_TTL_SECONDS` | `3600`; 30 days with a database | Analysis lifetime, up to 366 days |
+| `BTLA_STORE_DIR` | none | Folder of JSON files to keep analyses in instead of a database (ignored when `BTLA_DB_PATH` is set) |
 | `BTLA_RULES_FILE` | none | JSON rules file replacing the built-in rules |
 | `BTLA_CORS_ORIGINS` | localhost dev origins | Allowed browser origins |
 
@@ -735,6 +866,7 @@ Optional settings (environment variables):
 | 1.0 | 2026-12-12 | **Draft revised before any client existed**, to match the frontend's proposal (`web/API_CONTRACT.md`): result object flattened (`summary.*` moved to the top level), `created_at` renamed `generated_at`, `source` is now the file name string with the upload facts in `upload`, `entries[]` with `entries_total` and `entries_truncated` added, optional `redact` upload field, `limits.max_result_entries` added to health, ports 8080 added to the default CORS origins. Not a breaking change for anyone: no client had been built against the earlier draft |
 | 1.0 | 2026-12-12 | Compatible: built-in detection rules grew from 9 to 19 (new `rule` names appear in `findings`; `rule_count` in health changes; `controller_reset` no longer reports failed resets, which now come as `controller_reset_failed` with severity `ERROR`). Existing rule names, categories and field shapes are unchanged |
 | 1.0 | 2026-12-13 | Compatible, no change to any endpoint or response: the operator can now keep results across restarts (`BTLA_STORE_DIR`, off by default), and `python -m src.web` serves the web app and the API from one server. `/api/...` behaviour is identical with or without the site |
+| 1.0 | 2026-12-15 | Compatible (new endpoints only; no existing request or response changed): `GET /api/results` lists stored analyses (`limit` 1 to 200, `offset`, newest first, `{items, total, limit, offset}`), and `DELETE /api/results/{analysis_id}` removes one (`204`, or `404 not_found`). `DELETE` is now allowed by CORS. Analyses can be kept in a SQLite database that survives restarts (`BTLA_DB_PATH`; `python -m src.web` uses one by default), which also changes the retention defaults when a database is used (30 days, 1000 analyses). `limits.result_ttl_seconds` and `limits.max_stored_results` keep their names and integer type and report the values in force. **Security note:** the list makes every stored analysis visible to anyone who can reach the API, where before only holders of an ID could read one; see section 8 |
 
 ## 11. Open items to confirm
 
@@ -743,6 +875,5 @@ Optional settings (environment variables):
 3. **Entry browsing:** `entries` is capped (default 2000, errors first). If the UI
    needs every line of very large logs, a paginated entries endpoint can be
    added as a compatible change.
-4. **Persistence:** results last one hour and, by default, vanish on a restart.
-   Set `BTLA_STORE_DIR` to keep them across restarts. Is that enough, or is a
-   longer retention or a database needed?
+4. **Retention:** with a database, analyses are kept 30 days (newest 1000). Is that
+   enough for the history page, or should the defaults change?

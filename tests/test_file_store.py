@@ -325,3 +325,90 @@ def test_an_id_cannot_reach_a_real_file_outside_the_folder(store, tmp_path):
 
     assert outside.exists()  # not read, not "cleaned up" as corrupt, not overwritten
     assert json.loads(outside.read_text(encoding="utf-8"))["analysis_id"] == "../outside"
+
+
+# --- list and delete (history) ------------------------------------------------
+
+def _listed_ids(page):
+    return [item.analysis_id for item in page.items]
+
+
+def test_list_is_newest_first_with_a_total(store, clock):
+    for n in range(1, 5):
+        store.save(_record(n))
+        clock.advance(1)
+
+    page = store.list(limit=10, offset=0)
+
+    assert _listed_ids(page) == [f"{n:032x}" for n in (4, 3, 2, 1)]
+    assert page.total == 4
+
+
+def test_list_paginates(tmp_path, clock):
+    store = FileResultStore(tmp_path / "r", max_items=20, ttl_seconds=600, clock=clock)
+    for n in range(1, 6):
+        store.save(_record(n))
+        clock.advance(1)
+
+    assert _listed_ids(store.list(limit=2, offset=0)) == [f"{n:032x}" for n in (5, 4)]
+    assert _listed_ids(store.list(limit=2, offset=2)) == [f"{n:032x}" for n in (3, 2)]
+    assert _listed_ids(store.list(limit=2, offset=4)) == [f"{1:032x}"]
+    beyond = store.list(limit=2, offset=40)
+    assert beyond.items == [] and beyond.total == 5
+
+
+def test_list_reports_expiry_from_the_save_time(store, clock):
+    store.save(_record(1))
+
+    (item,) = store.list(limit=10, offset=0).items
+
+    assert item.expires_at == "2027-01-15T08:01:00Z"  # saved at 1_800_000_000, ttl 60 s
+    assert item.generated_at == "2026-12-13T05:30:00Z"
+
+
+def test_list_hides_expired_and_drops_corrupt_files(store, clock):
+    store.save(_record(1))
+    clock.advance(61)
+    store.save(_record(2))
+    (store.directory / f"{3:032x}.json").write_text("{broken", encoding="utf-8")
+
+    page = store.list(limit=10, offset=0)
+
+    assert _listed_ids(page) == [f"{2:032x}"] and page.total == 1
+    assert not (store.directory / f"{3:032x}.json").exists()
+
+
+@pytest.mark.parametrize("limit,offset", [(0, 0), (-1, 0), (5, -1)])
+def test_list_refuses_bad_paging(store, limit, offset):
+    with pytest.raises(ValueError):
+        store.list(limit=limit, offset=offset)
+
+
+def test_delete_removes_the_file(store):
+    store.save(_record(1))
+    store.save(_record(2))
+
+    assert store.delete(f"{1:032x}") is True
+
+    assert store.get(f"{1:032x}") is None
+    assert _files(store) == [f"{2:032x}.json"]
+    assert store.delete(f"{1:032x}") is False
+    assert store.delete(f"{404:032x}") is False
+
+
+def test_an_expired_record_cannot_be_deleted(store, clock):
+    store.save(_record(1))
+    clock.advance(60)
+
+    assert store.delete(f"{1:032x}") is False
+    assert _files(store) == []  # but it is gone either way
+
+
+@pytest.mark.parametrize("bad_id", ["", "..", "../outside", "A" * 32, "0" * 31])
+def test_delete_cannot_reach_outside_the_folder(store, tmp_path, bad_id):
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}")
+
+    assert store.delete(bad_id) is False
+
+    assert outside.exists()

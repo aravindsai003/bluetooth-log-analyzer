@@ -1,0 +1,154 @@
+"""The SQLite schema and the code that brings a database up to date.
+
+All SQL that creates or changes tables lives here. The schema is forward-only:
+each migration has a number, is applied once, and is recorded in
+``schema_migrations``. To change the schema, add a new :class:`Migration` at the
+end of :data:`MIGRATIONS`; never edit one that has been released.
+
+Only plain ``TEXT`` and ``INTEGER`` columns and standard constraints are used,
+so the same tables can later be created on PostgreSQL by a sibling module.
+
+Tables (version 1):
+
+``analyses``
+    One row per analysis. ``result_json`` is exactly the object that
+    ``GET /api/results/{id}`` returns, and ``report_markdown`` the report; the
+    other columns are facts copied from the result so lists and filters do not
+    have to parse it. ``saved_at_ms`` (Unix time in milliseconds) drives
+    retention and ordering. The raw uploaded log has no column anywhere.
+
+``findings``
+    One row per detected failure, deleted together with its analysis
+    (``ON DELETE CASCADE``; connections must enable ``foreign_keys``).
+"""
+
+import sqlite3
+from dataclasses import dataclass
+from typing import List, Tuple
+
+from src.storage.base import StorageError
+
+
+class MigrationError(StorageError):
+    """Raised when the database cannot be brought up to date."""
+
+
+@dataclass(frozen=True)
+class Migration:
+    """One numbered, never-edited schema change."""
+
+    version: int
+    description: str
+    statements: Tuple[str, ...]
+
+
+MIGRATIONS: Tuple[Migration, ...] = (
+    Migration(
+        1,
+        "analyses and findings",
+        (
+            """
+            CREATE TABLE analyses (
+                analysis_id     TEXT PRIMARY KEY,
+                saved_at_ms     INTEGER NOT NULL,
+                created_at      TEXT NOT NULL,
+                schema_version  TEXT NOT NULL,
+                source_name     TEXT NOT NULL,
+                redacted        INTEGER NOT NULL,
+                size_bytes      INTEGER NOT NULL,
+                total_entries   INTEGER NOT NULL,
+                error_count     INTEGER NOT NULL,
+                warning_count   INTEGER NOT NULL,
+                info_count      INTEGER NOT NULL,
+                finding_count   INTEGER NOT NULL,
+                first_timestamp TEXT,
+                last_timestamp  TEXT,
+                result_json     TEXT NOT NULL,
+                report_filename TEXT NOT NULL,
+                report_markdown TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX idx_analyses_saved ON analyses (saved_at_ms DESC, analysis_id DESC)",
+            """
+            CREATE TABLE findings (
+                analysis_id TEXT NOT NULL REFERENCES analyses (analysis_id) ON DELETE CASCADE,
+                position    INTEGER NOT NULL,
+                rule        TEXT NOT NULL,
+                title       TEXT NOT NULL,
+                category    TEXT NOT NULL,
+                severity    TEXT NOT NULL,
+                occurrences INTEGER NOT NULL,
+                advice      TEXT NOT NULL,
+                first_seen  TEXT,
+                last_seen   TEXT,
+                PRIMARY KEY (analysis_id, position)
+            )
+            """,
+            "CREATE INDEX idx_findings_rule ON findings (rule)",
+        ),
+    ),
+)
+
+LATEST_VERSION = MIGRATIONS[-1].version
+
+
+def apply_migrations(conn: sqlite3.Connection, applied_at: str) -> List[int]:
+    """Bring the database up to :data:`LATEST_VERSION`.
+
+    Safe to call on every start and from several processes at once: the work
+    happens in one write transaction, and a process that waited for it finds
+    nothing left to do.
+
+    Args:
+        conn: A connection in autocommit mode (``isolation_level=None``).
+        applied_at: UTC timestamp recorded for the migrations applied now.
+
+    Returns:
+        The versions applied by this call (empty if already up to date).
+
+    Raises:
+        MigrationError: If the file is a database of something else, or was
+            written by a newer version of this program.
+        sqlite3.Error: For problems of the database itself (damaged, locked).
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            )
+        }
+        if tables and "schema_migrations" not in tables:
+            raise MigrationError(
+                "this file is already a database of something else (it has tables but no "
+                "schema_migrations table); refusing to add to it"
+            )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations ("
+            "version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+        )
+        applied = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
+        newest = max(applied) if applied else 0
+        if newest > LATEST_VERSION:
+            raise MigrationError(
+                f"this database has schema version {newest}, but this program only knows up "
+                f"to version {LATEST_VERSION}; upgrade the program or use another database file"
+            )
+        done: List[int] = []
+        for migration in MIGRATIONS:
+            if migration.version in applied:
+                continue
+            for statement in migration.statements:
+                conn.execute(statement)
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                (migration.version, applied_at),
+            )
+            done.append(migration.version)
+        conn.execute("COMMIT")
+        return done
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise

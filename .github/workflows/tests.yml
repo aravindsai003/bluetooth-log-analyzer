@@ -60,6 +60,32 @@ jobs:
           curl -sf "http://127.0.0.1:8001/api/results/$ID" | python -c "import json,sys; assert json.load(sys.stdin)['analysis_id']=='$ID'"
           curl -sf "http://127.0.0.1:8001/api/results/$ID/report" | head -1 | grep -q '^#'
           kill $SERVER
+      - name: Smoke test the SQLite history (list, delete and persistence across a restart)
+        run: |
+          export BTLA_DB_PATH="$RUNNER_TEMP/btla-history/analyses.db"
+          python -m src.web --port 8002 &
+          SERVER=$!
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8002/api/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:8002/api/results | python -c "import json,sys; d=json.load(sys.stdin); assert d['total']==0 and d['items']==[], d"
+          curl -sf -F "file=@sample_logs/dmesg_sample.log" http://127.0.0.1:8002/api/analyze -o first.json
+          curl -sf -F "file=@sample_logs/journal_json_sample.log" http://127.0.0.1:8002/api/analyze -o second.json
+          ID1=$(python -c "import json; print(json.load(open('first.json'))['analysis_id'])")
+          ID2=$(python -c "import json; print(json.load(open('second.json'))['analysis_id'])")
+          kill $SERVER
+          wait $SERVER || true
+          test "$(stat -c %a "$RUNNER_TEMP/btla-history")" = "700"
+          test "$(stat -c %a "$RUNNER_TEMP/btla-history/analyses.db")" = "600"
+          python -m src.web --port 8002 &
+          SERVER=$!
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8002/api/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:8002/api/results | python -c "import json,sys; d=json.load(sys.stdin); assert d['total']==2, d; assert [i['analysis_id'] for i in d['items']]==['$ID2','$ID1'], d"
+          curl -sf "http://127.0.0.1:8002/api/results/$ID1/report" | head -1 | grep -q '^#'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "http://127.0.0.1:8002/api/results/$ID1")" = "204"
+          test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8002/api/results/$ID1")" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8002/api/results/$ID1/report")" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "http://127.0.0.1:8002/api/results/$ID1")" = "404"
+          curl -sf http://127.0.0.1:8002/api/results | python -c "import json,sys; d=json.load(sys.stdin); assert d['total']==1, d"
+          kill $SERVER
 
   frontend:
     name: web app (unit tests and browser tests against the real backend)

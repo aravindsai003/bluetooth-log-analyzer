@@ -15,11 +15,11 @@ block is introduced by an ``<!-- example:NAME -->`` comment).
 """
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict
 
-from src.config import Settings
+from src.config import DB_DEFAULT_TTL_SECONDS, Settings
 from src.contract import (
     CODE_INTERNAL_ERROR,
     CODE_INVALID_REQUEST,
@@ -27,21 +27,26 @@ from src.contract import (
     CODE_MISSING_FILE,
     CODE_NOT_FOUND,
     MESSAGE_INTERNAL_ERROR,
+    MESSAGE_INVALID_LIMIT,
     MESSAGE_INVALID_REQUEST,
     MESSAGE_METHOD_NOT_ALLOWED,
     MESSAGE_MISSING_FILE,
     MESSAGE_NOT_FOUND,
     error_body,
     health_body,
+    list_body,
 )
 from src.detectors import DEFAULT_RULES
 from src.service import UploadError, analyze_upload
+from src.storage.base import ResultPage, listed_from_record
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC_PATH = ROOT / "docs" / "api-contract.md"
 EXAMPLE_ID = "0123456789abcdef0123456789abcdef"
 EXAMPLE_TIME = datetime(2026, 12, 11, 5, 30, 0, tzinfo=timezone.utc)
 EXAMPLE_LOG = ROOT / "sample_logs" / "dmesg_sample.log"
+EARLIER_ID = "fedcba9876543210fedcba9876543210"
+EARLIER_LOG = ROOT / "sample_logs" / "journal_json_sample.log"
 
 
 def _upload_error(data: bytes) -> dict:
@@ -62,9 +67,28 @@ def example_objects() -> Dict[str, dict]:
         now=EXAMPLE_TIME,
         analysis_id=EXAMPLE_ID,
     )
+    earlier_time = EXAMPLE_TIME - timedelta(hours=26)
+    earlier = analyze_upload(
+        EARLIER_LOG.read_bytes(),
+        "journal_json_sample.log",
+        settings=settings,
+        now=earlier_time,
+        analysis_id=EARLIER_ID,
+    )
+    history = ResultPage(
+        items=[  # newest first; kept 30 days, the retention default with a database
+            listed_from_record(record, EXAMPLE_TIME.timestamp(), DB_DEFAULT_TTL_SECONDS),
+            listed_from_record(earlier, earlier_time.timestamp(), DB_DEFAULT_TTL_SECONDS),
+        ],
+        total=2,
+    )
     return {
         "health": health_body(settings, len(DEFAULT_RULES)),
         "analyze-response": record.result,
+        "list-response": list_body(history, limit=50, offset=0),
+        "error-invalid-limit": error_body(
+            CODE_INVALID_REQUEST, MESSAGE_INVALID_LIMIT, {"field": "limit"}
+        ),
         "error-missing-file": error_body(CODE_MISSING_FILE, MESSAGE_MISSING_FILE),
         "error-empty-file": _upload_error(b""),
         "error-file-too-large": _upload_error(b"x" * (settings.max_upload_bytes + 1)),

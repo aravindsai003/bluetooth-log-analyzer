@@ -9,7 +9,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Union
 
-from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi import FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
@@ -22,11 +22,15 @@ from src.contract import (
     CODE_INVALID_REQUEST,
     ERROR_STATUS,
     HEALTH_PATH,
+    LIST_PATH,
     MULTIPART_OVERHEAD_BYTES,
     REPORT_PATH,
     RESULT_PATH,
+    PaginationError,
     error_body,
     health_body,
+    list_body,
+    parse_pagination,
     parse_redact,
 )
 from src.detectors import DEFAULT_RULES, Rule
@@ -147,6 +151,24 @@ def create_app(
         location = RESULT_PATH.format(analysis_id=record.analysis_id)
         return _json(201, record.result, {"Location": location})
 
+    @app.get(LIST_PATH)
+    def list_results(
+        limit: Optional[str] = Query(None), offset: Optional[str] = Query(None)
+    ) -> JSONResponse:
+        try:
+            limit_value, offset_value = parse_pagination(limit, offset)
+        except PaginationError as exc:
+            return _error((
+                ERROR_STATUS[CODE_INVALID_REQUEST],
+                error_body(CODE_INVALID_REQUEST, str(exc), {"field": exc.field}),
+            ))
+        try:
+            page = store.list(limit_value, offset_value)
+        except Exception:
+            logger.exception("Result listing failed")
+            return _error(errors.internal_error_response())
+        return _json(200, list_body(page, limit_value, offset_value))
+
     @app.get(RESULT_PATH)
     def get_result(analysis_id: str) -> JSONResponse:
         try:
@@ -177,6 +199,17 @@ def create_app(
             },
         )
 
+    @app.delete(RESULT_PATH, status_code=204, response_class=Response)
+    def delete_result(analysis_id: str) -> Response:
+        try:
+            deleted = store.delete(analysis_id) if is_valid_analysis_id(analysis_id) else False
+        except Exception:
+            logger.exception("Result deletion failed")
+            return _error(errors.internal_error_response())
+        if not deleted:
+            return _error(errors.not_found_response())
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
     # --- middleware (the last one added is the outermost) --------------------
     # Size limit first, CORS outside it, so even a 413 carries CORS headers.
     app.add_middleware(
@@ -187,7 +220,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Accept"],
         expose_headers=["Location", "Content-Disposition"],
         allow_credentials=False,

@@ -4,15 +4,18 @@
 document and this module disagree. The FastAPI layer only *uses* them.
 """
 
-from typing import Any, Dict, Optional
+import re
+from typing import Any, Dict, Optional, Tuple
 
 from src.config import Settings
 from src.service import (
     CODE_EMPTY_FILE,
     CODE_FILE_TOO_LARGE,
     CODE_NOT_TEXT,
+    REPORT_URL_TEMPLATE,
     SCHEMA_VERSION,
 )
+from src.storage.base import ListedAnalysis, ResultPage
 
 API_VERSION = SCHEMA_VERSION
 
@@ -47,12 +50,85 @@ MESSAGE_INTERNAL_ERROR = "An unexpected error occurred. The analysis was not com
 
 ANALYZE_PATH = "/api/analyze"
 HEALTH_PATH = "/api/health"
+LIST_PATH = "/api/results"
 RESULT_PATH = "/api/results/{analysis_id}"
 REPORT_PATH = "/api/results/{analysis_id}/report"
 
 # Extra bytes allowed on top of the file limit for multipart framing
 # (boundaries, part headers); the limit applies to the whole request body.
 MULTIPART_OVERHEAD_BYTES = 64 * 1024
+
+
+# The history list: page size bounds (``limit`` 1..200, default 50).
+DEFAULT_LIMIT = 50
+MAX_LIMIT = 200
+MESSAGE_INVALID_LIMIT = f"The 'limit' parameter must be a whole number from 1 to {MAX_LIMIT}."
+MESSAGE_INVALID_OFFSET = "The 'offset' parameter must be a whole number, 0 or more."
+
+_DIGITS_RE = re.compile(r"[0-9]{1,9}\Z")
+
+
+class PaginationError(ValueError):
+    """A ``limit`` or ``offset`` query parameter is not acceptable.
+
+    Attributes:
+        field: The name of the offending parameter (``"limit"`` or ``"offset"``).
+    """
+
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
+def parse_pagination(limit: Optional[str], offset: Optional[str]) -> Tuple[int, int]:
+    """Read the ``limit`` and ``offset`` query parameters of the history list.
+
+    Absent means the default (``limit`` 50, ``offset`` 0). Only plain decimal
+    digits are accepted: no sign, spaces, decimals or exponents.
+
+    Raises:
+        PaginationError: For a value that is not a whole number in range.
+    """
+    limit_value = DEFAULT_LIMIT
+    if limit is not None:
+        if not _DIGITS_RE.match(limit) or not 1 <= int(limit) <= MAX_LIMIT:
+            raise PaginationError("limit", MESSAGE_INVALID_LIMIT)
+        limit_value = int(limit)
+    offset_value = 0
+    if offset is not None:
+        if not _DIGITS_RE.match(offset):
+            raise PaginationError("offset", MESSAGE_INVALID_OFFSET)
+        offset_value = int(offset)
+    return limit_value, offset_value
+
+
+def list_item_body(item: ListedAnalysis) -> Dict[str, Any]:
+    """One entry of ``GET /api/results``; the field order is part of the contract."""
+    return {
+        "analysis_id": item.analysis_id,
+        "source": item.source,
+        "generated_at": item.generated_at,
+        "expires_at": item.expires_at,
+        "redacted": item.redacted,
+        "total_entries": item.total_entries,
+        "severity_counts": dict(item.severity_counts),
+        "finding_count": item.finding_count,
+        "report": {
+            "available": True,
+            "filename": item.report_filename,
+            "url": REPORT_URL_TEMPLATE.format(analysis_id=item.analysis_id),
+        },
+    }
+
+
+def list_body(page: ResultPage, limit: int, offset: int) -> Dict[str, Any]:
+    """Build the ``GET /api/results`` response body."""
+    return {
+        "items": [list_item_body(item) for item in page.items],
+        "total": page.total,
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 def parse_redact(value: Optional[str]) -> bool:

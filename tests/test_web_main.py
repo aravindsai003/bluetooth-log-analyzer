@@ -59,3 +59,56 @@ def test_the_default_web_folder_is_the_repositorys_web_app():
 
     assert (folder / "index.html").is_file()
     assert folder.name == "web"
+
+
+# --- where analyses are saved --------------------------------------------------
+
+def test_by_default_analyses_go_to_the_history_database():
+    settings = launcher.build_settings(in_memory=False, env={})
+
+    assert settings.db_path == "~/.local/share/bluetooth-log-analyzer/analyses.db"
+    assert (settings.store_max_items, settings.store_ttl_seconds) == (1000, 30 * 24 * 3600)
+
+
+def test_the_environment_can_choose_another_database_or_files():
+    mine = launcher.build_settings(in_memory=False, env={"BTLA_DB_PATH": "/mine.db"})
+    files = launcher.build_settings(in_memory=False, env={"BTLA_STORE_DIR": "/files"})
+
+    assert mine.db_path == "/mine.db"
+    assert files.db_path is None and files.store_dir == "/files"
+
+
+def test_in_memory_ignores_the_environment_and_the_default():
+    settings = launcher.build_settings(
+        in_memory=True, env={"BTLA_DB_PATH": "/mine.db", "BTLA_STORE_DIR": "/files"}
+    )
+
+    assert settings.db_path is None and settings.store_dir is None
+    assert (settings.store_max_items, settings.store_ttl_seconds) == (100, 3600)
+
+
+def test_a_bad_setting_is_still_an_error():
+    from src.config import ConfigError
+
+    with pytest.raises(ConfigError):
+        launcher.build_settings(in_memory=False, env={"BTLA_STORE_TTL_SECONDS": "soon"})
+
+
+def test_the_storage_line_says_where_and_for_how_long(tmp_path):
+    from src.config import Settings
+
+    database = launcher.describe_storage(Settings(db_path=str(tmp_path / "a.db"), store_ttl_seconds=30 * 86400, store_max_items=1000))
+    files = launcher.describe_storage(Settings(store_dir=str(tmp_path / "f"), store_ttl_seconds=7200, store_max_items=100))
+    memory = launcher.describe_storage(Settings())
+
+    assert database == f"Analyses are saved in {tmp_path}/a.db (kept 30 days, newest 1000)"
+    assert files == f"Analyses are saved as files in {tmp_path}/f (kept 2 hours, newest 100)"
+    assert memory == "Analyses are kept in memory only and are lost when the server stops (kept 1 hour, newest 100)"
+
+
+def test_the_storage_line_is_shown_before_any_warning():
+    lines = launcher.startup_lines("0.0.0.0", 8000, api_only=False, storage="STORAGE LINE")
+
+    assert lines.index("STORAGE LINE") < len(lines) - 1
+    assert lines[-1].startswith("WARNING")
+    assert "list, read and delete every saved analysis" in lines[-1]
