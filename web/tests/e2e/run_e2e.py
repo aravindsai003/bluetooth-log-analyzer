@@ -635,7 +635,9 @@ def run_live_history(browser, api, tmp):
     if item:
         keys = {"analysis_id", "source", "generated_at", "expires_at", "redacted", "total_entries", "severity_counts", "finding_count", "report"}
         check(S, "item has the agreed fields", keys <= set(item), str(sorted(set(item) ^ keys)))
-        check(S, "item values equal the POST /api/analyze result", all(item[k] == a[k] for k in ("source", "generated_at", "redacted", "total_entries", "severity_counts", "finding_count", "report")))
+        check(S, "item values equal the POST /api/analyze result", all(item[k] == a[k] for k in ("source", "generated_at", "redacted", "total_entries", "severity_counts", "finding_count"))
+          and {k: item["report"].get(k) for k in ("available", "filename", "url")} == {k: a["report"][k] for k in ("available", "filename", "url")}
+          and set(item["report"]) == {"available", "filename", "url"})
         check(S, "expires_at is an ISO timestamp after generated_at", isinstance(item["expires_at"], str) and item["expires_at"] > item["generated_at"], str(item["expires_at"]))
     check(S, "total counts the stored analyses", data.get("total", 0) >= 2 and data.get("limit") == 50 and data.get("offset") == 0)
     one = json.loads(http("GET", f"{api}/api/results?limit=1&offset=0")[2])

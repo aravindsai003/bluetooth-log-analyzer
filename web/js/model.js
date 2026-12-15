@@ -300,3 +300,12 @@ export function pageInfo({ total, limit, offset }) {
     lastOffset: total > 0 ? Math.floor((total - 1) / limit) * limit : 0,
   };
 }
+
+/** "45 minutes", "6 hours", "30 days" for a retention time in seconds (null when unusable). */
+export function durationText(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  const unit = (n, name) => `${n} ${name}${n === 1 ? '' : 's'}`;
+  if (seconds < 5400) return unit(Math.max(1, Math.round(seconds / 60)), 'minute');
+  if (seconds < 48 * 3600) return unit(Math.round(seconds / 3600), 'hour');
+  return unit(Math.round(seconds / 86400), 'day');
+}

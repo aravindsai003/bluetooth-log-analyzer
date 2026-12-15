@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 
 globalThis.location = { search: '?mode=live&api=http://backend.test:9000' };
 const { listResults, deleteResult, historyProblems, ApiError, HISTORY_PAGE_SIZE, HISTORY_UNAVAILABLE_MESSAGE, ALREADY_GONE_MESSAGE } = await import('../../js/api.js');
-const { historyRow, pageInfo } = await import('../../js/model.js');
+const { historyRow, pageInfo, durationText } = await import('../../js/model.js');
 const { describeError } = await import('../../js/ui.js');
 
 const ID = '0123456789abcdef0123456789abcdef';
@@ -162,4 +162,14 @@ test('pageInfo: ranges, neighbours and the last page', () => {
   assert.deepEqual([last.from, last.to, last.hasNext], [101, 120, false]);
   assert.equal(pageInfo({ total: 100, limit: 50, offset: 100 }).lastOffset, 50, 'an exact multiple has no empty last page');
   assert.equal(pageInfo({ total: 3, limit: 50, offset: 50 }).from, 0, 'an offset past the end shows nothing');
+});
+
+test('durationText: minutes, hours or days, and nothing for unusable values', () => {
+  assert.equal(durationText(3600), '60 minutes');
+  assert.equal(durationText(60), '1 minute');
+  assert.equal(durationText(7200), '2 hours');
+  assert.equal(durationText(86400), '24 hours');
+  assert.equal(durationText(30 * 86400), '30 days');
+  assert.equal(durationText(172800), '2 days');
+  for (const bad of [0, -5, NaN, null, undefined, 'x']) assert.equal(durationText(bad), null, String(bad));
 });
