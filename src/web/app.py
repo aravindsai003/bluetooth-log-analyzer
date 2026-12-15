@@ -6,6 +6,7 @@ This file only wires them to HTTP. The engine works without it.
 """
 
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Union
 
@@ -111,6 +112,7 @@ def create_app(
     if store is None:
         store = create_store(settings)
     _keep_uploads_in_memory(settings.max_upload_bytes + MULTIPART_OVERHEAD_BYTES)
+    analysis_slots = threading.BoundedSemaphore(settings.max_concurrent_analyses)
 
     app = FastAPI(
         title="Bluetooth Log Analyzer API",
@@ -156,10 +158,12 @@ def create_app(
             # The body limiter already capped the request; this read cap is a
             # second guard so the file can never be read without bound.
             data = file.file.read(settings.max_upload_bytes + MULTIPART_OVERHEAD_BYTES + 1)
-            record = analyze_upload(
-                data, file.filename, settings=settings, rules=rules, redact=redact_flag
-            )
-            store.save(record)
+            # Each analysis can hold tens of MB: only a few run at once, the rest wait here.
+            with analysis_slots:
+                record = analyze_upload(
+                    data, file.filename, settings=settings, rules=rules, redact=redact_flag
+                )
+                store.save(record)
         except UploadError as exc:
             return _error(errors.upload_error_response(exc))
         except Exception as exc:

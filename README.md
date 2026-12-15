@@ -44,7 +44,7 @@ never a bigger one, so you can read the engine without knowing anything about th
 |---|---|---|---|
 | 1. Engine | `parser`, `reader`, `collector`, `detectors`, `stats`, `privacy`, `report`, `analyzer` (all in `src/`) | Turn log text into entries, findings, statistics and a report; the command line is `analyzer.py` | standard library |
 | 2. Service | `config`, `service`, `contract`, `store`, `file_store`, `storage/` | Settings, "uploaded bytes in, result out", the API's constants, and where results are kept (memory, files or SQLite) | standard library |
-| 3. Web | `src/web/app.py`, `site.py`, `__main__.py`, plus `errors.py`, `limits.py`, `main.py` | HTTP endpoints, serving the pages, size limit, error format | FastAPI, uvicorn |
+| 3. Web | `src/web/app.py`, `site.py`, `__main__.py`, plus `errors.py`, `limits.py`, `guard.py`, `main.py` | HTTP endpoints, serving the pages, size limit, Host/Origin checks, error format | FastAPI, uvicorn |
 | 4. Front end | `web/` | The pages in the browser (written by PLANY) | a browser |
 
 Only `src/web/app.py`, `site.py` and `__main__.py` import a web framework directly.
@@ -63,7 +63,8 @@ Only `src/web/app.py`, `site.py` and `__main__.py` import a web framework direct
 | Upload limits and other `BTLA_*` settings | `src/config.py` | `test_config.py` |
 | What the API returns for an analysis | `src/service.py` | `test_service.py`, `test_contract.py` |
 | Endpoints, status codes, error JSON | `src/web/app.py`, `src/web/errors.py` | `test_api.py` |
-| Rejecting oversized uploads | `src/web/limits.py` | `test_web_limits.py` |
+| Rejecting oversized uploads | `src/web/limits.py` (bytes), `src/service.py` (lines) | `test_web_limits.py`, `test_security.py` |
+| Which hosts and websites may call the API | `src/web/guard.py`, `src/config.py` (`BTLA_ALLOWED_HOSTS`, `BTLA_CORS_ORIGINS`) | `test_security.py`, `test_api.py` |
 | Where results are stored | `src/store.py` (memory, store choice), `src/file_store.py` (files), `src/storage/` (SQLite repository, migrations, shared types) | `test_store.py`, `test_file_store.py`, `test_sqlite_repository.py`, `test_storage_base.py` |
 | The history list and delete endpoints | `src/web/app.py`, `src/contract.py` (pagination, list body) | `test_api.py`, `test_contract.py` |
 | Serving the pages, `python -m src.web` | `src/web/site.py`, `src/web/__main__.py` | `test_web_main.py`, `test_api.py` |
@@ -277,11 +278,10 @@ log itself is never written to disk; the stored result holds the analysis, the f
 up to `BTLA_MAX_RESULT_ENTRIES` parsed entries and the Markdown report.
 
 **Security note.** The app has no login, so the history list lets anyone who can reach
-the API see, download and delete every saved analysis (before, only someone who knew a
-random ID could read one). That is fine for the default `127.0.0.1`; do not expose it to a
-network you do not trust. Stored data is protected by file permissions only, not
-encrypted, and uploads with `redact=false` keep raw MAC addresses on disk. Delete an
-analysis with the endpoint above to remove it.
+the API see, download and delete every saved analysis. That is fine for the default
+`127.0.0.1`. The protections and their limits are listed in
+[Security and privacy](#security-and-privacy) below; read them before opening the app
+to anyone else. Delete an analysis with the endpoint above to remove it.
 
 MAC addresses are masked by default; an upload can opt out with the form
 field `redact=false`. Settings come from `BTLA_*` environment
@@ -301,8 +301,9 @@ python -m src.web
 # open http://127.0.0.1:8000/?mode=live
 ```
 
-It listens on this computer only (`--host` and `--port` change that; `--api-only` skips
-the pages). There is no login, so do not expose it to a network you do not trust.
+It listens on this computer only (`--port` changes the port; `--api-only` skips the pages).
+`--host` refuses any address other computers can reach unless you add `--allow-remote`,
+and **even then there is no login**: see [Security and privacy](#security-and-privacy).
 
 The two-terminal setup still works, for example when developing the front end:
 
@@ -333,6 +334,7 @@ bluetooth-log-analyzer/
 │   ├── report.py       # Markdown report rendering and saving
 │   ├── service.py      # validate + analyze an uploaded log (no web framework)
 │   ├── stats.py        # summary statistics
+│   ├── web/guard.py    # Host and Origin checks, anti-framing headers (no framework needed)
 │   ├── store.py        # in-memory result store; chooses the store (DB, files, memory)
 │   ├── file_store.py   # optional on-disk result store (BTLA_STORE_DIR)
 │   ├── storage/        # database-independent storage layer
@@ -362,12 +364,55 @@ the API tests (`tests/test_api.py`) are skipped and everything else still runs. 
 test (unreadable file) is skipped when run as root, because root ignores file
 permissions. CI also starts a real server and uploads a log to it.
 
-## Privacy
+## Security and privacy
+
+This is a tool for one person on their own computer. It has **no authentication,
+no authorization, no TLS and no rate limit**, and it is not a secure service to run on
+a network or on the internet. What it does protect:
+
+| Risk | Protection |
+|---|---|
+| Reachable from other computers by accident | Listens on `127.0.0.1` by default. `python -m src.web --host` refuses an address other computers can reach unless `--allow-remote` is given. Whichever way the server is started, it answers only requests whose `Host` header is `localhost`, `127.0.0.1` or `::1` (`BTLA_ALLOWED_HOSTS` changes the list), so even `uvicorn --host 0.0.0.0` serves nobody else |
+| A website you visit reading your history (DNS rebinding) | The same `Host` check: a rebound page still sends its own name, and gets `403 forbidden` |
+| A website you visit adding or deleting analyses | A `POST` or `DELETE` that carries an `Origin` header must come from an origin in `BTLA_CORS_ORIGINS` or from the app's own address; otherwise `403 forbidden` |
+| Wildcard CORS set to silence a browser error | `BTLA_CORS_ORIGINS=*` is refused unless `BTLA_ALLOW_ANY_ORIGIN=yes` is also set |
+| The app framed inside another site (clickjacking) | `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'` on every response |
+| Oversized uploads | 5 MiB byte limit enforced while the body streams (cut off before it is parsed); at most 200,000 lines (`BTLA_MAX_LINES`), checked before the file is split; lines over 4,096 characters are truncated; binary and non-UTF-8 files are refused |
+| Many uploads at once | At most 4 analyses run at the same time (`BTLA_MAX_CONCURRENT_ANALYSES`); the rest wait |
+| The raw log being stored | It never is: not in the database, the files, the report or the logs. Uploads are kept in memory, not in temporary files |
+| MAC addresses | Masked as `<MAC>` by default (`AA:BB:CC:DD:EE:FF`, `AA-BB-...` and BlueZ's `dev_AA_BB_...`), including in file names. `redact=false` turns it off, adds an `unredacted` warning to the result, and **stores the raw addresses in the database or files and in the report** |
+| Hostile file names | Directories, control, invisible and line-separator characters are removed; the name is only displayed, never used as a path |
+| Injection into the report | Names and messages from the log are put inside code spans; the web app shows them as text, never as HTML |
+| Leaks through errors and logs | API errors are fixed texts. The server log records an exception's type and the place in the code, never its message, so a log line, an address or a path never reaches it |
+| The database being read by other users | The folder is created `0700`, the database and its `-wal` / `-shm` files `0600`. It is not encrypted |
+| SQL injection and path traversal | Every query is parameterised; result IDs must be exactly 32 hex characters before they touch the database or a file name |
+
+### What is not covered
+
+- **No login.** Anyone who can reach the API can list, read and delete every saved
+  analysis. `--allow-remote` and `BTLA_ALLOWED_HOSTS` only switch the safeguards off for the
+  address you name; they add nothing in their place. Do not use them without a gateway
+  that authenticates users and terminates TLS.
+- **Masking is partial.** Addresses without separators, device names, user names, host
+  names and paths inside log lines are not masked. Read a report before sharing it.
+- **Data at rest is not encrypted**, and deleted rows can stay in the SQLite file until it
+  is rewritten.
+- **No rate limit or user quota.** Each upload is bounded (about 2.5 s of CPU and 40 to
+  100 MB of memory in the worst case measured here), but a client that keeps sending
+  uploads can keep the server busy. Uploads that arrive while four are running wait in
+  memory.
+- **Other local users and programs.** Anyone who can already run code as you can read the
+  database; the port can also be reached by other local accounts.
+- **`/docs` and `/redoc`** load their page scripts from a public CDN. Leave them alone if
+  that matters to you.
+- **Not an audit.** These measures were tested here (see `tests/test_security.py` and
+  the "Phase 3" tests in `tests/test_api.py`), but no outside review or penetration test
+  has been done.
 
 Real Bluetooth logs contain device MAC addresses. Save your own logs as
-`sample_logs/<name>.private.log` so Git never commits them, and keep the
-default MAC masking when sharing reports. The files in `sample_logs/` are
-synthetic.
+`sample_logs/<name>.private.log` so Git never commits them (`*.db` files are ignored
+too), and keep the default MAC masking when sharing reports. The files in `sample_logs/`
+are synthetic.
 
 ## Known limitations
 
@@ -387,8 +432,8 @@ synthetic.
   matched; the rules file (`BTLA_RULES_FILE`) lets you add or change rules without
   editing code.
 - The web app has no login. It listens on this computer only by default; do not
-  expose it to a network you do not trust. The history list shows every saved analysis
-  to anyone who can reach the API. `python -m src.web` keeps results for 30 days (at most
+  expose it to a network you do not trust (see [Security and privacy](#security-and-privacy)).
+  The history list shows every saved analysis to anyone who can reach the API. `python -m src.web` keeps results for 30 days (at most
   1,000) in SQLite; with `--in-memory` or plain `uvicorn` they last one hour and are lost
   on restart. The database is not encrypted, and results saved before this feature are
   not migrated.

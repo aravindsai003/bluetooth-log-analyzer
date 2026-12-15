@@ -932,3 +932,333 @@ def test_the_history_endpoints_work_beside_the_site(tmp_path):
     assert client.delete(f"/api/results/{analysis_id}").status_code == 204
     assert_error(client.get("/api/results/" + analysis_id), 404, "not_found")
     assert_error(client.post("/api/results"), 405, "method_not_allowed")
+
+
+# --- Phase 3: security and privacy (HTTP level) -------------------------------------------
+# The same rules are tested without HTTP in tests/test_security.py.
+
+import logging  # noqa: E402
+import tempfile  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+
+from src.storage.base import StorageError  # noqa: E402
+from src.storage.sqlite_repository import SqliteAnalysisRepository  # noqa: E402
+
+EVIL = "http://evil.example"
+SECURITY_HEADERS = {
+    "x-frame-options": "DENY",
+    "content-security-policy": "frame-ancestors 'none'",
+    "referrer-policy": "no-referrer",
+}
+
+
+def evil_client(app_client):
+    """A client for the same app that reaches it under a name that is not allowed."""
+    return TestClient(app_client.app, base_url="http://evil.example", raise_server_exceptions=False)
+
+
+def assert_forbidden(response, reason):
+    assert_error(response, 403, "forbidden")
+    assert response.json()["error"]["details"] == {"reason": reason}
+    assert "evil.example" not in response.text  # nothing the client sent is echoed back
+
+
+def test_dns_rebinding_host_is_refused_everywhere_and_changes_nothing():
+    good = make_client()
+    analysis_id = upload(good).json()["analysis_id"]
+    evil = evil_client(good)
+
+    assert_forbidden(evil.get("/api/health"), "host")
+    assert_forbidden(evil.get("/api/results"), "host")
+    assert_forbidden(evil.get(f"/api/results/{analysis_id}"), "host")
+    assert_forbidden(evil.get(f"/api/results/{analysis_id}/report"), "host")
+    assert_forbidden(upload(evil), "host")
+    assert_forbidden(evil.delete(f"/api/results/{analysis_id}"), "host")
+    assert_forbidden(evil.options("/api/results"), "host")
+    assert_forbidden(evil.get("/docs"), "host")
+    assert good.get("/api/results").json()["total"] == 1  # still there, still the only one
+
+
+def test_allowed_hosts_setting_is_honoured_over_http():
+    settings = dataclasses.replace(Settings(), allowed_hosts=("api.lan",))
+    app = create_app(settings)
+
+    named = TestClient(app, base_url="http://api.lan:9000", raise_server_exceptions=False)
+    local = TestClient(app, base_url="http://localhost", raise_server_exceptions=False)
+    assert named.get("/api/health").status_code == 200
+    assert_forbidden(local.get("/api/health"), "host")
+
+    anywhere = create_app(dataclasses.replace(Settings(), allowed_hosts=("*",)))
+    odd = TestClient(anywhere, base_url="http://10.1.2.3:8000", raise_server_exceptions=False)
+    assert odd.get("/api/health").status_code == 200
+
+
+def test_cross_site_writes_are_refused_and_change_nothing():
+    client = make_client()
+    analysis_id = upload(client).json()["analysis_id"]
+
+    assert_forbidden(upload(client, headers={"Origin": EVIL}), "origin")
+    assert_forbidden(client.delete(f"/api/results/{analysis_id}", headers={"Origin": EVIL}), "origin")
+    assert_forbidden(upload(client, headers={"Origin": "null"}), "origin")
+
+    assert client.get("/api/results").json()["total"] == 1
+    assert client.get(f"/api/results/{analysis_id}").status_code == 200
+
+
+def test_listed_and_same_origin_writes_still_work():
+    client = make_client()
+
+    assert upload(client, headers={"Origin": ORIGIN}).status_code == 201
+    assert upload(client, headers={"Origin": "http://localhost"}).status_code == 201  # same origin
+    analysis_id = upload(client).json()["analysis_id"]  # no Origin: curl, scripts
+    assert client.delete(f"/api/results/{analysis_id}", headers={"Origin": ORIGIN}).status_code == 204
+
+
+def test_preflight_from_an_unlisted_origin_is_not_granted():
+    response = make_client().options(
+        "/api/results/" + "0" * 32,
+        headers={"Origin": EVIL, "Access-Control-Request-Method": "DELETE"},
+    )
+
+    assert "access-control-allow-origin" not in response.headers
+    assert "access-control-allow-methods" not in response.headers or response.status_code >= 400
+
+
+def test_every_response_forbids_framing(tmp_path):
+    site_dir = tmp_path / "site"
+    site_dir.mkdir()
+    (site_dir / "index.html").write_text("<title>x</title>", encoding="utf-8")
+    client = make_client(web_dir=site_dir)
+    analysis_id = upload(client).json()["analysis_id"]
+
+    responses = [
+        client.get("/"), client.get("/api/health"), client.get("/api/results"),
+        client.get(f"/api/results/{analysis_id}"), client.get(f"/api/results/{analysis_id}/report"),
+        client.get("/api/results/" + "0" * 32), client.get("/api/nope"),
+        upload(client), upload(client, b""), evil_client(client).get("/api/health"),
+    ]
+    for response in responses:
+        for name, value in SECURITY_HEADERS.items():
+            assert response.headers.get(name) == value, (response.url, name)
+
+
+def test_the_site_is_not_served_to_a_rebinding_host(tmp_path):
+    site_dir = tmp_path / "site"
+    site_dir.mkdir()
+    (site_dir / "index.html").write_text("<title>x</title>", encoding="utf-8")
+    client = make_client(web_dir=site_dir)
+
+    assert client.get("/").status_code == 200
+    assert_forbidden(evil_client(client).get("/"), "host")
+
+
+def test_wildcard_cors_cannot_be_set_by_accident():
+    from src.config import ConfigError
+
+    with pytest.raises(ConfigError):
+        Settings.from_env({"BTLA_CORS_ORIGINS": "*"})
+
+
+def test_a_flood_of_tiny_lines_is_a_413_with_the_line_limit():
+    client = make_client()
+    started = time.monotonic()
+
+    response = upload(client, b"a\n" * (2 * 1024 * 1024))  # 4 MiB, 2 million lines
+
+    assert_error(response, 413, "file_too_large")
+    assert response.json()["error"]["details"] == {"max_lines": Settings().max_lines}
+    assert time.monotonic() - started < 5  # it was ~13 s of CPU before the limit
+    assert client.get("/api/results").json()["total"] == 0
+
+
+def test_redact_false_warns_over_http_and_the_stored_copy_keeps_the_warning():
+    client = make_client()
+
+    created = upload(client, fields={"redact": "false"}).json()
+    warnings = [w for w in created["warnings"] if w["code"] == "unredacted"]
+    stored = client.get(f"/api/results/{created['analysis_id']}").json()
+
+    assert len(warnings) == 1
+    assert stored["warnings"] == created["warnings"]
+    assert not [w for w in upload(client).json()["warnings"] if w["code"] == "unredacted"]
+
+
+def test_bluez_style_addresses_and_hostile_file_names_are_cleaned_over_http():
+    log = b"<3>[    1.0] bluetoothd: /org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF/sep1 failed\n"
+    client = make_client()
+
+    response = upload(client, log, name="../../etc/dev_AA_BB_CC_DD_EE_FF‮.log")
+    analysis_id = response.json()["analysis_id"]
+    everything = (
+        response.text
+        + client.get(f"/api/results/{analysis_id}").text
+        + client.get(f"/api/results/{analysis_id}/report").text
+        + client.get("/api/results").text
+    )
+
+    assert response.status_code == 201
+    assert "AA_BB_CC_DD_EE_FF" not in everything
+    assert response.json()["source"] == "dev_<MAC>.log"
+    assert "‮" not in everything and "etc" not in response.json()["source"]
+
+
+# -- the raw upload never reaches the disk -------------------------------------------------
+
+def _big_log(target_bytes):
+    line = b"[    1.000000] Bluetooth: hci0: command 0x0c03 tx timeout\n"
+    return line * (target_bytes // len(line))
+
+
+@pytest.fixture()
+def spill_recorder(monkeypatch, tmp_path):
+    """Count how often an in-memory upload buffer is moved to a temporary file."""
+    calls = []
+    original = tempfile.SpooledTemporaryFile.rollover
+
+    def recording(self):
+        calls.append(1)
+        return original(self)
+
+    monkeypatch.setattr(tempfile.SpooledTemporaryFile, "rollover", recording)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    return calls
+
+
+def test_a_3_mib_upload_is_never_written_to_a_temporary_file(spill_recorder, tmp_path):
+    client = make_client()  # create_app raises the spill threshold above the upload limit
+    data = _big_log(3 * 1024 * 1024)
+
+    response = upload(client, data)
+
+    assert response.status_code == 201
+    assert spill_recorder == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_control_the_same_upload_does_spill_when_the_threshold_is_the_framework_default(
+    spill_recorder, monkeypatch, tmp_path
+):
+    """Proves the test above can fail: with Starlette's 1 MiB default the upload is spooled."""
+    from starlette.datastructures import UploadFile as StarletteUploadFile
+    from starlette.formparsers import MultiPartParser
+
+    client = make_client()
+    for owner in (MultiPartParser, StarletteUploadFile):
+        if hasattr(owner, "spool_max_size"):
+            monkeypatch.setattr(owner, "spool_max_size", 1024 * 1024)
+
+    response = upload(client, _big_log(3 * 1024 * 1024))
+
+    assert response.status_code == 201
+    assert spill_recorder, "the framework did not spool: the check above proves nothing"
+    assert list(tmp_path.iterdir()) == []  # and it cleans up after itself
+
+
+# -- errors and logs reveal nothing ------------------------------------------------------------
+
+SECRET = "AA:BB:CC:DD:EE:FF hci0 Alice's AirPods /home/alice/private.db SELECT * FROM analyses"
+
+
+class LeakyRepository(SqliteAnalysisRepository):
+    def save(self, record):
+        raise StorageError(f"could not save: {SECRET}")
+
+
+def test_errors_and_logs_never_contain_internal_text_or_upload_content(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    client = make_client(store=LeakyRepository(tmp_path / "leaky.db"))
+    log = b"<3>[    1.0] hci0: Alice's AirPods at AA:BB:CC:DD:EE:FF failed\n"
+
+    failed = upload(client, log, name="alice-airpods.log")
+    listed = client.get("/api/results")
+
+    assert_error(failed, 500, "internal_error")
+    for response in (failed, listed):
+        for fragment in ("Alice", "AirPods", "/home", "SELECT", "leaky.db", str(tmp_path)):
+            assert fragment not in response.text
+    assert "Analysis failed" in caplog.text and "StorageError" in caplog.text
+    for fragment in ("AA:BB", "Alice", "AirPods", "/home", "SELECT", "alice-airpods"):
+        assert fragment not in caplog.text
+
+
+def test_an_unexpected_error_in_the_analysis_is_logged_without_its_message(monkeypatch, caplog):
+    import src.web.app as app_module
+
+    def explode(*args, **kwargs):
+        raise ValueError(f"bad line: {SECRET}")
+
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(app_module, "analyze_upload", explode)
+
+    response = upload(make_client())
+
+    assert_error(response, 500, "internal_error")
+    assert "ValueError" in caplog.text
+    assert "Alice" not in caplog.text and "Alice" not in response.text
+
+
+def test_no_response_reveals_where_the_database_lives(tmp_path):
+    db = tmp_path / "secret-folder" / "analyses.db"
+    client = make_client(store=SqliteAnalysisRepository(db))
+    analysis_id = upload(client).json()["analysis_id"]
+
+    responses = [
+        client.get("/api/health"), client.get("/api/results"),
+        client.get(f"/api/results/{analysis_id}"), client.get(f"/api/results/{analysis_id}/report"),
+        client.get("/api/results/" + "0" * 32), client.delete("/api/results/" + "0" * 32),
+        client.get("/api/nope"), client.post("/api/health"), upload(client, b"\x00\x01binary"),
+        upload(client, b""), client.get("/api/results?limit=abc"),
+    ]
+    for response in responses:
+        assert "secret-folder" not in response.text and str(tmp_path) not in response.text
+        assert "sqlite" not in response.text.lower() and "Traceback" not in response.text
+
+
+# -- resource limits ---------------------------------------------------------------------------------
+
+def test_only_a_few_uploads_are_analysed_at_once(monkeypatch):
+    import src.web.app as app_module
+
+    real = app_module.analyze_upload
+    running = []
+    peak = []
+    lock = threading.Lock()
+
+    def slow(*args, **kwargs):
+        with lock:
+            running.append(1)
+            peak.append(len(running))
+        time.sleep(0.05)
+        try:
+            return real(*args, **kwargs)
+        finally:
+            with lock:
+                running.pop()
+
+    monkeypatch.setattr(app_module, "analyze_upload", slow)
+    settings = dataclasses.replace(Settings(), max_concurrent_analyses=2)
+    client = make_client(settings)
+    results = []
+
+    def send():
+        results.append(upload(client).status_code)
+
+    threads = [threading.Thread(target=send) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert results == [201] * 8  # nobody is turned away, they wait their turn
+    assert max(peak) <= 2
+
+
+def test_the_byte_limit_still_cuts_an_oversized_upload_off_while_it_streams():
+    settings = dataclasses.replace(Settings(), max_upload_bytes=100_000)
+    client = make_client(settings)
+
+    response = upload(client, b"x" * 400_000)
+
+    assert_error(response, 413, "file_too_large")
+    assert client.get("/api/results").json()["total"] == 0

@@ -896,6 +896,7 @@ Optional settings (environment variables):
 | `BTLA_MAX_UPLOAD_BYTES` | `5242880` | Largest accepted upload |
 | `BTLA_MAX_LINE_LENGTH` | `4096` | Longer lines are truncated |
 | `BTLA_MAX_LINES` | `200000` | Uploads with more lines are rejected |
+| `BTLA_MAX_CONCURRENT_ANALYSES` | `4` | Uploads analysed at the same time; others wait (bounds memory) |
 | `BTLA_MAX_RESULT_ENTRIES` | `2000` | Log entries returned per result (1 to 50000) |
 | `BTLA_DB_PATH` | none (`python -m src.web`: `~/.local/share/bluetooth-log-analyzer/analyses.db`) | SQLite database file for saved analyses and history |
 | `BTLA_STORE_MAX_ITEMS` | `100`; `1000` with a database | Analyses kept; the oldest are removed first |
