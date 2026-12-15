@@ -4,6 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
+  <!-- Content Security Policy: only this origin's scripts and styles run, no inline script,
+       no plugins, no framing of other pages, no form posts. connect-src lists where the page may
+       talk to: itself, a backend on this computer, or an https server (which must also be
+       approved in Settings; see js/config.js). -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' http://localhost:* http://127.0.0.1:* https:; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="referrer" content="no-referrer">
   <title>Bluetooth Log Analyzer</title>
   <link rel="stylesheet" href="css/style.css">
 </head>
@@ -37,7 +43,7 @@
     <div id="settings-body"></div>
   </dialog>
 
-  <noscript><p style="padding:2rem;color:#fff">This application needs JavaScript.</p></noscript>
+  <noscript><p class="noscript-note">This application needs JavaScript.</p></noscript>
 
   <!-- Chart.js 4.4.7 (MIT), vendored so the app works offline. -->
   <script src="vendor/chart.umd.js"></script>

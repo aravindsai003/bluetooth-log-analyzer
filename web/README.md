@@ -37,7 +37,7 @@ containing `large` selects a truncated sample with upload warnings, `json` the
 journal JSON sample, `dmesg` the dmesg sample, anything else the journal sample.
 
 Switching modes: Settings (top right), or `?mode=live&api=<base url>` (URL
-parameters override saved settings). Leave the base URL empty when the backend
+parameters override saved settings, but a link can only name a local address; see Security and privacy). Leave the base URL empty when the backend
 serves `web/` itself.
 
 ## What the frontend does with the contract
@@ -59,6 +59,46 @@ All API text is rendered with `textContent`, never as HTML. The file extension i
 only a hint: an unusual one never blocks an upload, because the backend checks
 the file content.
 
+## Security and privacy (frontend)
+
+What the page does, and what it cannot do. Backend facts are those of
+`docs/api-contract.md` section 8; nothing here adds a guarantee to the backend.
+
+- **Untrusted text is always text.** Log messages, finding titles, warnings, file names and the
+  report are put on the page with `textContent` / text nodes (`h()` in `js/ui.js`); there is no
+  `innerHTML` anywhere in `js/`. File names are also cleaned for display (`js/safe.js`: control,
+  zero-width and direction-switching characters removed, length bounded). Log text itself is shown
+  as received; CSS `unicode-bidi: isolate` keeps any direction characters in it inside their cell.
+- **Content-Security-Policy** (meta tag in `index.html`): scripts and styles only from this origin, no
+  inline script, no plugins, no form posts, no `<base>`. `connect-src` allows this origin,
+  `localhost` / `127.0.0.1` on any port, and `https:` (see next point). IPv6 `[::1]` is not allowed;
+  use `localhost`. If the page is served with its own CSP header, the stricter of the two applies.
+- **Where uploads go** (`parseApiBase` in `js/config.js`): empty (this origin), `localhost` and
+  `127.x.x.x` are used as they are. Plain `http://` to any other host is refused. An `https://` server
+  that is not this computer is used only after you approve that exact origin in Settings; a link
+  (`?api=`) can never add one. Credentials, query strings and fragments in the address are refused.
+  When the address is not usable the header says "API address blocked" and **nothing is sent**; the
+  page never falls back to another address. Requests use `cache: no-store`, `redirect: error` (an API
+  that redirects cannot move an upload elsewhere) and no `Referer`.
+- **Download names.** A report or JSON is saved only under a plain name (`A-Z a-z 0-9 . _ -`, starts
+  with a letter or digit, at most 100 characters, no `..`). Anything else the backend sends falls
+  back to `bluetooth-report-<first 8 id characters>.md`. The name shown equals the name saved.
+- **Browser storage.** `localStorage` holds only settings: mode, API address and the approved remote
+  origin (`bla.*`). The id of the last analysis is kept in `sessionStorage` (this tab only, gone when
+  it closes; an id kept in `localStorage` by an older version is removed). Results, log text and file
+  names are never stored in the browser, never put in the page URL, and never written to the console.
+  Error messages show the server's address, not result paths or ids, and a response body that is not
+  the documented error envelope is not echoed.
+- **Privacy indicators.** LIVE and MOCK badges follow the real mode; a non-local server shows
+  REMOTE API. Turning MAC masking off shows a warning before the upload; an unmasked result carries a
+  notice on Dashboard, Log entries, Diagnostics and Reports. History (live) says that analyses are
+  saved by the backend, not by the browser, that Delete removes the analysis, findings and report for
+  good, that version 1.0 has no sign-in (anyone who can reach the backend can list, open and delete),
+  and that unmasked analyses are saved with real MAC addresses.
+
+Not covered by the frontend: transport security of an `http://localhost` backend, authentication,
+encryption at rest, and who else can reach the backend. These belong to the backend and its host.
+
 ## Structure
 
 ```
@@ -69,6 +109,7 @@ web/
     app.js              router, nav, header, settings dialog  (new section = one ROUTES entry)
     api.js              the ONLY module that talks to the backend / fixtures
     config.js           mode, base URL, fallback limit, timeouts
+    safe.js             display cleaning for file names and messages; download-name rules
     history.js          History page: list, open, download report, delete, paging
     model.js            pure logic: normalise, filter, sort, chart data (no DOM)
     state.js            limits, current analysis, filters
@@ -104,6 +145,8 @@ python3 web/tests/e2e/run_e2e.py --skip-mock --live-url http://127.0.0.1:8000
 |---|---|---|
 | `tests/unit/model.test.mjs` | recorded fixtures | normalising, truncation summary, filtering, sorting, timeline, chart data |
 | `tests/unit/api.test.mjs` | stubbed `fetch` with the contract's response shapes | multipart request, every documented error code, expiry mapping, Content-Disposition file name, size limit from health, timeout |
+| `tests/unit/security.test.mjs` | stubbed `fetch` and storage | API address policy (local, remote, http, credentials, links, approval), requests refused when blocked, request options, file-name display and download-name rules, Content-Disposition, no echo of raw error bodies, session-only last id |
+| e2e `[SECURITY [simulated]]` | a **faked** backend serving HTML/script payloads, hostile names, a redirect and foreign origins | nothing executes and no element is created from hostile content, safe download names, storage/URL/console hygiene, redaction warning and unmasked notices, history privacy statements, blocked and approved API origins, CSP. Proves the page only |
 | e2e `[MOCK]` | recorded fixtures, no backend | page load, navigation, validation, drag and drop, loading and error states, filters, charts, truncation notice, warnings, downloads, responsive layout |
 | `tests/unit/history.test.mjs` | stubbed `fetch` with the agreed list/delete shapes | list and delete calls: paging parameters, empty list, malformed bodies, 204/404/405/500, network errors, id validation; row and paging helpers |
 | `tests/unit/history-mock.test.mjs` | recorded fixtures, `fetch` limited to local files | mock list built from the recordings, paging, simulated delete (nothing leaves the machine) |
@@ -119,11 +162,13 @@ demand (500, malformed JSON). They are labelled `[simulated]` or listed under
 
 ## Known limitations
 
+- Security: see "Security and privacy". Markup in log text is shown literally; log text with direction characters is isolated per cell but not rewritten. The File object of the last upload stays in memory until another file is chosen or the tab is closed.
+
 - Upload progress is a spinner (`fetch` has no upload progress events).
 - Analysis is synchronous; a very large log may hit the 120 s client timeout (`js/config.js`).
 - Entries are capped by the backend (default 2,000, errors first); the table shows up to 200 rows at a time with "show more".
 - The timeline needs absolute ISO-8601 timestamps; dmesg uptime and syslog-style stamps are not plotted.
-- History shows only what the backend still holds. How long that is depends on the backend: `GET /api/health` reports `result_ttl_seconds` (1 hour for a plain `uvicorn` run, 30 days when saved results are on, as with `python -m src.web`), and the page shows it. "Latest analysis" on reload is still remembered by id in this browser.
+- History shows only what the backend still holds. How long that is depends on the backend: `GET /api/health` reports `result_ttl_seconds` (1 hour for a plain `uvicorn` run, 30 days when saved results are on, as with `python -m src.web`), and the page shows it. "Latest analysis" on reload is remembered by id for the current tab only (`sessionStorage`).
 - History mock mode lists the bundled samples only; their `expires_at` is empty because the recordings have none, and a mock "delete" only hides a sample until the page is reloaded.
 - Deleting from History needs the backend's CORS settings to allow `DELETE` when the app is served from another origin (not needed with `python -m src.web`, which serves both from one origin).
 - No authentication (none in the backend v1.0 either).

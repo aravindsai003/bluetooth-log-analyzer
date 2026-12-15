@@ -1,6 +1,8 @@
 // Small DOM helpers shared by all views. Everything goes through textContent /
 // text nodes, never innerHTML, so log messages can never inject markup.
 
+import { isSafeDownloadName } from './safe.js';
+
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs || {})) {
@@ -94,10 +96,19 @@ export function describeError(error) {
       detail = `The backend accepts files up to ${formatBytes(error.details.max_bytes)}.`;
     }
     if (!detail && error.status && error.kind === 'http') detail = `HTTP ${error.status}${error.code ? ` · ${error.code}` : ''}`;
-    if (!detail && error.url && error.kind !== 'http') detail = error.url;
+    // Only the server's address, never the full path: result URLs contain the analysis id.
+    if (!detail && error.url && error.kind !== 'http') detail = originOnly(error.url);
     return { title, text: error.message, detail };
   }
   return { title: 'Something went wrong', text: String((error && error.message) || error) };
+}
+
+function originOnly(url) {
+  try {
+    return new URL(url, globalThis.location?.href).origin;
+  } catch {
+    return undefined;
+  }
 }
 
 function errorTitle(kind) {
@@ -143,7 +154,24 @@ export function redactionBadge(view) {
     : h('span', { class: 'badge redact-off', title: 'This result contains real MAC addresses. Treat it as sensitive.', text: 'MACs NOT masked' });
 }
 
+/**
+ * Shown when MAC addresses were NOT masked in this result (the upload asked for
+ * redact=false). null when masked or unknown. Contract section 8: such an
+ * analysis is stored by the backend with raw MAC addresses too.
+ */
+export function unmaskedNotice(view) {
+  if (view.redacted !== false) return null;
+  return h(
+    'div',
+    { class: 'notice notice-privacy', id: 'unmasked-notice', role: 'note' },
+    h('strong', { text: 'MAC addresses are NOT masked in this analysis. ' }),
+    'The entries, findings and report show real device addresses, and the backend keeps this analysis with those addresses until it is deleted or expires. Do not share it. You can delete it from History.',
+  );
+}
+
 export function downloadText(filename, text, type = 'text/plain') {
+  // Last line of defence: only plain names reach the browser as a download name.
+  if (!isSafeDownloadName(filename)) filename = 'bluetooth-download.txt';
   const blob = new Blob([text], { type: `${type};charset=utf-8` });
   const url = URL.createObjectURL(blob);
   const link = h('a', { href: url, download: filename });

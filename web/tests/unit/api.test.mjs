@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-globalThis.location = { search: '?mode=live&api=http://backend.test:9000' };
+globalThis.location = { search: '?mode=live&api=http://127.0.0.1:9000' };
 const api = await import('../../js/api.js');
 const { analyze, getResults, getReport, health, validateResults, pickMockName, filenameFromDisposition, ApiError, EXPIRED_MESSAGE } = api;
 const { validateFile } = await import('../../js/upload.js');
@@ -24,7 +24,7 @@ const result = () => ({ ...fixture('mock-dmesg'), analysis_id: ID });
 
 test('health: reads limits; rejects wrong body; maps http and network errors', async () => {
   stubFetch(async (url) => {
-    assert.equal(url, 'http://backend.test:9000/api/health');
+    assert.equal(url, 'http://127.0.0.1:9000/api/health');
     return json(200, { status: 'ok', version: '1.0', rule_count: 9, limits: { max_upload_bytes: 1048576, max_result_entries: 2000, result_ttl_seconds: 3600, max_line_length: 4096, max_stored_results: 100 } });
   });
   assert.deepEqual(await health(), { origin: 'live', limits: { maxUploadBytes: 1048576, maxResultEntries: 2000, resultTtlSeconds: 3600 } });
@@ -46,7 +46,7 @@ test('analyze: sends multipart with the real file and redact flag, returns the 2
   const res = await analyze(logFile('my.log', 'hello'), { redact: false });
   assert.equal(res.origin, 'live');
   assert.equal(res.raw.analysis_id, ID);
-  assert.equal(seen.url, 'http://backend.test:9000/api/analyze');
+  assert.equal(seen.url, 'http://127.0.0.1:9000/api/analyze');
   assert.equal(seen.init.method, 'POST');
   assert.ok(seen.init.body instanceof FormData);
   const sent = seen.init.body.get('file');
@@ -126,7 +126,7 @@ test('getResults: validates the id, the required fields, and maps 404 to "expire
   const { origin, raw } = await getResults(ID);
   assert.equal(origin, 'live');
   assert.equal(raw.analysis_id, ID);
-  assert.equal(url, `http://backend.test:9000/api/results/${ID}`);
+  assert.equal(url, `http://127.0.0.1:9000/api/results/${ID}`);
 
   let called = false;
   stubFetch(async () => { called = true; return json(200, result()); });
@@ -147,7 +147,7 @@ test('getReport: uses report.url, takes the filename from Content-Disposition, f
   assert.equal(rep.text, md);
   assert.equal(rep.origin, 'live');
   assert.equal(rep.filename, 'bluetooth-report-01234567.md');
-  assert.equal(url, `http://backend.test:9000/api/results/${ID}/report`);
+  assert.equal(url, `http://127.0.0.1:9000/api/results/${ID}/report`);
 
   stubFetch(async () => new Response(md, { status: 200 })); // header not exposed
   assert.equal((await getReport(ID, { reportUrl: `/api/results/${ID}/report`, fallbackFilename: 'bluetooth-report-01234567.md' })).filename, 'bluetooth-report-01234567.md');
@@ -155,7 +155,7 @@ test('getReport: uses report.url, takes the filename from Content-Disposition, f
   // a report.url that does not point at our results API is ignored
   stubFetch(async (u) => { url = u; return new Response(md, { status: 200 }); });
   await getReport(ID, { reportUrl: 'http://evil.test/x', fallbackFilename: null });
-  assert.equal(url, `http://backend.test:9000/api/results/${ID}/report`);
+  assert.equal(url, `http://127.0.0.1:9000/api/results/${ID}/report`);
 
   stubFetch(async () => new Response('  \n', { status: 200 }));
   await assert.rejects(getReport(ID), (e) => e.kind === 'invalid_response');

@@ -3,7 +3,7 @@
 
 import { categoryLabel } from './model.js';
 import { state } from './state.js';
-import { appendNodes, clear, describeError, h, originBadge, redactionBadge, severityBadge, stateBox, warningsBox } from './ui.js';
+import { appendNodes, clear, describeError, h, originBadge, redactionBadge, severityBadge, stateBox, unmaskedNotice, warningsBox } from './ui.js';
 
 function entryLine(entry) {
   if (!entry) return '—';
@@ -77,6 +77,7 @@ export function renderDiagnostics(container) {
 
   appendNodes(container,
     h('div', { class: 'view-sub' }, h('span', { class: 'muted', text: view.source }), originBadge(view.origin), redactionBadge(view)),
+    unmaskedNotice(view),
     warningsBox(view),
   );
 

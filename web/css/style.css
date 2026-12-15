@@ -248,3 +248,13 @@ dialog .input { width: 100%; }
   .history-table td.history-actions { display: block; padding-top: .5rem; min-width: 0; text-align: left; }
   .history-table td.history-actions::before { content: none; }
 }
+
+/* ---- Privacy and security (Phase 3) ---- */
+[hidden] { display: none !important; }
+.noscript-note { padding: 2rem; color: #fff; }
+.notice-privacy { border-left: 4px solid var(--warning); padding: 0.6rem 0.8rem; margin: 0.6rem 0; border-radius: 4px; background: rgba(224, 160, 48, 0.12); }
+.mode-banner.is-blocked { background: rgba(220, 70, 70, 0.18); border-color: rgba(220, 70, 70, 0.6); }
+.badge-remote { background: rgba(224, 160, 48, 0.2); color: inherit; border: 1px solid rgba(224, 160, 48, 0.7); }
+.confirm-note { margin-left: 0.4rem; }
+/* Log text can contain direction-switching characters: keep their effect inside the cell. */
+td.msg, .code, .report-pre, .history-file, .file-name { unicode-bidi: isolate; }

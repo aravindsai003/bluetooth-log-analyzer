@@ -4,7 +4,7 @@
 // add one entry to ROUTES below. Nothing else needs to change.
 
 import { destroyCharts, renderCharts } from './charts.js';
-import { getConfig, setConfig } from './config.js';
+import { approvedRemoteOrigin, getConfig, parseApiBase, setConfig } from './config.js';
 import { renderDashboard } from './dashboard.js';
 import { renderDiagnostics } from './diagnostics.js';
 import { renderHistory } from './history.js';
@@ -62,7 +62,7 @@ let lastHealth = 'mock'; // 'mock' | 'checking' | 'ok' | 'down'
 
 function renderHeader(healthState = lastHealth) {
   lastHealth = healthState;
-  const { mode, apiBase } = getConfig();
+  const { mode, apiBase, apiIssue, apiKind } = getConfig();
   const status = $('#status');
   clear(status);
 
@@ -80,9 +80,21 @@ function renderHeader(healthState = lastHealth) {
   status.append(originBadge(mode === 'mock' ? 'mock' : 'live'));
   if (mode === 'live') {
     const where = apiBase || location.origin;
-    const text =
-      healthState === 'ok' ? `Backend OK · ${where}` : healthState === 'checking' ? 'Checking backend…' : `Backend unreachable · ${where}`;
-    status.append(h('span', { class: `health health-${healthState}`, id: 'health', text }));
+    const text = apiIssue
+      ? 'API address blocked · nothing is sent'
+      : healthState === 'ok' ? `Backend OK · ${where}` : healthState === 'checking' ? 'Checking backend…' : `Backend unreachable · ${where}`;
+    status.append(h('span', { class: `health health-${apiIssue ? 'down' : healthState}`, id: 'health', text }));
+    if (!apiIssue && apiKind === 'remote') {
+      status.append(h('span', { class: 'badge badge-remote', id: 'remote-badge', title: 'Your logs are sent to this server, not to this computer', text: 'REMOTE API' }));
+    }
+  }
+  // Live mode must say plainly when the API address is not being used.
+  if (mode === 'live' && apiIssue) {
+    banner.hidden = false;
+    banner.classList.add('is-blocked');
+    banner.append(h('strong', { text: 'API ADDRESS BLOCKED' }), ` — ${apiIssue.message} `, h('a', { href: '#settings', onClick: (event) => { event.preventDefault(); openSettings(); }, text: 'Open settings' }));
+  } else {
+    banner.classList.remove('is-blocked');
   }
 
   const label = $('#current-label');
@@ -122,12 +134,30 @@ function openSettings() {
     class: 'input',
     type: 'url',
     placeholder: 'empty = same origin, or http://localhost:8000',
-    value: cfg.apiBase,
+    value: cfg.rawApiBase,
   });
   const result = h('p', { id: 'cfg-result', class: 'small', role: 'status' });
+  // Shown only while the typed address is a server other than this computer.
+  const approveBox = h('input', { type: 'checkbox', id: 'cfg-approve', checked: parseApiBase(cfg.rawApiBase, location.origin).origin === approvedRemoteOrigin() });
+  const approveRow = h('label', { class: 'check notice notice-privacy', id: 'cfg-approve-row', hidden: true }, approveBox, h('span', { id: 'cfg-approve-text' }));
+  let approvedFor = parseApiBase(cfg.rawApiBase, location.origin).origin;
+  const syncApprove = () => {
+    const parsed = parseApiBase(base.value, location.origin);
+    // An approval is for one origin only: typing another address clears the box.
+    if (parsed.origin !== approvedFor) approveBox.checked = false;
+    approvedFor = parsed.origin;
+    const remote = parsed.ok && parsed.kind === 'remote';
+    approveRow.hidden = !remote;
+    if (remote) approveRow.querySelector('#cfg-approve-text').textContent = `I trust ${parsed.origin} with my logs. Uploaded logs and results will be sent to that server, not kept on this computer.`;
+  };
 
   const save = async (test) => {
-    setConfig({ mode: mode.value, apiBase: base.value });
+    const saved = setConfig({ mode: mode.value, apiBase: base.value, approveRemote: approveBox.checked });
+    if (!saved.ok) {
+      result.textContent = saved.message;
+      result.className = 'small error-text';
+      return;
+    }
     state.current = null;
     state.error = null;
     result.textContent = '';
@@ -158,10 +188,13 @@ function openSettings() {
     mode,
     h('label', { for: 'cfg-base', text: 'API base URL' }),
     base,
-    h('p', { class: 'muted small', text: 'If the backend runs on a different origin it must allow CORS for this page. See README.md.' }),
+    h('p', { class: 'muted small', text: 'Empty means the server that served this page. http://localhost and http://127.0.0.1 are fine. Any other server must use https:// and needs your approval here, because your logs are sent to it. If the backend runs on a different origin it must allow CORS for this page. See README.md.' }),
+    approveRow,
     result,
     h('div', { class: 'state-actions' }, button('Save', { kind: 'primary', id: 'cfg-save', onClick: () => save(false) }), button('Save and test connection', { id: 'cfg-test', onClick: () => save(true) }), button('Close', { onClick: () => dialog.close() })),
   );
+  base.addEventListener('input', syncApprove);
+  syncApprove();
   dialog.showModal();
 }
 

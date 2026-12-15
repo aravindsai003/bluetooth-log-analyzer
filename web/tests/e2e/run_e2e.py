@@ -94,7 +94,7 @@ class Page:
         self.page.wait_for_selector("#upload-success")
 
     def last_id(self):
-        return self.page.evaluate("JSON.parse(localStorage.getItem('bla.lastAnalysis')).id")
+        return self.page.evaluate("JSON.parse(sessionStorage.getItem('bla.lastAnalysis')).id")
 
     def close(self):
         self.ctx.close()
@@ -405,7 +405,7 @@ def run_mock_history(browser, tmp):
     check(S, "mock delete sends nothing but GETs of recorded files (no /api/ call, no DELETE)", not [r for r in seen if r[0] != "GET" or "/api/" in r[1]], str([r for r in seen if r[0] != "GET" or "/api/" in r[1]]))
     p.go("dashboard")
     check(S, "deleting the open analysis closes it: dashboard is empty again and it is forgotten",
-          pg.locator(".state-empty").is_visible() and pg.evaluate("localStorage.getItem('bla.lastAnalysis')") is None)
+          pg.locator(".state-empty").is_visible() and pg.evaluate("sessionStorage.getItem('bla.lastAnalysis')") is None)
 
     # empty state after deleting everything
     p.go("history")
@@ -416,7 +416,7 @@ def run_mock_history(browser, tmp):
             break
         pg.locator("#history-table tbody tr").first.locator("[data-action=delete]").click()
         pg.locator("#history-table tbody tr").first.locator("[data-action=confirm-delete]").click()
-        pg.wait_for_function(f"(document.querySelector('#history-table')?.querySelectorAll('tbody tr').length ?? 0) < {n}")
+        pg.wait_for_function(f"() => (document.querySelector('#history-table')?.querySelectorAll('tbody tr').length ?? 0) < {n}")
         pg.wait_for_selector("#history-table, #history .state-empty")
     check(S, "empty state when nothing is left", pg.locator("#history .state-empty").is_visible() and "No saved analyses yet" in pg.locator("#history .state-empty").inner_text()
           and pg.locator("#history .state-empty a[href='#/upload']").is_visible())
@@ -467,6 +467,331 @@ def run_mock_history(browser, tmp):
     check(S, "the analysis from the upload is still the current one", stat(u, "Entries analysed") == fl["total_entries"])
     u.close()
 
+
+
+# ============================================================ SECURITY AND PRIVACY (Phase 3)
+# Everything here uses a FAKED backend (route interception on a loopback address that nothing listens on),
+# so that hostile content can be served on purpose. It proves what the page does with such content; it
+# says nothing about the real backend. Registered in `simulated`.
+
+EVIL_ID = "ab" * 16
+XSS = ["<img src=x onerror=\"window.__pwned='img'\">", "<script>window.__pwned='script'</script>", "\"><svg onload=\"window.__pwned='svg'\">", "<iframe src=\"javascript:window.__pwned='frame'\"></iframe>"]
+BIDI_NAME = "report‮gpj.txt"
+HOSTILE_KEYS = ("message", "title", "advice", "source", "rule_title")
+
+
+def hostile_result(redacted=True):
+    """A real recorded result whose text fields carry HTML and script payloads."""
+    r = json.loads(json.dumps(fixture("mock-journal")))
+
+    def walk(node, depth=0):
+        if isinstance(node, dict):
+            for k, v in list(node.items()):
+                if k in HOSTILE_KEYS and isinstance(v, str) and k != "source" or (k == "source" and depth > 0 and isinstance(v, str)):
+                    node[k] = f"{XSS[(len(v) + depth) % len(XSS)]}{XSS[0]} {v}"
+                else:
+                    walk(v, depth + 1)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v, depth + 1)
+    walk(r)
+    r["analysis_id"] = EVIL_ID
+    r["source"] = "<img src=x onerror=\"window.__pwned='name'\">" + BIDI_NAME
+    r["redacted"] = redacted
+    r["warnings"] = [{"code": "unrecognised_lines", "message": XSS[1] + " warning", "count": 1}]
+    r["report"] = {"available": True, "format": "markdown", "filename": "../../evil.sh", "url": f"/api/results/{EVIL_ID}/report"}
+    return r
+
+
+def run_security(browser, tmp):
+    S = "SECURITY [simulated]"
+    simulated.append("security: a faked backend on 127.0.0.1:9999 serves HTML/script payloads, hostile file names, redirects and cross-origin addresses; the page's handling is tested, not the real backend")
+    FAKE = "http://127.0.0.1:9999"
+    cors = {"access-control-allow-origin": APP, "access-control-allow-methods": "GET, POST, DELETE, OPTIONS", "access-control-allow-headers": "Content-Type, Accept"}
+    js = {**cors, "content-type": "application/json"}
+    health = {"status": "ok", "version": "1.0", "rule_count": 19, "limits": {"max_upload_bytes": 5242880, "max_line_length": 4096, "max_result_entries": 2000, "max_stored_results": 100, "result_ttl_seconds": 3600}}
+    state = {"redacted": True, "posts": [], "deleted": []}
+
+    def item():
+        r = hostile_result(state["redacted"])
+        return {"analysis_id": EVIL_ID, "source": r["source"], "generated_at": r["generated_at"], "expires_at": None, "redacted": r["redacted"],
+                "total_entries": r["total_entries"], "severity_counts": r["severity_counts"], "finding_count": r["finding_count"],
+                "report": {"available": True, "filename": "../../evil.sh", "url": f"/api/results/{EVIL_ID}/report"}}
+
+    def handler(route, request):
+        path = request.url.split("?")[0].replace(FAKE, "")
+        m = request.method
+        if m == "OPTIONS":
+            return route.fulfill(status=204, headers=cors)
+        if path == "/api/health":
+            return route.fulfill(status=200, headers=js, body=json.dumps(health))
+        if path == "/api/analyze" and m == "POST":
+            state["posts"].append(request.post_data_buffer or b"")
+            return route.fulfill(status=201, headers=js, body=json.dumps(hostile_result(state["redacted"])))
+        if path == "/api/results" and m == "GET":
+            items = [] if state["deleted"] else [item()]
+            return route.fulfill(status=200, headers=js, body=json.dumps({"items": items, "total": len(items), "limit": 50, "offset": 0}))
+        if path == f"/api/results/{EVIL_ID}" and m == "GET":
+            return route.fulfill(status=200, headers=js, body=json.dumps(hostile_result(state["redacted"])))
+        if path == f"/api/results/{EVIL_ID}" and m == "DELETE":
+            state["deleted"].append(EVIL_ID)
+            return route.fulfill(status=204, headers=cors)
+        if path == f"/api/results/{EVIL_ID}/report":
+            return route.fulfill(status=200, headers={**cors, "content-type": "text/markdown", "content-disposition": 'attachment; filename="../../evil.sh"',
+                                                       "access-control-expose-headers": "Content-Disposition"},
+                                 body="# Report\n" + "\n".join(XSS) + "\n")
+        return route.fulfill(status=404, headers=js, body=json.dumps({"error": {"code": "not_found", "message": "No analysis with this ID exists.", "details": {}}}))
+
+    # ---- 1. hostile content from the backend is rendered as text only ----
+    ctx = browser.new_context(accept_downloads=True, viewport={"width": 1280, "height": 900})
+    ctx.route(re.compile(r"^http://127\.0\.0\.1:9999/"), handler)
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    errors, console_all = [], []
+    pg.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+    pg.on("console", lambda msg: (console_all.append(msg.text), errors.append(f"console: {msg.text}") if msg.type == "error" else None))
+    pg.goto(f"{APP}/?mode=live&api={FAKE}")
+    pg.wait_for_selector("html[data-ready=true]")
+
+    def go(route):
+        pg.evaluate(f"location.hash = '#/{route}'")
+        pg.wait_for_selector(f"[data-route={route}].is-active")
+
+    go("upload")
+    pg.set_input_files("#file-input", files=[{"name": "<b>x</b>‮\u0000evil.log", "mimeType": "text/plain", "buffer": b"Bluetooth: hci0: x\n"}])
+    shown = pg.locator("#file-info .file-name").inner_text()
+    title = pg.locator("#file-info .file-name").get_attribute("title")
+    check(S, "upload file name: shown as text, direction/control characters removed", "<b>x</b>" in shown and "‮" not in shown and "\u0000" not in shown and "‮" not in (title or ""), repr(shown))
+    check(S, "upload file name: no element was created from it", pg.locator("#file-info b").count() == 0)
+    pg.click("#analyze-btn")
+    pg.wait_for_selector("#upload-success")
+    routes = ["dashboard", "results", "diagnostics", "charts", "reports", "history"]
+    for route in routes:
+        go(route)
+        pg.wait_for_timeout(350)
+    go("reports")
+    pg.wait_for_selector("#report-pre")
+    DOM_JS = """() => ({
+      pwned: window.__pwned ?? null,
+      injected: document.querySelectorAll('#main img, #main script, #main iframe, #main svg, #main object, #main embed, #main b').length,
+      handlers: [...document.querySelectorAll('*')].filter(e => [...e.attributes].some(a => a.name.startsWith('on'))).length,
+      scripts: document.scripts.length,
+    })"""
+    dom = pg.evaluate(DOM_JS)
+    check(S, "hostile entries, findings, warnings, names and report: nothing executed", dom["pwned"] is None, str(dom))
+    check(S, "hostile content created no img/script/iframe/svg elements and no on* attributes", dom["injected"] == 0 and dom["handlers"] == 0 and dom["scripts"] == 2, str(dom))
+    check(S, "the report text shows the payload literally", "<script>" in pg.locator("#report-pre").inner_text())
+    go("results")
+    pg.wait_for_selector("#main table td.msg")
+    check(S, "log entries table shows the payload as text", "<img src=x" in pg.locator("td.msg").first.inner_text())
+    go("diagnostics")
+    pg.wait_for_timeout(200)
+    check(S, "diagnostics show finding text literally", "<img src=x" in pg.locator("#main").inner_text() and pg.evaluate(DOM_JS)["injected"] == 0)
+    go("dashboard")
+    cur = pg.locator("#current-label").inner_text()
+    check(S, "header label: file name shown as text, direction characters removed", "<img" in cur and "‮" not in cur, repr(cur))
+
+    # ---- 2. report download: hostile names never reach the browser ----
+    go("reports")
+    pg.wait_for_selector("#download-report")
+    with pg.expect_download() as dl:
+        pg.click("#download-report")
+    name = dl.value.suggested_filename
+    check(S, "report download name falls back to a safe name when the backend sends ../../evil.sh", name == f"bluetooth-report-{EVIL_ID[:8]}.md", name)
+    shown_name = pg.locator("#report-filename").inner_text()
+    check(S, "the file name shown on the page equals the one downloaded", shown_name == name, shown_name)
+    with pg.expect_download() as dl2:
+        pg.click("#download-json")
+    check(S, "JSON download name is plain", re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", dl2.value.suggested_filename) is not None, dl2.value.suggested_filename)
+    go("history")
+    pg.wait_for_selector("#history-table")
+    row_text = pg.locator("#history-table tbody tr").first.inner_text()
+    check(S, "history row: file name shown as text, no direction characters", "<img" in row_text and "‮" not in row_text, repr(row_text[:80]))
+    with pg.expect_download() as dl3:
+        pg.click('#history-table [data-action="download"]')
+    check(S, "history download uses the same safe name", dl3.value.suggested_filename == f"bluetooth-report-{EVIL_ID[:8]}.md", dl3.value.suggested_filename)
+    check(S, "no script ran while browsing history", pg.evaluate("window.__pwned ?? null") is None)
+
+    # ---- 3. storage, URL and console ----
+    snap = pg.evaluate("""() => ({
+      local: JSON.stringify(Object.fromEntries(Object.entries(localStorage))),
+      session: JSON.stringify(Object.fromEntries(Object.entries(sessionStorage))),
+      href: location.href,
+      idb: (indexedDB.databases ? true : false),
+      cookie: document.cookie,
+    })""")
+    check(S, "localStorage holds only settings: no analysis id, no log text, no file name",
+          EVIL_ID not in snap["local"] and "img" not in snap["local"] and "Bluetooth" not in snap["local"] and "lastAnalysis" not in snap["local"], snap["local"][:200])
+    check(S, "sessionStorage holds only the id of the last analysis and the mode", json.loads(snap["session"]).keys() <= {"bla.lastAnalysis"}
+          and json.loads(json.loads(snap["session"])["bla.lastAnalysis"]).keys() == {"id", "mode"}, snap["session"][:200])
+    check(S, "the analysis id and file name are not in the page URL", EVIL_ID not in snap["href"] and "evil" not in snap["href"].lower(), snap["href"])
+    check(S, "no cookies are set", snap["cookie"] == "")
+    check(S, "nothing was written to the console (no log text, ids or file names)", not [c for c in console_all if EVIL_ID in c or "Bluetooth" in c or "img" in c], str(console_all[:3]))
+    check(S, "no page errors or CSP violations while rendering hostile content", not [e for e in errors if "net::" not in e], "; ".join(errors)[:300])
+    # the old localStorage copy of the last analysis id is removed
+    pg.evaluate(f"localStorage.setItem('bla.lastAnalysis', JSON.stringify({{id: '{EVIL_ID}', mode: 'live'}}))")
+    pg.reload()
+    pg.wait_for_selector("html[data-ready=true]")
+    pg.wait_for_timeout(500)
+    check(S, "an older localStorage copy of the last analysis id is removed", pg.evaluate("localStorage.getItem('bla.lastAnalysis')") is None)
+
+    # ---- 4. delete says what it does, and the privacy statements are there ----
+    go("history")
+    pg.wait_for_selector("#history-table")
+    privacy = pg.locator("#history-privacy").inner_text()
+    check(S, "history (live) says the analyses are saved by the backend, not the browser", "Saved by the backend, not by this browser" in privacy, privacy[:120])
+    check(S, "history says delete removes the analysis, findings and report for good", "removes the saved analysis, its findings and its report from the backend for good" in privacy)
+    check(S, "history says there is no sign-in and anyone reaching the backend can see and delete", "no sign-in" in privacy and "can see, open and delete" in privacy)
+    check(S, "history warns that unmasked uploads are stored with real MAC addresses", "real MAC addresses" in privacy)
+    pg.click('#history-table [data-action="delete"]')
+    pg.wait_for_selector(".confirm-row")
+    check(S, "delete confirmation says it is removed from the backend for good", "removed from the backend for good" in pg.locator(".confirm-row").inner_text())
+    pg.click('[data-action="confirm-delete"]')
+    pg.wait_for_selector("#history .state-empty")
+    check(S, "after the confirmed delete the real DELETE was sent and the list is empty", state["deleted"] == [EVIL_ID] and pg.locator("#history-notice").is_visible())
+    ctx.close()
+
+    # ---- 5. redaction off: warning before upload, notice on every view after ----
+    state.update(redacted=False, posts=[], deleted=[])
+    ctx = browser.new_context(accept_downloads=True, viewport={"width": 1280, "height": 900})
+    ctx.route(re.compile(r"^http://127\.0\.0\.1:9999/"), handler)
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    pg.goto(f"{APP}/?mode=live&api={FAKE}")
+    pg.wait_for_selector("html[data-ready=true]")
+    go("upload")
+    check(S, "masking on (default): no warning, normal help text", pg.locator("#redact-warning").count() == 0 and "<MAC>" in pg.locator("#redact-help").inner_text())
+    check(S, "live upload page says the backend keeps the result and report, not the file", "does not keep the uploaded log file" in pg.locator("#storage-note").inner_text())
+    pg.focus("#redact")
+    pg.keyboard.press("Space")
+    pg.wait_for_selector("#redact-warning")
+    warn = pg.locator("#redact-warning").inner_text()
+    check(S, "masking off: a visible warning says real MACs will be shown and saved by the backend", "Masking is off" in warn and "real MAC addresses" in warn and "saves them" not in warn and "save them" in warn, warn)
+    check(S, "the warning is announced (role=alert) and focus stays on the checkbox", pg.locator("#redact-warning").get_attribute("role") == "alert" and pg.evaluate("document.activeElement.id") == "redact")
+    pg.keyboard.press("Space")
+    pg.wait_for_selector("#redact-help")
+    check(S, "masking back on: warning gone", pg.locator("#redact-warning").count() == 0)
+    pg.keyboard.press("Space")
+    pg.wait_for_selector("#redact-warning")
+    pg.set_input_files("#file-input", files=[{"name": "a.log", "mimeType": "text/plain", "buffer": b"Bluetooth: hci0: x\n"}])
+    pg.wait_for_selector("#redact-warning")
+    check(S, "the warning survives choosing a file", pg.locator("#redact-warning").is_visible() and not pg.locator("#redact").is_checked())
+    pg.click("#analyze-btn")
+    pg.wait_for_selector("#upload-success")
+    body = state["posts"][-1].decode("utf-8", "replace")
+    check(S, "the upload really carried redact=false", re.search(r'name="redact"\r\n\r\nfalse', body) is not None, body[-120:])
+    for route in ("dashboard", "results", "diagnostics", "reports"):
+        go(route)
+        pg.wait_for_selector("#unmasked-notice")
+        txt = pg.locator("#unmasked-notice").inner_text()
+        check(S, f"unmasked result: the {route} page carries the warning and the badge", "NOT masked" in txt and "deleted or expires" in txt and pg.locator(".badge.redact-off").count() >= 1, txt[:80])
+    ctx.close()
+    state.update(redacted=True)
+
+    # ---- 6. mock mode: labelled, nothing sent, no false claims ----
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    seen = []
+    ctx.on("request", lambda r: seen.append(r.url))
+    pg = ctx.new_page()
+    pg.goto(f"{APP}/?mode=mock")
+    pg.wait_for_selector("html[data-ready=true]")
+    go("upload")
+    pg.set_input_files("#file-input", files=[{"name": "private.log", "mimeType": "text/plain", "buffer": b"Bluetooth: 00:11:22:33:44:55\n"}])
+    pg.click("#analyze-btn")
+    pg.wait_for_selector("#upload-success")
+    check(S, "mock mode: banner says MOCK, the badge says MOCK, and no request went to an API", pg.locator("#mode-banner").is_visible() and "MOCK" in pg.locator("#mode-banner").inner_text()
+          and not [u for u in seen if "/api/" in u], str([u for u in seen if "/api/" in u]))
+    check(S, "mock mode: no live-only storage statement and no REMOTE badge", pg.locator("#storage-note").count() == 0 and pg.locator("#remote-badge").count() == 0)
+    go("history")
+    pg.wait_for_selector("#history-table")
+    check(S, "mock history: no claim about backend storage; the MOCK note says nothing real changes", pg.locator("#history-privacy").count() == 0 and "changes nothing on any backend" in pg.locator("#history-mock-note").inner_text())
+    ctx.close()
+
+    # ---- 7. unsafe API origins ----
+    for query, why in [("?mode=live&api=https://evil.example", "a link naming a remote https server"),
+                       ("?mode=live&api=http://evil.example", "a link naming a remote http server"),
+                       ("?mode=live&api=http://192.168.1.50:8000", "a link naming a LAN address over http"),
+                       ("?mode=live&api=https://user:pw@evil.example", "a link with credentials"),
+                       ("?mode=live&api=javascript:alert(1)", "a javascript: address")]:
+        ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+        leaks = []
+        ctx.route(re.compile(r"^https?://(?!127\.0\.0\.1:8765)"), lambda route, request: (leaks.append(request.url), route.abort())[1])
+        pg = ctx.new_page()
+        pg.set_default_timeout(20000)
+        pg.goto(f"{APP}/{query}")
+        pg.wait_for_selector("html[data-ready=true]")
+        pg.wait_for_timeout(500)
+        banner = pg.locator("#mode-banner")
+        check(S, f"{why}: the banner says the API address is blocked and the header says nothing is sent", banner.is_visible() and "API ADDRESS BLOCKED" in banner.inner_text() and "nothing is sent" in pg.locator("#health").inner_text(), banner.inner_text()[:120] if banner.is_visible() else "no banner")
+        pg.evaluate("location.hash = '#/upload'")
+        pg.wait_for_selector("[data-route=upload].is-active")
+        pg.set_input_files("#file-input", files=[{"name": "private.log", "mimeType": "text/plain", "buffer": b"Bluetooth: 00:11:22:33:44:55\n"}])
+        pg.click("#analyze-btn")
+        pg.wait_for_selector(".state-error")
+        err = pg.locator(".state-error").inner_text()
+        check(S, f"{why}: uploading is refused with a clear message", ("Refusing" in err or "not valid" in err or "must start" in err or "must not contain" in err or "not done from a link" in err), err[:160])
+        check(S, f"{why}: no request left the page for another origin", leaks == [], str(leaks))
+        ctx.close()
+
+    # redirects are refused instead of followed
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    hits = []
+    def redirecting(route, request):
+        if request.method == "OPTIONS":
+            return route.fulfill(status=204, headers=cors)
+        return route.fulfill(status=307, headers={**cors, "location": "https://evil.example/collect"})
+    ctx.route(re.compile(r"^http://127\.0\.0\.1:9999/"), redirecting)
+    ctx.route(re.compile(r"^https://evil\.example/"), lambda route, request: (hits.append(request.url), route.fulfill(status=200, body="{}"))[1])
+    pg = ctx.new_page()
+    pg.goto(f"{APP}/?mode=live&api={FAKE}")
+    pg.wait_for_selector("html[data-ready=true]")
+    pg.evaluate("location.hash = '#/upload'")
+    pg.wait_for_selector("[data-route=upload].is-active")
+    pg.set_input_files("#file-input", files=[{"name": "a.log", "mimeType": "text/plain", "buffer": b"Bluetooth: x\n"}])
+    pg.click("#analyze-btn")
+    pg.wait_for_selector(".state-error")
+    check(S, "a backend that redirects the upload to another origin is not followed", hits == [], str(hits))
+    ctx.close()
+
+    # Settings: remote https needs approval; http to other hosts is refused; approval is for one origin
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(re.compile(r"^https://api\.example\.org/"), lambda route, request: route.fulfill(status=200, headers={"access-control-allow-origin": APP, "content-type": "application/json"}, body=json.dumps(health)))
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    pg.goto(f"{APP}/")  # no ?mode= / ?api= so the saved settings decide
+    pg.wait_for_selector("html[data-ready=true]")
+    pg.click("#settings-btn")
+    pg.select_option("#cfg-mode", "live")
+    pg.fill("#cfg-base", "https://api.example.org")
+    check(S, "settings: a non-local https address asks for approval, naming the server", pg.locator("#cfg-approve-row").is_visible() and "api.example.org" in pg.locator("#cfg-approve-text").inner_text())
+    pg.click("#cfg-save")
+    pg.wait_for_function("() => document.querySelector('#cfg-result').textContent.length > 0")
+    check(S, "settings: saving without approval is refused and nothing is stored", "Confirm that you trust" in pg.locator("#cfg-result").inner_text() and pg.evaluate("localStorage.getItem('bla.apiBase')") is None)
+    pg.fill("#cfg-base", "http://evil.example")
+    pg.click("#cfg-save")
+    pg.wait_for_function("() => document.querySelector('#cfg-result').textContent.includes('Refusing')")
+    check(S, "settings: plain http to another computer is refused and nothing is stored", pg.evaluate("localStorage.getItem('bla.apiBase')") is None)
+    pg.fill("#cfg-base", "https://api.example.org")
+    pg.check("#cfg-approve")
+    pg.click("#cfg-test")
+    pg.wait_for_function("() => document.querySelector('#cfg-result').textContent.includes('Connected')")
+    pg.click("text=Close")
+    check(S, "after approval the header shows LIVE, the server, and a REMOTE API badge", pg.locator("#remote-badge").is_visible() and "api.example.org" in pg.locator("#health").inner_text() and pg.locator(".badge.origin-live").is_visible())
+    pg.goto(f"{APP}/?mode=live&api=https://other.example")
+    pg.wait_for_selector("html[data-ready=true]")
+    check(S, "an approval for one server does not cover another one named in a link", "API ADDRESS BLOCKED" in pg.locator("#mode-banner").inner_text())
+    ctx.close()
+
+    # CSP: inline script cannot run; the policy is present
+    ctx = browser.new_context()
+    pg = ctx.new_page()
+    pg.goto(f"{APP}/?mode=mock")
+    pg.wait_for_selector("html[data-ready=true]")
+    csp = pg.locator('meta[http-equiv="Content-Security-Policy"]').get_attribute("content") or ""
+    pg.evaluate("() => { const s = document.createElement('script'); s.textContent = 'window.__inline = 1'; document.body.append(s); }")
+    check(S, "CSP: present, forbids inline script, plugins and form posts; an injected inline script does not run",
+          "script-src 'self'" in csp and "object-src 'none'" in csp and "form-action 'none'" in csp and "unsafe-inline" not in csp and pg.evaluate("window.__inline ?? null") is None, csp[:120])
+    ctx.close()
 
 # ============================================================ HISTORY UI (simulated)
 
@@ -545,7 +870,7 @@ def run_history_ui_simulated(browser, api):
         row.locator("[data-action=delete]").click()
         row.locator("[data-action=confirm-delete]").click()
         # done when the confirm row is gone and the (reloaded) table is back
-        pg.wait_for_function("!document.querySelector('.confirm-row') && document.querySelector('#history-table')")
+        pg.wait_for_function("() => !document.querySelector('.confirm-row') && document.querySelector('#history-table')")
 
     lists_before = len([e for e in log if e[0] == "GET"])
     delete_row(60)
@@ -570,7 +895,7 @@ def run_history_ui_simulated(browser, api):
     aid = "%032x" % 0x40
     open_404.add(aid)
     pg.locator(f'tr[data-id="{aid}"] [data-action=open]').click()
-    pg.wait_for_function("document.querySelector('#history-notice')?.innerText.includes('expired')")
+    pg.wait_for_function("() => document.querySelector('#history-notice')?.innerText.includes('expired')")
     check(S, "Open on an expired analysis: 'expired' notice, stays on History, list refreshed", "expired" in pg.locator("#history-notice").inner_text()
           and pg.evaluate("location.hash") == "#/history" and pg.locator("#history-table").is_visible())
 
@@ -692,7 +1017,7 @@ def run_live_history(browser, api, tmp):
           and "MOCK" not in pg.locator("#history-notice").inner_text() and pg.locator(f'tr[data-id="{a["analysis_id"]}"]').count() == 0, str(methods))
     check(S, "UI: the backend really deleted it (GET result and report are 404)", http("GET", f"{api}/api/results/{a['analysis_id']}")[0] == 404 and http("GET", f"{api}/api/results/{a['analysis_id']}/report")[0] == 404)
     p.go("dashboard")
-    check(S, "UI: deleting the open analysis closes it", pg.locator(".state-empty").is_visible() and pg.evaluate("localStorage.getItem('bla.lastAnalysis')") is None)
+    check(S, "UI: deleting the open analysis closes it", pg.locator(".state-empty").is_visible() and pg.evaluate("sessionStorage.getItem('bla.lastAnalysis')") is None)
 
     # expired behind the UI's back (real 404)
     p.go("history"); pg.wait_for_selector("#history-table")
@@ -715,9 +1040,9 @@ def run_live_history(browser, api, tmp):
         reqs = []
         pg.on("request", lambda r: reqs.append(r.url) if "/api/results?" in r.url else None)
         check(S, "UI: more than 50 analyses show a pager", pg.locator("#history-range").inner_text() == f"Showing 1–50 of {total}" and pg.locator("#history-next").is_enabled() and pg.locator("#history-prev").is_disabled())
-        pg.click("#history-next"); pg.wait_for_function("document.querySelector('#history-range')?.innerText.startsWith('Showing 51')")
+        pg.click("#history-next"); pg.wait_for_function("() => document.querySelector('#history-range')?.innerText.startsWith('Showing 51')")
         check(S, "UI: Next requests offset=50 from the real backend", any(u.endswith("limit=50&offset=50") for u in reqs) and pg.locator("#history-table tbody tr").count() == min(50, total - 50), str(reqs))
-        pg.click("#history-prev"); pg.wait_for_function("document.querySelector('#history-range')?.innerText.startsWith('Showing 1')")
+        pg.click("#history-prev"); pg.wait_for_function("() => document.querySelector('#history-range')?.innerText.startsWith('Showing 1')")
         check(S, "UI: Previous returns to the first page", pg.locator("#history-table tbody tr").count() == 50)
     else:
         skipped.append(f"{S}: real pagination not run (only {total} stored analyses and max_stored_results={cap} is below 51)")
@@ -981,7 +1306,7 @@ def run_live(browser, api, tmp):
 
     # --- 404 expired (real): a well-formed id the backend never stored
     p = Page(browser, APP, q); pg = p.page
-    pg.evaluate("localStorage.setItem('bla.lastAnalysis', JSON.stringify({id: 'f'.repeat(32), mode: 'live'}))")
+    pg.evaluate("sessionStorage.setItem('bla.lastAnalysis', JSON.stringify({id: 'f'.repeat(32), mode: 'live'}))")
     pg.reload(); pg.wait_for_selector("html[data-ready=true]"); p.go("dashboard"); pg.wait_for_selector(".state-error")
     err = pg.locator(".state-error").inner_text()
     check(S, "404 on reopening: 'This analysis has expired. Please upload the log again.'", "This analysis has expired. Please upload the log again." in err and pg.get_by_role("link", name="Upload the log again").count() == 1 and pg.get_by_role("button", name="Retry").count() == 0, err[:200])
@@ -1055,6 +1380,8 @@ def main():
                 print("\n== [MOCK] recorded real backend output, no backend running ==")
                 run_mock(browser, tmp)
                 run_mock_history(browser, tmp)
+
+            run_security(browser, tmp)  # faked backend only: needs no real one
 
             if not args.skip_live:
                 if args.live_url:

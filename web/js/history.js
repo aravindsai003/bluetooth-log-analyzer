@@ -131,6 +131,14 @@ function draw() {
         })
       : null,
     noticeBox(),
+    data.origin === 'live'
+      ? h(
+          'p',
+          { class: 'notice notice-privacy', id: 'history-privacy', role: 'note' },
+          h('strong', { text: 'Saved by the backend, not by this browser. ' }),
+          'Delete removes the saved analysis, its findings and its report from the backend for good. Anyone who can reach this backend can see, open and delete these analyses (version 1.0 has no sign-in), and analyses uploaded without MAC masking are saved with real MAC addresses.',
+        )
+      : null,
     ttl ? h('p', { class: 'muted small', id: 'history-retention', text: `The backend keeps each analysis for about ${ttl}, then it expires.` }) : null,
     rows.length === 0
       ? stateBox({
@@ -190,6 +198,7 @@ function actions(r, origin, working) {
       'div',
       { class: 'confirm-row', role: 'group', 'aria-label': `Confirm deleting ${r.source}` },
       h('span', { class: 'confirm-text', text: 'Delete this analysis?' }),
+      origin === 'live' ? h('span', { class: 'confirm-note muted small', text: 'It is removed from the backend for good.' }) : null,
       h('button', { class: 'btn btn-danger btn-sm', type: 'button', dataset: { action: 'confirm-delete' }, disabled: locked, onClick: () => deleteRow(r), text: working === 'delete' ? 'Deleting…' : 'Delete' }),
       h('button', { class: 'btn btn-secondary btn-sm', type: 'button', dataset: { action: 'cancel-delete' }, disabled: locked, onClick: () => { confirmingId = null; draw(); }, text: 'Cancel' }),
     );

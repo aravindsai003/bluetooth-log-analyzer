@@ -5,6 +5,7 @@
 // never present mock data as a real result.
 
 import { getConfig, TIMEOUTS_MS } from './config.js';
+import { messageText, safeDownloadName } from './safe.js';
 
 export class ApiError extends Error {
   /**
@@ -40,14 +41,19 @@ function joinUrl(base, path) {
 }
 
 async function request(path, { method = 'GET', body, timeoutMs, expect = 'json', notFoundMeansExpired = false } = {}) {
-  const { apiBase } = getConfig();
+  const { apiBase, apiIssue } = getConfig();
+  // Never send anything (a log upload least of all) to an address that was not approved.
+  if (apiIssue) throw new ApiError('bad_request', apiIssue.message, { code: 'api_address_blocked' });
   const url = joinUrl(apiBase, path);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   let response;
   try {
-    response = await fetch(url, { method, body, signal: controller.signal });
+    // no-store: results hold log content, which the browser should not cache on disk.
+    // redirect: 'error': an API that redirects could move an upload to another origin.
+    // no-referrer: the page address is not passed on to the API server.
+    response = await fetch(url, { method, body, signal: controller.signal, cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' });
   } catch (error) {
     if (error && error.name === 'AbortError') {
       throw new ApiError('timeout', `The backend did not answer within ${Math.round(timeoutMs / 1000)} seconds.`, { url });
@@ -87,18 +93,16 @@ async function request(path, { method = 'GET', body, timeoutMs, expect = 'json',
  * HTML page, say) falls back to the HTTP status line.
  */
 async function httpError(response, url, notFoundMeansExpired) {
-  const statusLine = `Backend returned HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;
+  const statusLine = `Backend returned HTTP ${response.status}${response.statusText ? ` ${messageText(response.statusText, 60)}` : ''}`;
   let code = null;
   let details = null;
   let message = null;
-  let rawText = '';
   try {
-    rawText = await response.text();
-    const parsed = JSON.parse(rawText);
+    const parsed = JSON.parse(await response.text());
     const envelope = parsed && typeof parsed === 'object' ? parsed.error : null;
     if (envelope && typeof envelope === 'object') {
       code = typeof envelope.code === 'string' ? envelope.code : null;
-      message = typeof envelope.message === 'string' && envelope.message ? envelope.message : null;
+      message = typeof envelope.message === 'string' && envelope.message ? messageText(envelope.message) || null : null;
       details = envelope.details && typeof envelope.details === 'object' ? envelope.details : {};
     }
   } catch {
@@ -106,7 +110,8 @@ async function httpError(response, url, notFoundMeansExpired) {
   }
 
   if (code === 'not_found' && notFoundMeansExpired) message = EXPIRED_MESSAGE;
-  if (!message) message = rawText && !rawText.trimStart().startsWith('<') ? `${statusLine}: ${rawText.slice(0, 200)}` : statusLine;
+  // A body that is not the documented error envelope is never echoed (it could contain anything).
+  if (!message) message = statusLine;
   return new ApiError('http', message, { status: response.status, code, details, url });
 }
 
@@ -408,8 +413,8 @@ export function filenameFromDisposition(header) {
   const quoted = /filename="([^"]+)"/i.exec(header);
   const bare = /filename=([^;\s]+)/i.exec(header);
   const name = (quoted && quoted[1]) || (bare && bare[1]) || null;
-  // Only a plain file name is acceptable: no path parts.
-  return name && /^[A-Za-z0-9._-]{1,100}$/.test(name) ? name : null;
+  // Only a plain file name is acceptable: no path parts, no hidden or odd names.
+  return safeDownloadName(name);
 }
 
 /**
@@ -436,5 +441,5 @@ export async function getReport(analysisId, { reportUrl = null, fallbackFilename
     filename = filenameFromDisposition(res.headers.get('content-disposition'));
   }
   if (!text || !text.trim()) throw new ApiError('invalid_response', 'The report is empty.');
-  return { origin: mode, text, filename: filename || (/^[A-Za-z0-9._-]{1,100}$/.test(fallbackFilename || '') ? fallbackFilename : null) };
+  return { origin: mode, text, filename: filename || safeDownloadName(fallbackFilename) };
 }
