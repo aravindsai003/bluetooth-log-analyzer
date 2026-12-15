@@ -123,7 +123,7 @@ demand (500, malformed JSON). They are labelled `[simulated]` or listed under
 - Analysis is synchronous; a very large log may hit the 120 s client timeout (`js/config.js`).
 - Entries are capped by the backend (default 2,000, errors first); the table shows up to 200 rows at a time with "show more".
 - The timeline needs absolute ISO-8601 timestamps; dmesg uptime and syslog-style stamps are not plotted.
-- History shows only what the backend still holds: results expire (about an hour by default) and, unless the operator keeps them on disk, a backend restart empties the list. "Latest analysis" on reload is still remembered by id in this browser.
+- History shows only what the backend still holds. How long that is depends on the backend: `GET /api/health` reports `result_ttl_seconds` (1 hour for a plain `uvicorn` run, 30 days when saved results are on, as with `python -m src.web`), and the page shows it. "Latest analysis" on reload is still remembered by id in this browser.
 - History mock mode lists the bundled samples only; their `expires_at` is empty because the recordings have none, and a mock "delete" only hides a sample until the page is reloaded.
 - Deleting from History needs the backend's CORS settings to allow `DELETE` when the app is served from another origin (not needed with `python -m src.web`, which serves both from one origin).
 - No authentication (none in the backend v1.0 either).

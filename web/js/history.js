@@ -8,7 +8,7 @@
 // - Delete asks for confirmation inline, calls the API, then reloads the list.
 
 import { ALREADY_GONE_MESSAGE, HISTORY_PAGE_SIZE, deleteResult, getReport, listResults } from './api.js';
-import { historyRow, pageInfo } from './model.js';
+import { durationText, historyRow, pageInfo } from './model.js';
 import { MOCK_BANNER, downloadName } from './reports.js';
 import { forgetLast, lastAnalysisId, loadAnalysis, state } from './state.js';
 import { appendNodes, button, clear, describeError, downloadText, formatDateTime, h, originBadge, redactionBadge, stateBox } from './ui.js';
@@ -94,12 +94,6 @@ function drawError(error) {
   );
 }
 
-function ttlText(seconds) {
-  if (!Number.isFinite(seconds) || seconds <= 0) return null;
-  if (seconds < 5400) return `${Math.round(seconds / 60)} minutes`;
-  return `${Math.round(seconds / 3600)} hours`;
-}
-
 function noticeBox() {
   if (!notice) return null;
   return h('div', { class: `notice notice-${notice.kind}`, id: 'history-notice', role: notice.kind === 'error' ? 'alert' : 'status', text: notice.text });
@@ -110,7 +104,7 @@ function draw() {
   if (!data) return;
   const rows = data.items.map(historyRow);
   const info = pageInfo(data);
-  const ttl = data.origin === 'live' ? ttlText(state.limits?.resultTtlSeconds) : null;
+  const ttl = data.origin === 'live' ? durationText(state.limits?.resultTtlSeconds) : null;
   clear(root);
 
   appendNodes(
