@@ -24,6 +24,7 @@ CODE_INVALID_REQUEST = "invalid_request"
 CODE_NOT_FOUND = "not_found"
 CODE_METHOD_NOT_ALLOWED = "method_not_allowed"
 CODE_INTERNAL_ERROR = "internal_error"
+CODE_FORBIDDEN = "forbidden"
 
 # Error code -> HTTP status.
 ERROR_STATUS: Dict[str, int] = {
@@ -34,6 +35,7 @@ ERROR_STATUS: Dict[str, int] = {
     CODE_NOT_TEXT: 415,
     CODE_NOT_FOUND: 404,
     CODE_METHOD_NOT_ALLOWED: 405,
+    CODE_FORBIDDEN: 403,
     CODE_INTERNAL_ERROR: 500,
 }
 
@@ -47,6 +49,15 @@ MESSAGE_ROUTE_NOT_FOUND = "No such endpoint."
 MESSAGE_INVALID_REDACT = "The 'redact' field must be 'true' or 'false'."
 MESSAGE_METHOD_NOT_ALLOWED = "This endpoint does not support that HTTP method."
 MESSAGE_INTERNAL_ERROR = "An unexpected error occurred. The analysis was not completed."
+# Fixed texts: they never repeat what the client sent (no header values are echoed back).
+MESSAGE_FORBIDDEN_HOST = (
+    "This request was refused because its Host is not one this server answers to. "
+    "Open the app through localhost, or list the name in BTLA_ALLOWED_HOSTS."
+)
+MESSAGE_FORBIDDEN_ORIGIN = (
+    "This request was refused because it comes from a web page that is not allowed "
+    "to change data here. List its origin in BTLA_CORS_ORIGINS to allow it."
+)
 
 ANALYZE_PATH = "/api/analyze"
 HEALTH_PATH = "/api/health"

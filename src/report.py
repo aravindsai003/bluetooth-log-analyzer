@@ -76,7 +76,7 @@ def render_report(
 
     if summary.by_source:
         lines += ["Entries by source: " + ", ".join(
-            f"{_inline(name, redact)} ({count})" for name, count in summary.by_source.items()
+            f"`{_inline(name, redact)}` ({count})" for name, count in summary.by_source.items()
         ), ""]
 
     lines += ["## Detected failures", ""]

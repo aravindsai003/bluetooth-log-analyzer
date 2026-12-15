@@ -584,7 +584,9 @@ chosen entries stay in log order; `entries_truncated` is then `true` and
 `sources` and the findings.
 
 **`warnings[]`**: `code` (string), `message` (string), `count` (integer \| null).
-Codes in v1.0: `truncated_lines`, `unrecognised_lines`, `invalid_utf8`.
+Codes in v1.0: `truncated_lines`, `unrecognised_lines`, `invalid_utf8`, and `unredacted`
+(only when the upload asked for `redact=false`: MAC addresses are not masked in the result,
+its report and the saved history entry).
 Show `message` to the user; use `code` for logic.
 
 ### Built-in detection rules
@@ -632,8 +634,9 @@ Every error uses this envelope and an appropriate HTTP status:
 | 400 | `empty_file` | File is empty, whitespace only, or has no log lines | `{}` |
 | 400 | `invalid_request` | Malformed request (for example broken multipart), an invalid `redact` value, or a bad `limit` / `offset` | `{}`, or `field` naming the parameter |
 | 404 | `not_found` | Unknown ID, malformed ID, expired or deleted result, or unknown endpoint | `{}` |
+| 403 | `forbidden` | The request's `Host` is not allowed (DNS-rebinding protection), or a write comes from a web page whose origin is not allowed (section 7) | `reason`: `host` or `origin` |
 | 405 | `method_not_allowed` | Wrong HTTP method for the endpoint | `{}` |
-| 413 | `file_too_large` | Upload exceeds the limit | `max_bytes`, `received_bytes` (when known) |
+| 413 | `file_too_large` | Upload exceeds the byte limit, or has more lines than the line limit | `max_bytes`, `received_bytes` (when known), or `max_lines` |
 | 415 | `unsupported_file_content` | File is binary or not UTF-8 text | `{}` |
 | 500 | `internal_error` | Unexpected backend failure (details are logged, not returned) | `{}` |
 
@@ -719,6 +722,19 @@ Examples:
 }
 ```
 
+<!-- example:error-forbidden -->
+```json
+{
+  "error": {
+    "code": "forbidden",
+    "message": "This request was refused because its Host is not one this server answers to. Open the app through localhost, or list the name in BTLA_ALLOWED_HOSTS.",
+    "details": {
+      "reason": "host"
+    }
+  }
+}
+```
+
 <!-- example:error-internal -->
 ```json
 {
@@ -745,7 +761,8 @@ over the limit (a file only slightly over it).
 | Content | Plain UTF-8 text only. Any NUL byte rejects the file (this also catches UTF-16 and most binary formats); a file with more than 10 % undecodable bytes is rejected (`unsupported_file_content`) |
 | Few bad bytes | Accepted, replaced, and reported as warning `invalid_utf8` |
 | Maximum line length | 4 096 characters; longer lines are truncated and reported as warning `truncated_lines` |
-| File name / extension | Not restricted. The name is only displayed; it is sanitised (directories and control characters removed, MAC addresses masked, at most 255 characters) |
+| Maximum number of lines | 200 000; a file with more is rejected (`413 file_too_large`, `details.max_lines`). Without this, a 5 MiB file of one-character lines costs about 13 s of CPU and 700 MB of memory |
+| File name / extension | Not restricted. The name is only displayed; it is sanitised (directories, control, invisible and line-separator characters removed, MAC addresses masked, at most 255 characters) |
 | Log formats | `dmesg` (plain, `-T`, `-x`, `-r`), `journalctl` short, `short-iso` and `-o json`, and syslog-style lines. Other lines are kept and reported as `unrecognised_lines` |
 
 The frontend should **also** check size (using `limits.max_upload_bytes`) before
@@ -768,6 +785,27 @@ variable `BTLA_CORS_ORIGINS` (comma-separated, no trailing slash). Allowed
 methods: `GET`, `POST`, `DELETE`, `OPTIONS`. The response headers `Location` and
 `Content-Disposition` are exposed to browser scripts. Credentials (cookies) are
 not used.
+
+`BTLA_CORS_ORIGINS=*` is refused unless `BTLA_ALLOW_ANY_ORIGIN=yes` is also set:
+the API has no login, so a wildcard would let **any website the user visits** read
+and delete the saved analyses.
+
+**Cross-site and rebinding protection (all responses).** Two checks run before any
+endpoint, and answer `403 forbidden` (with the contract's error envelope):
+
+- the `Host` header must name a host the server answers to: `localhost`,
+  `127.0.0.1` and `::1` by default, or those in `BTLA_ALLOWED_HOSTS`. This stops a
+  web page from reaching the API through *DNS rebinding*, where the page's own
+  domain is pointed at `127.0.0.1`. A client that is not on this computer, or a
+  proxy, must be added to `BTLA_ALLOWED_HOSTS` (a name or address, no port, or `*`);
+- a `POST` or `DELETE` that carries an `Origin` header (every browser sends one on
+  cross-site requests) is refused unless that origin is listed in
+  `BTLA_CORS_ORIGINS` or is the server's own address. Requests without an `Origin`
+  (curl, scripts, tests) are not affected.
+
+Every response also carries `X-Frame-Options: DENY`, `Content-Security-Policy:
+frame-ancestors 'none'` and `Referrer-Policy: no-referrer`, so other sites cannot
+embed the app in a frame.
 
 ## 8. Retention, privacy and security
 
@@ -808,8 +846,21 @@ not used.
   reach the API can see all of them, read any result or report, and delete any of
   them**. That is acceptable for a tool used on one's own computer, which is why
   the server listens on `127.0.0.1` only by default. Do not expose the backend to
-  a network you do not trust without a gateway or authentication in front of it;
-  `python -m src.web` prints a warning when asked to listen beyond this computer.
+  a network you do not trust without a gateway or authentication in front of it.
+  `python -m src.web` refuses `--host` values that other computers can reach unless
+  `--allow-remote` is added (and then prints a warning); and whichever way the
+  server is started, it answers only requests whose `Host` it allows (section 7).
+  Running behind a gateway or on a network is **not a supported, protected
+  configuration**: there is still no login, no rate limit and no TLS.
+- **What the server logs.** Failures are logged as the exception type and the
+  place in the code, never the exception's message, so no log line, address or
+  file name from an upload reaches the server's log. The raw upload is also kept
+  out of the operating system's temporary files (the upload is held in memory, up
+  to the size limit).
+- **What masking does not cover.** Only MAC addresses written `AA:BB:CC:DD:EE:FF`,
+  `AA-BB-CC-DD-EE-FF` or `AA_BB_CC_DD_EE_FF` (as in BlueZ's `dev_AA_BB_...` paths) are
+  masked. Addresses without separators, device names, user names and host names in
+  log lines are **not** masked: review a report before sharing it.
 - **Treat all text from the API as untrusted.** Log messages come from uploaded
   files. Render them as plain text (for example `textContent`), never as HTML.
 
@@ -830,7 +881,8 @@ saving off. Plain `uvicorn src.web.main:app` keeps results in memory unless
 
 `python -m src.web` serves the `web/` folder at `/` and the API under `/api`
 from one server, so they share one origin and no CORS setup is needed. It listens
-on `127.0.0.1:8000` by default (`--host`, `--port`; `--api-only` skips the site).
+on `127.0.0.1:8000` by default (`--host`, `--port`; `--api-only` skips the site). A `--host` that other
+computers can reach is refused unless `--allow-remote` is added.
 Everything under `/api` behaves exactly as documented in this file whether or not
 the site is served. To run only the API: `uvicorn src.web.main:app --port 8000`.
 
@@ -843,13 +895,16 @@ Optional settings (environment variables):
 |---|---|---|
 | `BTLA_MAX_UPLOAD_BYTES` | `5242880` | Largest accepted upload |
 | `BTLA_MAX_LINE_LENGTH` | `4096` | Longer lines are truncated |
+| `BTLA_MAX_LINES` | `200000` | Uploads with more lines are rejected |
 | `BTLA_MAX_RESULT_ENTRIES` | `2000` | Log entries returned per result (1 to 50000) |
 | `BTLA_DB_PATH` | none (`python -m src.web`: `~/.local/share/bluetooth-log-analyzer/analyses.db`) | SQLite database file for saved analyses and history |
 | `BTLA_STORE_MAX_ITEMS` | `100`; `1000` with a database | Analyses kept; the oldest are removed first |
 | `BTLA_STORE_TTL_SECONDS` | `3600`; 30 days with a database | Analysis lifetime, up to 366 days |
 | `BTLA_STORE_DIR` | none | Folder of JSON files to keep analyses in instead of a database (ignored when `BTLA_DB_PATH` is set) |
 | `BTLA_RULES_FILE` | none | JSON rules file replacing the built-in rules |
-| `BTLA_CORS_ORIGINS` | localhost dev origins | Allowed browser origins |
+| `BTLA_CORS_ORIGINS` | localhost dev origins | Allowed browser origins (`*` needs `BTLA_ALLOW_ANY_ORIGIN`) |
+| `BTLA_ALLOW_ANY_ORIGIN` | none | Set to `yes` to allow `BTLA_CORS_ORIGINS=*` |
+| `BTLA_ALLOWED_HOSTS` | `localhost,127.0.0.1,::1` | Host names the API answers to (`*` for any) |
 
 ## 10. Change policy
 
@@ -868,6 +923,7 @@ Optional settings (environment variables):
 | 1.0 | 2026-12-12 | **Draft revised before any client existed**, to match the frontend's proposal (`web/API_CONTRACT.md`): result object flattened (`summary.*` moved to the top level), `created_at` renamed `generated_at`, `source` is now the file name string with the upload facts in `upload`, `entries[]` with `entries_total` and `entries_truncated` added, optional `redact` upload field, `limits.max_result_entries` added to health, ports 8080 added to the default CORS origins. Not a breaking change for anyone: no client had been built against the earlier draft |
 | 1.0 | 2026-12-12 | Compatible: built-in detection rules grew from 9 to 19 (new `rule` names appear in `findings`; `rule_count` in health changes; `controller_reset` no longer reports failed resets, which now come as `controller_reset_failed` with severity `ERROR`). Existing rule names, categories and field shapes are unchanged |
 | 1.0 | 2026-12-13 | Compatible, no change to any endpoint or response: the operator can now keep results across restarts (`BTLA_STORE_DIR`, off by default), and `python -m src.web` serves the web app and the API from one server. `/api/...` behaviour is identical with or without the site |
+| 1.0 | 2026-12-15 | **Security hardening, compatible for clients on this computer:** new error `403 forbidden` (`details.reason` `host` or `origin`) for a request whose `Host` is not allowed or a cross-site `POST`/`DELETE` from an unlisted origin (browser pages from the default CORS origins, and the app served by `python -m src.web`, are unaffected); `413 file_too_large` now also covers more than `BTLA_MAX_LINES` lines (`details.max_lines`); new warning code `unredacted` when `redact=false`; MAC addresses in BlueZ's `dev_AA_BB_CC_DD_EE_FF` form are now masked; file names lose invisible and line-separator characters; `BTLA_CORS_ORIGINS=*` now needs `BTLA_ALLOW_ANY_ORIGIN=yes`; new settings `BTLA_ALLOWED_HOSTS`, `BTLA_MAX_LINES`; `python -m src.web --host` refuses non-local addresses without `--allow-remote` |
 | 1.0 | 2026-12-15 | Compatible (new endpoints only; no existing request or response changed): `GET /api/results` lists stored analyses (`limit` 1 to 200, `offset`, newest first, `{items, total, limit, offset}`), and `DELETE /api/results/{analysis_id}` removes one (`204`, or `404 not_found`). `DELETE` is now allowed by CORS. Analyses can be kept in a SQLite database that survives restarts (`BTLA_DB_PATH`; `python -m src.web` uses one by default), which also changes the retention defaults when a database is used (30 days, 1000 analyses). `limits.result_ttl_seconds` and `limits.max_stored_results` keep their names and integer type and report the values in force. **Security note:** the list makes every stored analysis visible to anyone who can reach the API, where before only holders of an ID could read one; see section 8 |
 
 ## 11. Open items to confirm

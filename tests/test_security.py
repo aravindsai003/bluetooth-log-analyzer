@@ -1,0 +1,469 @@
+"""Regression tests for the Phase 3 security and privacy audit.
+
+Each group names the risk it guards against. Nothing here needs FastAPI: the
+HTTP-level versions of these checks are in ``tests/test_api.py`` (CI only).
+"""
+
+import dataclasses
+import os
+import re
+import sqlite3
+import stat
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from src.config import ConfigError, Settings
+from src.contract import CODE_FORBIDDEN, ERROR_STATUS
+from src.file_store import FileResultStore
+from src.privacy import redact_macs
+from src.service import UploadError, analyze_upload, sanitize_filename
+from src.storage.sqlite_repository import SqliteAnalysisRepository
+from src.web import errors
+from src.web import __main__ as launcher
+from src.web.guard import (
+    RequestGuardMiddleware,
+    host_allowed,
+    host_name,
+    origin_allowed,
+)
+from tests.asgi_utils import call_asgi
+
+SAMPLES = Path(__file__).resolve().parent.parent / "sample_logs"
+MAC = "AA:BB:CC:DD:EE:FF"
+
+
+def _sample() -> bytes:
+    return (SAMPLES / "dmesg_sample.log").read_bytes()
+
+
+# --- privacy: MAC addresses in every form BlueZ writes -----------------------------
+
+@pytest.mark.parametrize("text", [
+    "Device AA:BB:CC:DD:EE:FF connected",
+    "Device AA-BB-CC-DD-EE-FF connected",
+    "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF/sep1",  # BlueZ D-Bus object path
+    "dev_aa_bb_cc_dd_ee_ff",
+    "capture_AA:BB:CC:DD:EE:FF.log",
+])
+def test_every_mac_form_bluez_writes_is_masked(text):
+    masked = redact_macs(text)
+
+    assert "<MAC>" in masked
+    assert not re.search(r"(?i)aa.bb.cc.dd.ee.ff", masked)
+
+
+def test_a_bluetooth_uuid_is_not_mistaken_for_an_address():
+    uuid_line = "profile 0000110b-0000-1000-8000-00805f9b34fb registered"
+
+    assert redact_macs(uuid_line) == uuid_line
+
+
+def test_dates_and_counters_are_left_alone():
+    for text in ("2026-12-12-18-54-30", "2026_12_12_18_54_30", "cpu 1_2_3_4_5_6"):
+        assert redact_macs(text) == text
+
+
+def test_underscore_address_is_masked_in_the_whole_result_and_report():
+    log = f"<3>[    1.0] bluetoothd: /org/bluez/hci0/dev_{MAC.replace(':', '_')} failed\n".encode()
+
+    record = analyze_upload(log, "dev_AA_BB_CC_DD_EE_FF.log")
+    everything = str(record.result) + record.report_markdown
+
+    assert "AA_BB_CC_DD_EE_FF" not in everything
+    assert "<MAC>" in everything
+
+
+# --- file names: traversal, invisible characters, injection ------------------------
+
+@pytest.mark.parametrize("raw, expected", [
+    ("../../etc/passwd", "passwd"),
+    ("..\\..\\windows\\system32", "system32"),
+    ("/abs/path.log", "path.log"),
+    ("C:\\x\\y.log", "y.log"),
+    ("", "uploaded-log"),
+    (None, "uploaded-log"),
+    ("..", "uploaded-log"),
+    (".", "uploaded-log"),
+    ("....", "uploaded-log"),
+    ("x\x00y.log", "xy.log"),
+])
+def test_file_names_cannot_name_a_path(raw, expected):
+    assert sanitize_filename(raw) == expected
+
+
+@pytest.mark.parametrize("raw", [
+    "log\u202egpj.exe",   # right-to-left override: shows as "log" + reversed text
+    "line1\u2028line2",    # line separator
+    "para\u2029graph",
+    "a\x85b",              # next line
+    "zero\u200bwidth",
+    "\udc80bad.log",       # lone surrogate: cannot be stored as UTF-8
+])
+def test_invisible_and_separator_characters_are_removed_from_file_names(raw):
+    cleaned = sanitize_filename(raw)
+
+    assert all(ch.isprintable() for ch in cleaned)
+    cleaned.encode("utf-8")  # storable
+
+
+def test_file_name_length_is_capped_and_addresses_are_masked():
+    assert len(sanitize_filename("a" * 5000)) == 255
+    assert sanitize_filename(f"{MAC}.log") == "<MAC>.log"
+    assert sanitize_filename("dev_AA_BB_CC_DD_EE_FF.log") == "dev_<MAC>.log"
+
+
+def test_a_hostile_file_name_is_stored_safely_in_both_stores(tmp_path):
+    record = analyze_upload(_sample(), "../../etc/\u202epasswd\udc80.log")
+    sqlite_repo = SqliteAnalysisRepository(tmp_path / "h.db")
+    file_store = FileResultStore(tmp_path / "files")
+
+    sqlite_repo.save(record)
+    file_store.save(record)
+
+    assert sqlite_repo.get(record.analysis_id).result["source"] == record.result["source"]
+    assert file_store.get(record.analysis_id).result["source"] == "passwd.log"
+    assert not (tmp_path.parent / "etc").exists()
+    assert sorted(p.name for p in (tmp_path / "files").iterdir()) == [
+        f"{record.analysis_id}.json"
+    ]
+
+
+# --- report: untrusted text stays inside code spans ---------------------------------
+
+def test_a_source_name_cannot_inject_markdown_or_html_into_the_report():
+    import json
+
+    line = json.dumps({
+        "__REALTIME_TIMESTAMP": "1700000000000000",
+        "PRIORITY": "3",
+        "SYSLOG_IDENTIFIER": "[click](http://evil.example)<img src=x onerror=alert(1)>`tick`",
+        "MESSAGE": "Bluetooth: hci0: command timeout",
+    })
+
+    report = analyze_upload(line.encode(), "j.json").report_markdown
+
+    by_source = next(l for l in report.splitlines() if l.startswith("Entries by source"))
+    assert by_source.count("`") == 2  # one code span; the backtick in the name was neutralised
+    start, end = by_source.index("`"), by_source.rindex("`")
+    assert "[click]" in by_source[start:end] and "<img" in by_source[start:end]
+    assert "[click]" not in by_source[:start] and "<img" not in by_source[:start]
+
+
+# --- resource exhaustion: floods of tiny lines --------------------------------------
+
+def test_a_flood_of_tiny_lines_is_refused_quickly():
+    started = time.monotonic()
+    with pytest.raises(UploadError) as raised:
+        analyze_upload(b"a\n" * (5 * 1024 * 1024 // 2), "flood.log")
+
+    assert raised.value.code == "file_too_large"
+    assert raised.value.details == {"max_lines": Settings().max_lines}
+    assert time.monotonic() - started < 2  # was about 13 s and 700 MB before the limit
+
+
+def test_the_line_limit_is_exact_and_counts_each_line_break_once():
+    settings = dataclasses.replace(Settings(), max_lines=50)
+    line = b"[    1.000000] Bluetooth: hci0: command 0x0c03 tx timeout"
+
+    assert analyze_upload(b"\n".join([line] * 50), "a.log", settings=settings)
+    assert analyze_upload(b"\r\n".join([line] * 50) + b"\r\n", "b.log", settings=settings)
+    with pytest.raises(UploadError):
+        analyze_upload(b"\n".join([line] * 51), "c.log", settings=settings)
+    with pytest.raises(UploadError):
+        analyze_upload(b"\r".join([line] * 51), "d.log", settings=settings)
+
+
+def test_the_line_limit_is_configurable_and_validated():
+    assert Settings.from_env({"BTLA_MAX_LINES": "1000"}).max_lines == 1000
+    for bad in ("0", "-5", "many", "5000001"):
+        with pytest.raises(ConfigError, match="BTLA_MAX_LINES"):
+            Settings.from_env({"BTLA_MAX_LINES": bad})
+
+
+def test_binary_and_non_utf8_uploads_are_still_rejected():
+    for data, code in ((b"abc\x00def\n", "unsupported_file_content"),
+                       (b"\xff\xfe" * 500, "unsupported_file_content"),
+                       (b"   \n\n", "empty_file")):
+        with pytest.raises(UploadError) as raised:
+            analyze_upload(data, "x.log")
+        assert raised.value.code == code
+
+
+# --- the redact=false risk is stated, not silent --------------------------------------
+
+def test_redact_false_adds_an_explicit_warning_and_redact_true_does_not():
+    masked = analyze_upload(_sample(), "a.log").result["warnings"]
+    raw = analyze_upload(_sample(), "a.log", redact=False).result["warnings"]
+
+    assert not [w for w in masked if w["code"] == "unredacted"]
+    (note,) = [w for w in raw if w["code"] == "unredacted"]
+    assert "NOT masked" in note["message"] and "history" in note["message"]
+
+
+# --- databases and files: permissions, injection, error text ------------------------------
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+@pytest.fixture()
+def typical_umask():
+    previous = os.umask(0o022)  # new files would default to 0644
+    yield
+    os.umask(previous)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
+def test_database_folder_file_and_sqlite_sidecars_are_private(tmp_path, typical_umask):
+    repo = SqliteAnalysisRepository(tmp_path / "new" / "a.db")
+    record = analyze_upload(_sample(), "a.log")
+    repo.save(record)
+    reader = sqlite3.connect(repo.path)  # an open reader keeps the -wal and -shm files alive
+    try:
+        reader.execute("SELECT COUNT(*) FROM analyses").fetchall()
+        repo.save(analyze_upload(_sample(), "b.log"))
+        files = {p.name: _mode(p) for p in repo.path.parent.iterdir()}
+    finally:
+        reader.close()
+
+    assert _mode(repo.path.parent) == 0o700
+    assert files["a.db"] == 0o600
+    assert files.get("a.db-wal", 0o600) == 0o600
+    assert files.get("a.db-shm", 0o600) == 0o600
+    assert {"a.db-wal", "a.db-shm"} <= set(files), "the sidecars were not exercised"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
+def test_an_existing_loose_database_file_is_tightened(tmp_path, typical_umask):
+    folder = tmp_path / "loose"
+    folder.mkdir()
+    (folder / "b.db").touch()
+    os.chmod(folder / "b.db", 0o644)
+
+    SqliteAnalysisRepository(folder / "b.db").save(analyze_upload(_sample(), "a.log"))
+
+    assert _mode(folder / "b.db") == 0o600
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
+def test_file_store_files_and_folder_are_private(tmp_path, typical_umask):
+    store = FileResultStore(tmp_path / "fs")
+    record = analyze_upload(_sample(), "a.log")
+    store.save(record)
+
+    assert _mode(tmp_path / "fs") == 0o700
+    assert _mode(tmp_path / "fs" / f"{record.analysis_id}.json") == 0o600
+
+
+@pytest.mark.parametrize("hostile_id", [
+    "' OR 1=1 --", "x'; DROP TABLE analyses; --", "../../etc/passwd", "a" * 32 + "\n", "%" * 32,
+])
+def test_hostile_ids_never_reach_a_query_or_a_path(tmp_path, hostile_id):
+    repo = SqliteAnalysisRepository(tmp_path / "q.db")
+    store = FileResultStore(tmp_path / "files")
+    record = analyze_upload(_sample(), "a.log")
+    repo.save(record)
+    store.save(record)
+
+    for target in (repo, store):
+        assert target.get(hostile_id) is None
+        assert target.delete(hostile_id) is False
+    assert repo.get(record.analysis_id) is not None  # the table survived
+    assert len(list((tmp_path / "files").iterdir())) == 1
+
+
+def test_describe_failure_never_contains_the_exception_message():
+    secret = f"hci0 connected to {MAC} name=Alice's AirPods /home/alice/log.txt"
+
+    try:
+        try:
+            raise ValueError(secret)
+        except ValueError as inner:
+            raise RuntimeError(secret) from inner
+    except RuntimeError as exc:
+        description = errors.describe_failure(exc)
+
+    assert "RuntimeError" in description and "ValueError" in description
+    assert "test_security.py" in description  # where, so it can still be debugged
+    for fragment in ("AA:BB", "Alice", "/home", "hci0"):
+        assert fragment not in description
+
+
+def test_the_generic_error_response_names_nothing_internal():
+    status, body = errors.internal_error_response()
+
+    assert status == 500
+    text = str(body)
+    for fragment in ("Traceback", "sqlite", "/home", ".py", "SELECT"):
+        assert fragment not in text
+
+
+# --- exposure: Host and Origin checks ----------------------------------------------------
+
+async def _ok_app(scope, receive, send):
+    await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
+    await send({"type": "http.response.body", "body": b"ok"})
+
+
+def _guarded(hosts=("localhost", "127.0.0.1", "::1"), origins=("http://localhost:8080",)):
+    return RequestGuardMiddleware(_ok_app, allowed_hosts=hosts, allowed_origins=origins)
+
+
+def _call(method, headers, **kwargs):
+    return call_asgi(_guarded(**kwargs), method=method, path="/api/results", headers=headers)
+
+
+@pytest.mark.parametrize("header, name", [
+    ("localhost:8000", "localhost"), ("LOCALHOST", "localhost"), ("127.0.0.1:8000", "127.0.0.1"),
+    ("[::1]:8000", "::1"), ("[::1]", "::1"), ("::1", "::1"), ("Example.COM:9", "example.com"),
+])
+def test_host_names_are_read_without_port_or_brackets(header, name):
+    assert host_name(header) == name
+
+
+@pytest.mark.parametrize("host", [
+    "localhost", "localhost:8000", "127.0.0.1:8000", "[::1]:8000",
+])
+def test_this_computer_is_always_reachable_by_its_usual_names(host):
+    assert _call("GET", [("host", host)]).status == 200
+
+
+@pytest.mark.parametrize("host", [
+    "evil.example", "evil.example:8000", "localhost.evil.example", "127.0.0.1.evil.example",
+    "192.168.1.5:8000", "0.0.0.0:8000", "",
+])
+def test_dns_rebinding_hosts_are_refused_for_every_method(host):
+    for method in ("GET", "POST", "DELETE", "OPTIONS"):
+        response = _call(method, [("host", host)])
+
+        assert response.status == ERROR_STATUS[CODE_FORBIDDEN] == 403
+        body = response.json()["error"]
+        assert body["code"] == "forbidden" and body["details"] == {"reason": "host"}
+        assert host not in response.body.decode() or host == ""  # nothing is echoed back
+
+
+def test_a_request_without_a_host_header_is_refused():
+    assert _call("GET", []).status == 403
+
+
+def test_any_host_can_be_allowed_explicitly():
+    assert _call("GET", [("host", "my-box.lan")], hosts=("*",)).status == 200
+    assert _call("GET", [("host", "my-box.lan")], hosts=("my-box.lan",)).status == 200
+
+
+@pytest.mark.parametrize("method", ["POST", "DELETE"])
+def test_a_cross_site_write_is_refused_but_reads_and_non_browser_clients_are_not(method):
+    hostile = [("host", "localhost:8000"), ("origin", "http://evil.example")]
+
+    refused = _call(method, hostile)
+    assert refused.status == 403
+    assert refused.json()["error"]["details"] == {"reason": "origin"}
+
+    assert _call("GET", hostile).status == 200  # reading is already blocked by CORS
+    assert _call(method, [("host", "localhost:8000")]).status == 200  # curl, scripts, tests
+    for odd_origin in ("null", "file://", "http://localhost:8000.evil.example"):
+        assert _call(method, [("host", "localhost:8000"), ("origin", odd_origin)]).status == 403
+
+
+@pytest.mark.parametrize("method", ["POST", "DELETE"])
+def test_listed_and_same_origin_writes_are_accepted(method):
+    listed = [("host", "localhost:8000"), ("origin", "http://localhost:8080")]
+    own = [("host", "127.0.0.1:8000"), ("origin", "http://127.0.0.1:8000")]
+
+    assert _call(method, listed).status == 200
+    assert _call(method, own).status == 200
+
+
+def test_origin_matching_helpers():
+    assert origin_allowed("http://a.example", "localhost:1", ["http://a.example/"])
+    assert origin_allowed("HTTP://A.EXAMPLE", "localhost:1", ["http://a.example"])
+    assert origin_allowed("http://localhost:1", "localhost:1", [])
+    assert not origin_allowed("http://localhost:2", "localhost:1", [])
+    assert not origin_allowed("http://x.example", None, [])
+    assert origin_allowed("http://anything", "localhost:1", ["*"])
+    assert not host_allowed(None, ["localhost"]) and host_allowed(None, ["*"])
+
+
+def test_every_response_forbids_framing_and_the_refusal_is_not_cacheable():
+    ok = _call("GET", [("host", "localhost")])
+    refused = _call("GET", [("host", "evil.example")])
+
+    for response in (ok, refused):
+        assert response.headers["x-frame-options"] == "DENY"
+        assert response.headers["content-security-policy"] == "frame-ancestors 'none'"
+        assert response.headers["referrer-policy"] == "no-referrer"
+    assert refused.headers["cache-control"] == "no-store"
+
+
+def test_a_header_the_app_already_set_is_not_duplicated():
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"x-frame-options", b"SAMEORIGIN")]})
+        await send({"type": "http.response.body", "body": b""})
+
+    guarded = RequestGuardMiddleware(app, allowed_hosts=["localhost"], allowed_origins=[])
+    response = call_asgi(guarded, method="GET", path="/", headers=[("host", "localhost")])
+
+    assert response.headers["x-frame-options"] == "SAMEORIGIN"
+
+
+# --- exposure: configuration ----------------------------------------------------------------
+
+def test_default_host_settings_allow_this_computer_only():
+    assert Settings().allowed_hosts == ("localhost", "127.0.0.1", "::1")
+    assert Settings.from_env({}).allowed_hosts == ("localhost", "127.0.0.1", "::1")
+
+
+def test_allowed_hosts_setting_is_parsed_and_validated():
+    parsed = Settings.from_env({"BTLA_ALLOWED_HOSTS": " Box.LAN , [::1],, 10.0.0.5 "}).allowed_hosts
+    assert parsed == ("box.lan", "::1", "10.0.0.5")
+    assert Settings.from_env({"BTLA_ALLOWED_HOSTS": "*"}).allowed_hosts == ("*",)
+    for bad in ("evil.example/path", "a b", "http://x", "x:80"):
+        with pytest.raises(ConfigError, match="BTLA_ALLOWED_HOSTS"):
+            Settings.from_env({"BTLA_ALLOWED_HOSTS": bad})
+
+
+def test_wildcard_cors_is_refused_without_the_explicit_opt_in():
+    with pytest.raises(ConfigError, match="any website"):
+        Settings.from_env({"BTLA_CORS_ORIGINS": "*"})
+
+
+# --- exposure: the launcher ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("host, loopback", [
+    ("127.0.0.1", True), ("localhost", True), ("LOCALHOST", True), ("::1", True), ("[::1]", True),
+    ("127.0.0.5", True),
+    ("0.0.0.0", False), ("::", False), ("", False), ("192.168.1.5", False), ("10.0.0.2", False),
+    ("example.com", False), ("127.0.0.1.evil.example", False),
+])
+def test_loopback_detection(host, loopback):
+    assert launcher.is_loopback_host(host) is loopback
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.5", "example.com"])
+def test_the_launcher_refuses_a_reachable_address_without_allow_remote(host, capsys):
+    assert launcher.main(["--host", host]) == 2
+
+    err = capsys.readouterr().err
+    assert "--allow-remote" in err and "no login" in err
+
+
+def test_allow_remote_opens_the_host_check_for_the_chosen_address_only():
+    settings = Settings()
+
+    specific = launcher.allow_remote_settings(settings, "192.168.1.5", env={})
+    everything = launcher.allow_remote_settings(settings, "0.0.0.0", env={})
+    explicit = launcher.allow_remote_settings(settings, "0.0.0.0", env={"BTLA_ALLOWED_HOSTS": "a.lan"})
+
+    assert specific.allowed_hosts == ("localhost", "127.0.0.1", "::1", "192.168.1.5")
+    assert everything.allowed_hosts == ("*",)
+    assert explicit is settings  # the operator's own list is never overridden
+
+
+def test_the_remote_warning_is_printed_for_every_non_local_address():
+    for host in ("0.0.0.0", "192.168.1.5", "example.com"):
+        assert launcher.startup_lines(host, 8000, api_only=False)[-1].startswith("WARNING")
+    assert not any(l.startswith("WARNING") for l in launcher.startup_lines("127.0.0.1", 8000, False))

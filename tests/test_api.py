@@ -37,7 +37,8 @@ LOG_WITH_MAC = (
 
 def make_client(settings=None, **kwargs):
     app = create_app(settings or Settings(), **kwargs)
-    return TestClient(app, raise_server_exceptions=False)
+    # Requests come from "localhost": the app refuses other Host headers (src/web/guard.py).
+    return TestClient(app, base_url="http://localhost", raise_server_exceptions=False)
 
 
 @pytest.fixture()

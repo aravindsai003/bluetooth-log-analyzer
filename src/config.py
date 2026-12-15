@@ -11,6 +11,9 @@ Variable                 Default     Meaning
 ======================== =========== ==========================================
 BTLA_MAX_UPLOAD_BYTES    5242880     Largest accepted upload (bytes)
 BTLA_MAX_LINE_LENGTH     4096        Longer log lines are truncated
+BTLA_MAX_LINES           200000      Uploads with more lines are rejected (a 5 MiB file of
+                                     one-character lines would otherwise cost ~13 s CPU
+                                     and ~700 MB memory)
 BTLA_MAX_RESULT_ENTRIES  2000        Log entries returned per result (errors and
                                      warnings are kept first)
 BTLA_STORE_MAX_ITEMS     100 / 1000  Results kept (oldest dropped); 1000 when a
@@ -25,6 +28,12 @@ BTLA_STORE_DIR           (none)      Folder of JSON files to keep results in
 BTLA_RULES_FILE          (none)      JSON rules file replacing the built-in rules
 BTLA_CORS_ORIGINS        localhost   Comma-separated browser origins allowed to
                                      call the API, e.g. ``https://app.example``
+BTLA_ALLOW_ANY_ORIGIN    (none)      Set to ``yes`` to let BTLA_CORS_ORIGINS be ``*``
+                                     (any website can then read the API from the
+                                     user's browser; see docs/api-contract.md)
+BTLA_ALLOWED_HOSTS       localhost   Comma-separated host names the API answers to
+                                     (the HTTP ``Host`` header); ``*`` allows any.
+                                     Blocks DNS-rebinding attacks on localhost
 ======================== =========== ==========================================
 """
 
@@ -43,6 +52,7 @@ DEFAULT_DB_PATH = "~/.local/share/bluetooth-log-analyzer/analyses.db"
 DB_DEFAULT_MAX_ITEMS = 1000
 DB_DEFAULT_TTL_SECONDS = 30 * 24 * 3600
 MAX_TTL_SECONDS = 366 * 24 * 3600
+DEFAULT_MAX_LINES = 200_000
 
 DEFAULT_CORS_ORIGINS: Tuple[str, ...] = (
     "http://localhost:3000",
@@ -54,6 +64,12 @@ DEFAULT_CORS_ORIGINS: Tuple[str, ...] = (
 )
 
 _ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(?::\d{1,5})?\Z")
+# Host names (no port) the API answers to unless BTLA_ALLOWED_HOSTS says otherwise: this
+# computer only. A page on another site cannot use these names (DNS rebinding sends its
+# own name in the Host header).
+DEFAULT_ALLOWED_HOSTS: Tuple[str, ...] = ("localhost", "127.0.0.1", "::1")
+_HOST_RE = re.compile(r"^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]|[0-9A-Fa-f:]+)\Z")
+_TRUE_WORDS = frozenset({"1", "yes", "true", "on"})
 
 
 class ConfigError(Exception):
@@ -66,6 +82,7 @@ class Settings:
 
     max_upload_bytes: int = 5 * MIB
     max_line_length: int = 4096
+    max_lines: int = DEFAULT_MAX_LINES
     top_n: int = 5
     max_errors: int = 10
     max_result_entries: int = 2000
@@ -75,6 +92,7 @@ class Settings:
     db_path: Optional[str] = None
     rules_file: Optional[str] = None
     cors_origins: Tuple[str, ...] = DEFAULT_CORS_ORIGINS
+    allowed_hosts: Tuple[str, ...] = DEFAULT_ALLOWED_HOSTS
 
     @classmethod
     def from_env(
@@ -93,7 +111,11 @@ class Settings:
         """
         source = os.environ if env is None else env
         defaults = cls()
-        origins = _parse_origins(source.get("BTLA_CORS_ORIGINS"), defaults.cors_origins)
+        allow_any_origin = (source.get("BTLA_ALLOW_ANY_ORIGIN") or "").strip().lower() in _TRUE_WORDS
+        origins = _parse_origins(
+            source.get("BTLA_CORS_ORIGINS"), defaults.cors_origins, allow_any_origin
+        )
+        hosts = _parse_hosts(source.get("BTLA_ALLOWED_HOSTS"), defaults.allowed_hosts)
         rules_file = (source.get("BTLA_RULES_FILE") or "").strip() or None
         store_dir = (source.get("BTLA_STORE_DIR") or "").strip() or None
         db_path = (source.get("BTLA_DB_PATH") or "").strip() or None
@@ -109,6 +131,7 @@ class Settings:
             max_line_length=_int_setting(
                 source, "BTLA_MAX_LINE_LENGTH", defaults.max_line_length, 128, 65536
             ),
+            max_lines=_int_setting(source, "BTLA_MAX_LINES", defaults.max_lines, 1, 5_000_000),
             top_n=defaults.top_n,
             max_errors=defaults.max_errors,
             max_result_entries=_int_setting(
@@ -124,6 +147,7 @@ class Settings:
             db_path=db_path,
             rules_file=rules_file,
             cors_origins=origins,
+            allowed_hosts=hosts,
         )
 
 
@@ -143,8 +167,16 @@ def _int_setting(
     return value
 
 
-def _parse_origins(raw: Optional[str], default: Tuple[str, ...]) -> Tuple[str, ...]:
-    """Parse a comma-separated origin list ('*' allows every origin)."""
+def _parse_origins(
+    raw: Optional[str], default: Tuple[str, ...], allow_any: bool = False
+) -> Tuple[str, ...]:
+    """Parse a comma-separated origin list.
+
+    ``*`` (every website may call the API from the user's browser) is only
+    accepted when ``allow_any`` is True (``BTLA_ALLOW_ANY_ORIGIN=yes``): the API
+    has no login, so it would let any page the user visits read and delete the
+    saved analyses.
+    """
     if raw is None or not raw.strip():
         return default
     origins: List[str] = []
@@ -152,6 +184,12 @@ def _parse_origins(raw: Optional[str], default: Tuple[str, ...]) -> Tuple[str, .
         origin = part.strip()
         if not origin:
             continue
+        if origin == "*" and not allow_any:
+            raise ConfigError(
+                "BTLA_CORS_ORIGINS: '*' would let any website the user visits read and delete "
+                "the saved analyses (the API has no login). List the origins you trust, or "
+                "set BTLA_ALLOW_ANY_ORIGIN=yes if you really want this"
+            )
         if origin != "*" and not _ORIGIN_RE.match(origin):
             raise ConfigError(
                 f"BTLA_CORS_ORIGINS: {origin!r} is not a valid origin "
@@ -161,6 +199,27 @@ def _parse_origins(raw: Optional[str], default: Tuple[str, ...]) -> Tuple[str, .
     if not origins:
         return default
     return tuple(origins)
+
+
+def _parse_hosts(raw: Optional[str], default: Tuple[str, ...]) -> Tuple[str, ...]:
+    """Parse a comma-separated list of host names ('*' allows every host).
+
+    Names are stored lower-case, without port and without IPv6 brackets.
+    """
+    if raw is None or not raw.strip():
+        return default
+    hosts: List[str] = []
+    for part in raw.split(","):
+        host = part.strip().lower()
+        if not host:
+            continue
+        if host != "*" and not _HOST_RE.match(host):
+            raise ConfigError(
+                f"BTLA_ALLOWED_HOSTS: {host!r} is not a valid host name "
+                "(use a name or IP address without a port, or '*')"
+            )
+        hosts.append(host.strip("[]"))
+    return tuple(hosts) or default
 
 
 def load_configured_rules(settings: Settings) -> Optional[List[Rule]]:

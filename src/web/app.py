@@ -37,6 +37,7 @@ from src.detectors import DEFAULT_RULES, Rule
 from src.service import UploadError, analyze_upload, is_valid_analysis_id
 from src.store import ResultStore, create_store
 from src.web import errors
+from src.web.guard import RequestGuardMiddleware
 from src.web.limits import BodySizeLimitMiddleware
 from src.web.site import SiteMiddleware
 
@@ -55,6 +56,23 @@ def _json(status: int, body: Dict[str, Any], headers: Optional[Dict[str, str]] =
 def _error(response: "errors.Response", headers: Optional[Dict[str, str]] = None) -> JSONResponse:
     status, body = response
     return _json(status, body, headers)
+
+
+def _keep_uploads_in_memory(limit: int) -> None:
+    """Stop the multipart parser from writing uploads to temporary files.
+
+    Starlette keeps an uploaded file in memory only up to 1 MiB and then spills
+    it into an (unnamed) temporary file on disk. A log is analysed from memory
+    anyway and is already capped at ``limit`` bytes, so the spill is raised to
+    that limit: the raw upload then never touches the disk.
+    """
+    from starlette.datastructures import UploadFile as StarletteUploadFile
+    from starlette.formparsers import MultiPartParser
+
+    for owner in (MultiPartParser, StarletteUploadFile):
+        current = getattr(owner, "spool_max_size", None)
+        if current is not None:
+            owner.spool_max_size = max(current, limit)
 
 
 def create_app(
@@ -92,6 +110,7 @@ def create_app(
     rule_count = len(rules) if rules is not None else len(DEFAULT_RULES)
     if store is None:
         store = create_store(settings)
+    _keep_uploads_in_memory(settings.max_upload_bytes + MULTIPART_OVERHEAD_BYTES)
 
     app = FastAPI(
         title="Bluetooth Log Analyzer API",
@@ -114,7 +133,7 @@ def create_app(
 
     @app.exception_handler(Exception)
     async def _unexpected(request: Request, exc: Exception) -> JSONResponse:
-        logger.error("Unhandled error on %s", request.url.path, exc_info=exc)
+        logger.error("Unhandled error on %s: %s", request.url.path, errors.describe_failure(exc))
         return _error(errors.internal_error_response())
 
     # --- endpoints -----------------------------------------------------------
@@ -143,8 +162,8 @@ def create_app(
             store.save(record)
         except UploadError as exc:
             return _error(errors.upload_error_response(exc))
-        except Exception:
-            logger.exception("Analysis failed")
+        except Exception as exc:
+            logger.error("Analysis failed: %s", errors.describe_failure(exc))
             return _error(errors.internal_error_response())
         finally:
             file.file.close()
@@ -164,8 +183,8 @@ def create_app(
             ))
         try:
             page = store.list(limit_value, offset_value)
-        except Exception:
-            logger.exception("Result listing failed")
+        except Exception as exc:
+            logger.error("Result listing failed: %s", errors.describe_failure(exc))
             return _error(errors.internal_error_response())
         return _json(200, list_body(page, limit_value, offset_value))
 
@@ -173,8 +192,8 @@ def create_app(
     def get_result(analysis_id: str) -> JSONResponse:
         try:
             record = store.get(analysis_id) if is_valid_analysis_id(analysis_id) else None
-        except Exception:
-            logger.exception("Result lookup failed")
+        except Exception as exc:
+            logger.error("Result lookup failed: %s", errors.describe_failure(exc))
             return _error(errors.internal_error_response())
         if record is None:
             return _error(errors.not_found_response())
@@ -184,8 +203,8 @@ def create_app(
     def get_report(analysis_id: str) -> Response:
         try:
             record = store.get(analysis_id) if is_valid_analysis_id(analysis_id) else None
-        except Exception:
-            logger.exception("Report lookup failed")
+        except Exception as exc:
+            logger.error("Report lookup failed: %s", errors.describe_failure(exc))
             return _error(errors.internal_error_response())
         if record is None:
             return _error(errors.not_found_response())
@@ -203,8 +222,8 @@ def create_app(
     def delete_result(analysis_id: str) -> Response:
         try:
             deleted = store.delete(analysis_id) if is_valid_analysis_id(analysis_id) else False
-        except Exception:
-            logger.exception("Result deletion failed")
+        except Exception as exc:
+            logger.error("Result deletion failed: %s", errors.describe_failure(exc))
             return _error(errors.internal_error_response())
         if not deleted:
             return _error(errors.not_found_response())
@@ -226,6 +245,12 @@ def create_app(
         allow_credentials=False,
     )
     if web_dir is not None:
-        # Outermost: /api/... goes straight to the API above, other paths to the files.
+        # /api/... goes straight to the API above, other paths to the files.
         app.add_middleware(SiteMiddleware, web_dir=web_dir)
+    # Outermost: wrong Host or cross-site writes are refused before anything else runs.
+    app.add_middleware(
+        RequestGuardMiddleware,
+        allowed_hosts=settings.allowed_hosts,
+        allowed_origins=settings.cors_origins,
+    )
     return app
