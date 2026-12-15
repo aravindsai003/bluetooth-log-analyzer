@@ -51,6 +51,7 @@ MiB = 1024 * 1024
 
 results = []
 simulated = []  # checks that use a simulated (route-faked) response, for the summary
+skipped = []  # checks that could not run (for example the backend lacks an endpoint), reported honestly, never counted as passed
 deviations = []  # real backend behaviour that differs from docs/api-contract.md (reported, not patched around)
 
 
@@ -123,7 +124,7 @@ STRAY_JS = """() => {
 def no_stray_text(S, p, label):
     """No page may show JavaScript leftovers (null, undefined, NaN, nullnull...) as a visible text node."""
     bad = []
-    for route in ("dashboard", "upload", "results", "diagnostics", "charts", "reports"):
+    for route in ("dashboard", "upload", "history", "results", "diagnostics", "charts", "reports"):
         p.go(route)
         p.page.wait_for_timeout(300)
         if p.page.evaluate(STRAY_JS):
@@ -143,11 +144,11 @@ def run_mock(browser, tmp):
     p = Page(browser, APP)
     pg = p.page
     check(S, "page loads with correct title", "Bluetooth Log Analyzer" in pg.title())
-    check(S, "sidebar has 6 navigation links", pg.locator("#nav .nav-link").count() == 6)
+    check(S, "sidebar has 7 navigation links, History between Upload and Log entries", pg.locator("#nav .nav-link").all_inner_texts() == ["Dashboard", "Upload log", "History", "Log entries", "Diagnostics", "Statistics", "Reports"])
     check(S, "desktop: Menu button hidden, sidebar visible", not pg.locator("#menu-btn").is_visible() and pg.locator("#sidebar").is_visible())
     check(S, "mock banner is visible", pg.locator("#mode-banner").is_visible() and "MOCK MODE" in pg.locator("#mode-banner").inner_text())
     check(S, "dashboard shows empty state, no invented numbers", pg.locator(".state-empty").is_visible() and pg.locator(".stat-card").count() == 0)
-    titles = {"dashboard": "Dashboard", "upload": "Upload log", "results": "Log entries", "diagnostics": "Bluetooth diagnostics", "charts": "Statistics", "reports": "Reports"}
+    titles = {"dashboard": "Dashboard", "upload": "Upload log", "history": "Analysis history", "results": "Log entries", "diagnostics": "Bluetooth diagnostics", "charts": "Statistics", "reports": "Reports"}
     ok = True
     for route, title in titles.items():
         p.go(route)
@@ -324,6 +325,388 @@ def run_mock(browser, tmp):
     s.page.click("#settings-btn")
     check(S, "settings dialog opens", s.page.locator("#settings[open]").count() == 1)
     s.close()
+
+
+# ================================================================== HISTORY (mock)
+
+def cells(row):
+    return [t.strip() for t in row.locator("td").all_inner_texts()]
+
+
+def run_mock_history(browser, tmp):
+    """History page in mock mode: recorded samples, labelled MOCK, deletion is simulated only."""
+    S = "MOCK/history"
+    index = json.loads((WEB / "mock" / "index.json").read_text())
+    samples = {name: fixture(name) for name in index["fixtures"]}
+    p = Page(browser, APP)
+    pg = p.page
+    seen = []
+    pg.on("request", lambda r: seen.append((r.method, r.url)))
+
+    # loading state (the recorded files are delayed in the browser so it can be observed)
+    pg.evaluate("() => { window.__fetch = window.fetch; window.fetch = (u, ...a) => String(u).includes('/mock/mock-') ? new Promise((r) => setTimeout(r, 700)).then(() => window.__fetch(u, ...a)) : window.__fetch(u, ...a); }")
+    p.go("history")
+    check(S, "loading state is shown while the list loads", pg.locator("#history .state-loading").is_visible())
+    pg.wait_for_selector("#history-table")
+    pg.evaluate("() => { window.fetch = window.__fetch; }")
+
+    check(S, "title and MOCK labelling: badge and note say nothing is real", pg.locator("h1.view-title").inner_text() == "Analysis history"
+          and pg.locator("#history .badge.origin-mock").is_visible() and "MOCK DATA" in pg.locator("#history-mock-note").inner_text()
+          and "changes nothing on any backend" in pg.locator("#history-mock-note").inner_text())
+    check(S, "one row per recorded sample", pg.locator("#history-table tbody tr").count() == len(samples), str(pg.locator("#history-table tbody tr").count()))
+    check(S, "range text and no pager for a short list", f"Showing 1–{len(samples)} of {len(samples)}" == pg.locator("#history-range").inner_text() and pg.locator("#history .pager").count() == 0)
+    ok = True
+    detail = ""
+    for f in samples.values():
+        c = cells(pg.locator(f'tr[data-id="{f["analysis_id"]}"]'))
+        want = [f["source"], None, str(f["total_entries"]), str(f["severity_counts"]["ERROR"]), str(f["severity_counts"]["WARNING"]), str(f["finding_count"]), "MACs masked" if f["redacted"] else "MACs NOT masked"]
+        good = len(c) == 8 and all(w is None or w == got for w, got in zip(want, c))
+        ok &= good
+        detail += "" if good else f" {f['source']}: {c}"
+    check(S, "each row shows file, entries, errors, warnings, findings and masking from the recorded result", ok, detail)
+    check(S, "each row has Open, Download report and Delete", all(pg.locator(f'tr[data-id="{f["analysis_id"]}"] [data-action]').count() == 3 for f in samples.values()))
+
+    # open
+    fd = fixture("mock-dmesg")
+    pg.locator(f'tr[data-id="{fd["analysis_id"]}"] [data-action=open]').click()
+    pg.wait_for_selector("[data-route=dashboard].is-active")
+    pg.wait_for_selector(".stat-card")
+    check(S, "Open goes to the dashboard with that analysis (counts equal the recorded result)",
+          (stat(p, "Entries analysed"), stat(p, "Errors"), stat(p, "Warnings"), stat(p, "Detected issues")) == (fd["total_entries"], fd["severity_counts"]["ERROR"], fd["severity_counts"]["WARNING"], fd["finding_count"])
+          and p.last_id() == fd["analysis_id"] and pg.locator(".badge.origin-mock").first.is_visible())
+
+    # download
+    p.go("history")
+    pg.wait_for_selector("#history-table")
+    fj = fixture("mock-journal-json")
+    report_text = (WEB / "mock" / index["fixtures"]["mock-journal-json"]["report_file"]).read_text()
+    with pg.expect_download() as d:
+        pg.locator(f'tr[data-id="{fj["analysis_id"]}"] [data-action=download]').click()
+    content = Path(d.value.path()).read_text()
+    check(S, "Download report: MOCK-marked name and content, notice says so",
+          d.value.suggested_filename == f"bluetooth-report-{fj['analysis_id'][:8]}-MOCK.md" and content.startswith("> MOCK DATA") and report_text in content
+          and "Report downloaded" in pg.locator("#history-notice").inner_text(), d.value.suggested_filename)
+
+    # delete: inline confirmation, cancel, confirm
+    before = pg.locator("#history-table tbody tr").count()
+    row = pg.locator(f'tr[data-id="{fd["analysis_id"]}"]')
+    row.locator("[data-action=delete]").click()
+    check(S, "Delete asks for inline confirmation first and nothing is deleted yet", row.locator(".confirm-row").is_visible() and "Delete this analysis?" in row.locator(".confirm-row").inner_text()
+          and pg.locator("#history-table tbody tr").count() == before and not any(m != "GET" for m, _ in seen))
+    row.locator("[data-action=cancel-delete]").click()
+    check(S, "Cancel keeps the row and restores its actions", row.locator(".confirm-row").count() == 0 and row.locator("[data-action=open]").is_visible() and pg.locator("#history-table tbody tr").count() == before)
+    row.locator("[data-action=delete]").click()
+    row.locator("[data-action=confirm-delete]").click()
+    pg.wait_for_selector("#history-notice")
+    note = pg.locator("#history-notice").inner_text()
+    check(S, "confirmed mock delete: simulated notice, row gone, list refreshed",
+          "MOCK" in note and "Nothing on the backend was changed" in note and pg.locator(f'tr[data-id="{fd["analysis_id"]}"]').count() == 0
+          and pg.locator("#history-table tbody tr").count() == before - 1 and "Showing" in pg.locator("#history-range").inner_text(), note)
+    check(S, "mock delete sends nothing but GETs of recorded files (no /api/ call, no DELETE)", not [r for r in seen if r[0] != "GET" or "/api/" in r[1]], str([r for r in seen if r[0] != "GET" or "/api/" in r[1]]))
+    p.go("dashboard")
+    check(S, "deleting the open analysis closes it: dashboard is empty again and it is forgotten",
+          pg.locator(".state-empty").is_visible() and pg.evaluate("localStorage.getItem('bla.lastAnalysis')") is None)
+
+    # empty state after deleting everything
+    p.go("history")
+    pg.wait_for_selector("#history-table")
+    while True:
+        n = pg.locator("#history-table tbody tr").count()
+        if not n:
+            break
+        pg.locator("#history-table tbody tr").first.locator("[data-action=delete]").click()
+        pg.locator("#history-table tbody tr").first.locator("[data-action=confirm-delete]").click()
+        pg.wait_for_function(f"(document.querySelector('#history-table')?.querySelectorAll('tbody tr').length ?? 0) < {n}")
+        pg.wait_for_selector("#history-table, #history .state-empty")
+    check(S, "empty state when nothing is left", pg.locator("#history .state-empty").is_visible() and "No saved analyses yet" in pg.locator("#history .state-empty").inner_text()
+          and pg.locator("#history .state-empty a[href='#/upload']").is_visible())
+    pg.reload(); pg.wait_for_selector("html[data-ready=true]"); p.go("history"); pg.wait_for_selector("#history-table")
+    check(S, "mock deletions last only for the page session (a reload brings the samples back)", pg.locator("#history-table tbody tr").count() == len(samples))
+    no_stray_text(S, p, "history page")
+
+    # error state and Retry
+    pg.evaluate("() => { window.__fetch = window.fetch; window.fetch = () => Promise.reject(new TypeError('offline')); }")
+    p.go("results"); p.go("history")
+    pg.wait_for_selector("#history .state-error")
+    check(S, "error state shows a message and Retry", pg.locator("#history-retry").is_visible() and pg.locator("#history .state-error h3").inner_text() != "")
+    pg.evaluate("() => { window.fetch = window.__fetch; }")
+    pg.click("#history-retry")
+    pg.wait_for_selector("#history-table")
+    check(S, "Retry recovers the list", pg.locator("#history-table tbody tr").count() == len(samples))
+    check(S, "no page errors", not p.errors, "; ".join(p.errors))
+    p.close()
+
+    # the upload workflow is unchanged and now also links to History
+    u = Page(browser, APP)
+    u.upload(tmp / "my_large_log.txt")
+    fl = fixture("mock-large")
+    u.page.wait_for_selector("#view-history")
+    check(S, "upload still ends with the success box (dashboard / diagnostics / entries links) plus a View history link",
+          all(u.page.locator(f"#upload-success a[href='#/{r}']").count() == 1 for r in ("dashboard", "diagnostics", "results", "history")))
+    u.page.click("#view-history")
+    u.page.wait_for_selector("#history-table")
+    check(S, "View history opens the list", u.page.locator("h1.view-title").inner_text() == "Analysis history" and u.page.locator(f'tr[data-id="{fl["analysis_id"]}"]').count() == 1)
+    u.go("dashboard")
+    check(S, "the analysis from the upload is still the current one", stat(u, "Entries analysed") == fl["total_entries"])
+    u.close()
+
+
+# ============================================================ HISTORY UI (simulated)
+
+def fake_item(i):
+    aid = f"{i:032x}"
+    return {"analysis_id": aid, "source": f"fake_{i:03d}.log", "generated_at": "2026-12-15T05:00:00Z", "expires_at": "2026-12-15T06:00:00Z",
+            "redacted": i % 2 == 0, "total_entries": 10 + i, "severity_counts": {"ERROR": i % 5, "WARNING": i % 3, "INFO": 7}, "finding_count": i % 4,
+            "report": {"available": True, "filename": f"bluetooth-report-{aid[:8]}.md", "url": f"/api/results/{aid}/report"}}
+
+
+def run_history_ui_simulated(browser, api):
+    """History page logic in live mode with the history endpoints FAKED by the test (route interception).
+    Proves the page's paging, delete outcomes and error states; it says nothing about the real backend."""
+    S = "LIVE-BACKEND/history-ui [simulated]"
+    simulated.append("history UI: paging (120 fake items), delete 204/404/500, list errors, an empty list and an expired Open, driven by route-faked GET /api/results and DELETE /api/results/{id}")
+    cors = {"access-control-allow-origin": APP, "access-control-allow-methods": "GET, POST, DELETE, OPTIONS", "access-control-allow-headers": "Content-Type, Accept"}
+    envelope = lambda code, msg: json.dumps({"error": {"code": code, "message": msg, "details": {}}})
+    fake = {"items": [fake_item(i) for i in range(1, 121)], "list_status": 200, "empty": False}
+    delete_mode = {}  # id -> 204 | 404 | 500
+    open_404 = set()
+    log = []
+
+    def handler(route, request):
+        url = request.url
+        path = url.split("?")[0]
+        if request.method == "OPTIONS":
+            return route.fulfill(status=204, headers=cors)
+        if request.method == "GET" and path.endswith("/api/results"):
+            q = dict(kv.split("=") for kv in url.split("?")[1].split("&"))
+            log.append(("GET", int(q["limit"]), int(q["offset"])))
+            if fake["list_status"] != 200:
+                code = "internal_error" if fake["list_status"] == 500 else "not_found"
+                return route.fulfill(status=fake["list_status"], headers={**cors, "content-type": "application/json"}, body=envelope(code, "An unexpected error occurred." if code == "internal_error" else "Not found."))
+            items = [] if fake["empty"] else fake["items"]
+            lim, off = int(q["limit"]), int(q["offset"])
+            return route.fulfill(status=200, headers={**cors, "content-type": "application/json"}, body=json.dumps({"items": items[off:off + lim], "total": len(items), "limit": lim, "offset": off}))
+        m = re.search(r"/api/results/([0-9a-f]{32})$", path)
+        if m and request.method == "DELETE":
+            aid = m.group(1)
+            mode = delete_mode.get(aid, 204)
+            log.append(("DELETE", aid, mode))
+            if mode == 204:
+                fake["items"] = [i for i in fake["items"] if i["analysis_id"] != aid]
+                return route.fulfill(status=204, headers=cors)
+            return route.fulfill(status=mode, headers={**cors, "content-type": "application/json"},
+                                 body=envelope("not_found" if mode == 404 else "internal_error", "No analysis with this ID exists." if mode == 404 else "An unexpected error occurred."))
+        if m and request.method == "GET" and m.group(1) in open_404:
+            return route.fulfill(status=404, headers={**cors, "content-type": "application/json"}, body=envelope("not_found", "No analysis with this ID exists. It may have expired."))
+        return route.continue_()
+
+    p = Page(browser, APP, f"?mode=live&api={api}")
+    pg = p.page
+    pg.route(re.compile(r"/api/results"), handler)
+
+    def hist():
+        p.go("history")
+        pg.wait_for_selector("#history-table, #history .state-error, #history .state-empty")
+
+    hist()
+    check(S, "first page requests limit=50&offset=0 and shows 50 rows labelled LIVE", log[0] == ("GET", 50, 0) and pg.locator("#history-table tbody tr").count() == 50
+          and pg.locator("#history .badge.origin-live").is_visible() and pg.locator("#history-mock-note").count() == 0)
+    check(S, "range, page counter and button states on page 1", pg.locator("#history-range").inner_text() == "Showing 1–50 of 120" and pg.locator("#history-page").inner_text() == "Page 1 of 3"
+          and pg.locator("#history-prev").is_disabled() and pg.locator("#history-next").is_enabled())
+    c = cells(pg.locator('tr[data-id="%032x"]' % 7))
+    check(S, "row shows file, entries, errors, warnings, findings and masking from the item", c[:7] == ["fake_007.log", c[1], "17", "2", "1", "3", "MACs NOT masked"] and "Expires" in c[1], str(c))
+    pg.click("#history-next"); pg.wait_for_selector("tr[data-id='%032x']" % 51)
+    check(S, "Next requests offset=50", log[-1] == ("GET", 50, 50) and pg.locator("#history-range").inner_text() == "Showing 51–100 of 120" and pg.locator("#history-page").inner_text() == "Page 2 of 3")
+    pg.click("#history-next"); pg.wait_for_selector("tr[data-id='%032x']" % 101)
+    check(S, "last page: 20 rows, Next disabled", pg.locator("#history-table tbody tr").count() == 20 and pg.locator("#history-next").is_disabled() and pg.locator("#history-range").inner_text() == "Showing 101–120 of 120")
+    pg.click("#history-prev"); pg.wait_for_selector("tr[data-id='%032x']" % 51)
+    check(S, "Previous goes back one page", log[-1] == ("GET", 50, 50))
+
+    # delete outcomes (on page 2)
+    def delete_row(i):
+        row = pg.locator('tr[data-id="%032x"]' % i)
+        row.locator("[data-action=delete]").click()
+        row.locator("[data-action=confirm-delete]").click()
+        # done when the confirm row is gone and the (reloaded) table is back
+        pg.wait_for_function("!document.querySelector('.confirm-row') && document.querySelector('#history-table')")
+
+    lists_before = len([e for e in log if e[0] == "GET"])
+    delete_row(60)
+    note = pg.locator("#history-notice").inner_text()
+    check(S, "204: success notice, DELETE sent to /api/results/{id}, list reloaded without the row and with the new total",
+          ("DELETE", "%032x" % 60, 204) in log and note == 'Deleted "fake_060.log".' and pg.locator('tr[data-id="%032x"]' % 60).count() == 0
+          and pg.locator("#history-range").inner_text() == "Showing 51–100 of 119" and len([e for e in log if e[0] == "GET"]) == lists_before + 1, note)
+    check(S, "success notice is not the MOCK wording", "MOCK" not in note)
+
+    delete_mode["%032x" % 0x3d] = 404
+    delete_row(0x3d)
+    note = pg.locator("#history-notice").inner_text()
+    check(S, "404: 'already deleted or expired' notice (not an error) and the list is refreshed", "already deleted or has expired" in note and "refreshed" in note and pg.locator("#history-notice.notice-warn").count() == 1, note)
+
+    delete_mode["%032x" % 0x3e] = 500
+    delete_row(0x3e)
+    note = pg.locator("#history-notice").inner_text()
+    check(S, "500: error notice with the backend's message, the row stays", "Could not delete" in note and "An unexpected error occurred." in note and pg.locator("#history-notice.notice-error").count() == 1
+          and pg.locator('tr[data-id="%032x"]' % 0x3e).count() == 1, note)
+
+    # open of something that expired behind our back
+    aid = "%032x" % 0x40
+    open_404.add(aid)
+    pg.locator(f'tr[data-id="{aid}"] [data-action=open]').click()
+    pg.wait_for_function("document.querySelector('#history-notice')?.innerText.includes('expired')")
+    check(S, "Open on an expired analysis: 'expired' notice, stays on History, list refreshed", "expired" in pg.locator("#history-notice").inner_text()
+          and pg.evaluate("location.hash") == "#/history" and pg.locator("#history-table").is_visible())
+
+    # deleting the only row of the last page steps back to the previous page
+    pg.evaluate("location.hash = '#/results'"); hist()
+    fake["items"] = fake["items"][:51]  # 51 items: page 2 holds one row
+    pg.click("#history-refresh"); pg.wait_for_selector("#history-table")
+    # the page the user was on (offset 50) is kept when they leave and come back
+    check(S, "page 2 holds the single remaining row", pg.locator("#history-table tbody tr").count() == 1 and pg.locator("#history-range").inner_text().startswith("Showing 51–51 of 51"))
+    only = pg.locator("#history-table tbody tr").first.get_attribute("data-id")
+    delete_row(int(only, 16))
+    pg.wait_for_selector("#history-table")
+    check(S, "deleting the last row of the last page shows the previous page, not an empty one", pg.locator("#history-table tbody tr").count() == 50 and pg.locator("#history-range").inner_text() == "Showing 1–50 of 50"
+          and pg.locator("#history .pager").count() == 0)
+
+    # empty / error states
+    fake["empty"] = True
+    pg.click("#history-refresh"); pg.wait_for_selector("#history .state-empty")
+    check(S, "empty list: empty state with an Upload link", "No saved analyses yet" in pg.locator("#history .state-empty").inner_text() and pg.locator("#history-range").inner_text() == "Nothing saved")
+    fake["empty"] = False
+    fake["list_status"] = 500
+    pg.click("#history-refresh"); pg.wait_for_selector("#history .state-error")
+    check(S, "list 500: error state with the backend's message and Retry", "An unexpected error occurred." in pg.locator("#history .state-error").inner_text() and pg.locator("#history-retry").is_visible())
+    fake["list_status"] = 200
+    pg.click("#history-retry"); pg.wait_for_selector("#history-table")
+    check(S, "Retry recovers", pg.locator("#history-table tbody tr").count() > 0)
+    fake["list_status"] = 404
+    pg.click("#history-refresh"); pg.wait_for_selector("#history .state-error")
+    check(S, "backend without history (404 on the list): clear 'not available' message", "History is not available" in pg.locator("#history .state-error").inner_text() and "does not offer analysis history" in pg.locator("#history .state-error").inner_text())
+    fake["list_status"] = 200
+    no_stray_text(S, p, "history with fake items")
+    check(S, "no page errors", not [e for e in p.errors if "Failed to load resource" not in e], "; ".join(p.errors))
+    p.close()
+
+
+# ======================================================== HISTORY (real backend)
+
+def run_live_history(browser, api, tmp):
+    """History against the REAL backend. Skipped, and reported as skipped, when the backend has no history endpoint."""
+    S = "LIVE-BACKEND/history"
+    st, hd, body = http("GET", f"{api}/api/results?limit=1&offset=0")
+    if st in (404, 405):
+        skipped.append(f"{S}: the backend at {api} answers HTTP {st} to GET /api/results, so it has no history API yet. Nothing in this group ran against a real history endpoint.")
+        print(f"  SKIP  [{S}] backend has no GET /api/results (HTTP {st})")
+        return
+    created = []
+
+    def make(name, data):
+        st_, _, b = post_log(api, data, name)
+        assert st_ == 201, (st_, b[:200])
+        r = json.loads(b)
+        created.append(r["analysis_id"])
+        return r
+
+    a = make("history_dmesg.log", (SAMPLES / "dmesg_sample.log").read_bytes())
+    b = make("history_journal.log", (SAMPLES / "journal_sample.log").read_bytes())
+    st, hd, body = http("GET", f"{api}/api/results?limit=50&offset=0")
+    data = json.loads(body) if st == 200 else {}
+    check(S, "GET /api/results -> 200 JSON {items, total, limit, offset}", st == 200 and set(data) >= {"items", "total", "limit", "offset"} and hd.get("content-type", "").startswith("application/json"), f"HTTP {st} {body[:200]!r}")
+    item = next((i for i in data.get("items", []) if i["analysis_id"] == a["analysis_id"]), None)
+    check(S, "the analysis just made is listed", item is not None)
+    if item:
+        keys = {"analysis_id", "source", "generated_at", "expires_at", "redacted", "total_entries", "severity_counts", "finding_count", "report"}
+        check(S, "item has the agreed fields", keys <= set(item), str(sorted(set(item) ^ keys)))
+        check(S, "item values equal the POST /api/analyze result", all(item[k] == a[k] for k in ("source", "generated_at", "redacted", "total_entries", "severity_counts", "finding_count", "report")))
+        check(S, "expires_at is an ISO timestamp after generated_at", isinstance(item["expires_at"], str) and item["expires_at"] > item["generated_at"], str(item["expires_at"]))
+    check(S, "total counts the stored analyses", data.get("total", 0) >= 2 and data.get("limit") == 50 and data.get("offset") == 0)
+    one = json.loads(http("GET", f"{api}/api/results?limit=1&offset=0")[2])
+    two = json.loads(http("GET", f"{api}/api/results?limit=1&offset=1")[2])
+    check(S, "limit and offset page through the list", len(one["items"]) == 1 and len(two["items"]) == 1 and one["items"][0]["analysis_id"] != two["items"][0]["analysis_id"] and (one["limit"], two["offset"]) == (1, 1))
+
+    # DELETE contract on a throwaway analysis
+    t = make("history_throwaway.log", b"Dec 09 06:40:01 host bluetoothd[1]: x\n")
+    st, hd, body = http("DELETE", f"{api}/api/results/{t['analysis_id']}")
+    check(S, "DELETE /api/results/{id} -> 204 with no body", st == 204 and body == b"", f"HTTP {st} {body[:100]!r}")
+    st1, _, b1 = http("GET", f"{api}/api/results/{t['analysis_id']}")
+    st2, _, _ = http("GET", f"{api}/api/results/{t['analysis_id']}/report")
+    st3, _, b3 = http("DELETE", f"{api}/api/results/{t['analysis_id']}")
+    check(S, "after delete: result, report and a second DELETE are 404 not_found", (st1, st2, st3) == (404, 404, 404) and json.loads(b3)["error"]["code"] == "not_found", f"{st1} {st2} {st3} {b3[:150]!r}")
+    ids = [i["analysis_id"] for i in json.loads(http("GET", f"{api}/api/results?limit=100&offset=0")[2])["items"]]
+    check(S, "a deleted analysis is no longer listed", t["analysis_id"] not in ids)
+    st, hd, _ = http("OPTIONS", f"{api}/api/results/{a['analysis_id']}", headers={"Origin": APP, "Access-Control-Request-Method": "DELETE"})
+    allowed = hd.get("access-control-allow-methods", "")
+    check(S, "CORS preflight from the app origin allows DELETE (needed when the app is served from another origin)", st in (200, 204) and "DELETE" in allowed.upper() and hd.get("access-control-allow-origin") in (APP, "*"), f"HTTP {st} allow-methods={allowed!r} allow-origin={hd.get('access-control-allow-origin')!r}")
+
+    # UI against the real backend
+    p = Page(browser, APP, f"?mode=live&api={api}")
+    pg = p.page
+    methods = []
+    pg.on("request", lambda r: methods.append((r.method, r.url)) if "/api/results" in r.url and r.method != "GET" else None)
+    p.go("history")
+    pg.wait_for_selector("#history-table")
+    check(S, "UI: LIVE badge, no MOCK note", pg.locator("#history .badge.origin-live").is_visible() and pg.locator("#history-mock-note").count() == 0)
+    row = pg.locator(f'tr[data-id="{a["analysis_id"]}"]')
+    c = cells(row)
+    check(S, "UI: row equals the real result (file, entries, errors, warnings, findings, masking)",
+          c[0] == a["source"] and c[2:7] == [str(a["total_entries"]), str(a["severity_counts"]["ERROR"]), str(a["severity_counts"]["WARNING"]), str(a["finding_count"]), "MACs masked" if a["redacted"] else "MACs NOT masked"], str(c))
+    check(S, "UI: expiry is shown from expires_at", "Expires" in c[1], c[1])
+    row.locator("[data-action=open]").click()
+    pg.wait_for_selector("[data-route=dashboard].is-active"); pg.wait_for_selector(".stat-card")
+    check(S, "UI: Open shows the same numbers as GET /api/results/{id}", (stat(p, "Entries analysed"), stat(p, "Errors"), stat(p, "Warnings"), stat(p, "Detected issues"))
+          == (a["total_entries"], a["severity_counts"]["ERROR"], a["severity_counts"]["WARNING"], a["finding_count"]) and "LIVE" in pg.locator("#status").inner_text())
+    p.go("history"); pg.wait_for_selector("#history-table")
+    report_body = http("GET", f"{api}/api/results/{a['analysis_id']}/report")[2].decode()
+    with pg.expect_download() as d:
+        pg.locator(f'tr[data-id="{a["analysis_id"]}"] [data-action=download]').click()
+    check(S, "UI: Download report saves the backend's report under the backend's file name (no MOCK marking)",
+          d.value.suggested_filename == a["report"]["filename"] and Path(d.value.path()).read_text() == report_body and "MOCK" not in d.value.suggested_filename, d.value.suggested_filename)
+    row = pg.locator(f'tr[data-id="{a["analysis_id"]}"]')
+    row.locator("[data-action=delete]").click()
+    check(S, "UI: Delete asks first; nothing sent yet", row.locator(".confirm-row").is_visible() and not methods and http("GET", f"{api}/api/results/{a['analysis_id']}")[0] == 200)
+    row.locator("[data-action=cancel-delete]").click()
+    row.locator("[data-action=delete]").click()
+    row.locator("[data-action=confirm-delete]").click()
+    pg.wait_for_selector("#history-notice")
+    check(S, "UI: confirmed delete sends DELETE /api/results/{id}, shows success, row gone", methods == [("DELETE", f"{api}/api/results/{a['analysis_id']}")] and "Deleted" in pg.locator("#history-notice").inner_text()
+          and "MOCK" not in pg.locator("#history-notice").inner_text() and pg.locator(f'tr[data-id="{a["analysis_id"]}"]').count() == 0, str(methods))
+    check(S, "UI: the backend really deleted it (GET result and report are 404)", http("GET", f"{api}/api/results/{a['analysis_id']}")[0] == 404 and http("GET", f"{api}/api/results/{a['analysis_id']}/report")[0] == 404)
+    p.go("dashboard")
+    check(S, "UI: deleting the open analysis closes it", pg.locator(".state-empty").is_visible() and pg.evaluate("localStorage.getItem('bla.lastAnalysis')") is None)
+
+    # expired behind the UI's back (real 404)
+    p.go("history"); pg.wait_for_selector("#history-table")
+    http("DELETE", f"{api}/api/results/{b['analysis_id']}")
+    pg.locator(f'tr[data-id="{b["analysis_id"]}"] [data-action=open]').click()
+    pg.wait_for_selector("#history-notice")
+    check(S, "UI: Open on an analysis the backend no longer has: expired notice, list refreshed (real 404)", "expired" in pg.locator("#history-notice").inner_text()
+          and pg.locator(f'tr[data-id="{b["analysis_id"]}"]').count() == 0)
+
+    # real pagination
+    total = json.loads(http("GET", f"{api}/api/results?limit=1&offset=0")[2])["total"]
+    cap = json.loads(http("GET", f"{api}/api/health")[2])["limits"]["max_stored_results"]
+    need = 52 - total
+    if need > 0 and 52 <= cap:
+        for i in range(need):
+            make(f"history_page_{i:02d}.log", b"Dec 09 06:40:01 host bluetoothd[1]: x\n")
+    total = json.loads(http("GET", f"{api}/api/results?limit=1&offset=0")[2])["total"]
+    if total > 50:
+        pg.click("#history-refresh"); pg.wait_for_selector("#history-table")
+        reqs = []
+        pg.on("request", lambda r: reqs.append(r.url) if "/api/results?" in r.url else None)
+        check(S, "UI: more than 50 analyses show a pager", pg.locator("#history-range").inner_text() == f"Showing 1–50 of {total}" and pg.locator("#history-next").is_enabled() and pg.locator("#history-prev").is_disabled())
+        pg.click("#history-next"); pg.wait_for_function("document.querySelector('#history-range')?.innerText.startsWith('Showing 51')")
+        check(S, "UI: Next requests offset=50 from the real backend", any(u.endswith("limit=50&offset=50") for u in reqs) and pg.locator("#history-table tbody tr").count() == min(50, total - 50), str(reqs))
+        pg.click("#history-prev"); pg.wait_for_function("document.querySelector('#history-range')?.innerText.startsWith('Showing 1')")
+        check(S, "UI: Previous returns to the first page", pg.locator("#history-table tbody tr").count() == 50)
+    else:
+        skipped.append(f"{S}: real pagination not run (only {total} stored analyses and max_stored_results={cap} is below 51)")
+    no_stray_text(S, p, "history against the real backend")
+    check(S, "UI: no page errors", not [e for e in p.errors if "Failed to load resource" not in e], "; ".join(p.errors))
+    p.close()
+    for aid in created:  # leave the backend as we found it
+        http("DELETE", f"{api}/api/results/{aid}")
 
 
 # ====================================================================== LIVE-BACKEND
@@ -652,6 +1035,7 @@ def main():
             if not args.skip_mock:
                 print("\n== [MOCK] recorded real backend output, no backend running ==")
                 run_mock(browser, tmp)
+                run_mock_history(browser, tmp)
 
             if not args.skip_live:
                 if args.live_url:
@@ -671,6 +1055,8 @@ def main():
                 if not wait_http(f"{api}/api/health"):
                     raise SystemExit(f"no backend answering at {api}/api/health")
                 run_live(browser, api, tmp)
+                run_history_ui_simulated(browser, api)
+                run_live_history(browser, api, tmp)
             browser.close()
     finally:
         for proc in procs:
@@ -687,6 +1073,10 @@ def main():
     if simulated:
         print("Simulated (route-faked) parts, listed so they are not mistaken for real backend behaviour:")
         for item in simulated:
+            print(f"  - {item}")
+    if skipped:
+        print("NOT RUN (counted neither as passed nor failed):")
+        for item in skipped:
             print(f"  - {item}")
     if deviations:
         print("KNOWN DEVIATIONS of the real backend from docs/api-contract.md (reported, not patched around; not counted as failures):")

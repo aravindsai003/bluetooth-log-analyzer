@@ -220,3 +220,17 @@ dialog .input { width: 100%; }
 .badges { display: inline-flex; gap: .4rem; align-items: center; }
 .redact-on { color: var(--ok); border-color: rgba(79,209,139,.4); background: rgba(79,209,139,.1); }
 .redact-off { color: var(--warning); border-color: rgba(242,184,75,.5); background: rgba(242,184,75,.12); }
+
+/* History */
+.notice-success { background: rgba(79,209,139,.1); border-color: rgba(79,209,139,.4); }
+.notice-error { background: rgba(239,107,107,.1); border-color: rgba(239,107,107,.45); }
+.btn-sm { padding: .25rem .6rem; font-size: .85rem; }
+.btn-danger { background: var(--error); color: #1a0d0d; border-color: var(--error); font-weight: 600; }
+.btn-danger-outline { color: var(--error); border-color: rgba(239,107,107,.5); background: transparent; }
+.btn-danger-outline:hover:not(:disabled) { border-color: var(--error); }
+.history-table td.num { font-variant-numeric: tabular-nums; }
+.history-file { max-width: 22rem; overflow-wrap: anywhere; }
+.history-actions { min-width: 15rem; }
+.row-actions, .confirm-row { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.confirm-text { font-size: .85rem; color: var(--text); }
+.pager { display: flex; gap: .75rem; align-items: center; justify-content: center; margin: 1rem 0; }

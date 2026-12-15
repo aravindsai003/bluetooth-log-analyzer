@@ -80,6 +80,7 @@ const CODE_TITLES = {
   file_too_large: 'File too large',
   unsupported_file_content: 'Not a plain-text log',
   not_found: 'Analysis not found',
+  history_unavailable: 'History is not available', // set by the frontend when GET /api/results does not exist
   method_not_allowed: 'Request not allowed',
   internal_error: 'The backend hit an internal error',
 };

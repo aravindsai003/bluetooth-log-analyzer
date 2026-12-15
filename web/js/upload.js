@@ -170,6 +170,7 @@ export function renderUpload(container) {
           h('a', { class: 'btn btn-primary', href: '#/dashboard', text: 'Open dashboard' }),
           h('a', { class: 'btn btn-secondary', href: '#/diagnostics', text: 'View diagnostics' }),
           h('a', { class: 'btn btn-secondary', href: '#/results', text: 'Browse entries' }),
+          h('a', { class: 'btn btn-secondary', href: '#/history', id: 'view-history', text: 'View history' }),
         ),
       ),
     );

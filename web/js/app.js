@@ -7,6 +7,7 @@ import { destroyCharts, renderCharts } from './charts.js';
 import { getConfig, setConfig } from './config.js';
 import { renderDashboard } from './dashboard.js';
 import { renderDiagnostics } from './diagnostics.js';
+import { renderHistory } from './history.js';
 import { renderReports } from './reports.js';
 import { renderResults } from './results.js';
 import { refreshLimits, restoreLast, state, subscribe } from './state.js';
@@ -16,6 +17,7 @@ import { button, clear, describeError, h, originBadge } from './ui.js';
 const ROUTES = [
   { id: 'dashboard', label: 'Dashboard', render: renderDashboard },
   { id: 'upload', label: 'Upload log', render: renderUpload },
+  { id: 'history', label: 'History', render: renderHistory },
   { id: 'results', label: 'Log entries', render: renderResults },
   { id: 'diagnostics', label: 'Diagnostics', render: renderDiagnostics },
   { id: 'charts', label: 'Statistics', render: renderCharts },

@@ -63,6 +63,10 @@ async function request(path, { method = 'GET', body, timeoutMs, expect = 'json',
 
   if (!response.ok) throw await httpError(response, url, notFoundMeansExpired);
 
+  if (expect === 'none') {
+    return { status: response.status, headers: response.headers };
+  }
+
   if (expect === 'text') {
     return { text: await response.text(), headers: response.headers };
   }
@@ -114,6 +118,8 @@ function sleep(ms) {
 // Fixtures in web/mock/ are real backend output (web/dev/make_mock_fixtures.py).
 
 let mockIndexPromise = null;
+// Mock mode only: ids "deleted" in this page session. Never sent anywhere.
+const mockDeleted = new Set();
 
 async function fetchMockFile(file, kind) {
   const url = new URL(file, MOCK_BASE).href;
@@ -142,7 +148,7 @@ function mockIndex() {
 async function mockFixtureById(analysisId) {
   const index = await mockIndex();
   const entry = Object.entries(index.fixtures || {}).find(([, f]) => f.analysis_id === analysisId);
-  if (!entry) {
+  if (!entry || mockDeleted.has(analysisId)) {
     throw new ApiError('http', EXPIRED_MESSAGE, { status: 404, code: 'not_found', details: {} });
   }
   return { name: entry[0], info: entry[1] };
@@ -253,6 +259,147 @@ export async function getResults(analysisId) {
   }
   const { data } = await request(`/api/results/${analysisId}`, { timeoutMs: TIMEOUTS_MS.results, notFoundMeansExpired: true });
   return { origin: 'live', raw: checked(data) };
+}
+
+// ---- History: list and delete saved analyses ------------------------------------
+// Agreed with the backend owner (not yet part of docs/api-contract.md v1.0):
+//   GET    /api/results?limit=50&offset=0  -> {items, total, limit, offset}
+//   DELETE /api/results/{id}               -> 204; 404 when missing, deleted or expired
+
+export const HISTORY_PAGE_SIZE = 50;
+export const HISTORY_UNAVAILABLE_MESSAGE =
+  'This backend does not offer analysis history (GET /api/results). Ask the backend owner to enable it.';
+export const ALREADY_GONE_MESSAGE = 'This analysis was already deleted or has expired.';
+
+/** Problems with one history item (empty = valid). expires_at may be a string or null. */
+function historyItemProblems(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return ['item is not an object'];
+  const problems = [];
+  if (typeof item.analysis_id !== 'string' || !ANALYSIS_ID_RE.test(item.analysis_id)) problems.push('analysis_id (32 hex characters)');
+  if (typeof item.source !== 'string') problems.push('source (string)');
+  if (typeof item.generated_at !== 'string') problems.push('generated_at (string)');
+  if (item.expires_at != null && typeof item.expires_at !== 'string') problems.push('expires_at (string)');
+  if (typeof item.redacted !== 'boolean') problems.push('redacted (boolean)');
+  if (typeof item.total_entries !== 'number') problems.push('total_entries (number)');
+  const sc = item.severity_counts;
+  if (!sc || typeof sc !== 'object' || ['ERROR', 'WARNING', 'INFO'].some((k) => typeof sc[k] !== 'number')) {
+    problems.push('severity_counts (ERROR, WARNING, INFO numbers)');
+  }
+  if (typeof item.finding_count !== 'number') problems.push('finding_count (number)');
+  if (!item.report || typeof item.report !== 'object' || typeof item.report.available !== 'boolean') problems.push('report.available (boolean)');
+  return problems;
+}
+
+/** Check a GET /api/results body. Returns problems (empty = valid). */
+export function historyProblems(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return ['response is not a JSON object'];
+  const problems = [];
+  if (!Array.isArray(body.items)) problems.push('items (array) is missing');
+  for (const key of ['total', 'limit', 'offset']) {
+    if (!Number.isInteger(body[key]) || body[key] < 0) problems.push(`${key} (non-negative integer) is missing`);
+  }
+  if (Array.isArray(body.items)) {
+    body.items.forEach((item, i) => {
+      const itemProblems = historyItemProblems(item);
+      if (itemProblems.length) problems.push(`items[${i}]: ${itemProblems.join(', ')}`);
+    });
+  }
+  return problems;
+}
+
+function checkedHistory(body) {
+  const problems = historyProblems(body);
+  if (problems.length) {
+    throw new ApiError('invalid_response', `The history response is missing required fields: ${problems.join('; ')}.`, {
+      detail: problems.join('; '),
+    });
+  }
+  return body;
+}
+
+function normalisePaging({ limit = HISTORY_PAGE_SIZE, offset = 0 } = {}) {
+  if (!Number.isInteger(limit) || limit < 1) throw new ApiError('bad_request', 'The page size must be a positive whole number.');
+  if (!Number.isInteger(offset) || offset < 0) throw new ApiError('bad_request', 'The page offset must be zero or a positive whole number.');
+  return { limit, offset };
+}
+
+/**
+ * GET /api/results?limit=&offset=  (live), or a list built from the recorded
+ * sample results (mock; clearly labelled by origin).
+ * @returns {{origin: 'live'|'mock', items: object[], total: number, limit: number, offset: number}}
+ */
+export async function listResults(paging = {}) {
+  const { limit, offset } = normalisePaging(paging);
+  const { mode } = getConfig();
+
+  if (mode === 'mock') {
+    await sleep(250);
+    const index = await mockIndex();
+    const all = [];
+    for (const [name, info] of Object.entries(index.fixtures || {})) {
+      if (mockDeleted.has(info.analysis_id)) continue;
+      const raw = await fetchMockFile(`${name}.json`, 'json');
+      // Projection of a recorded real result onto the agreed item fields.
+      // The recordings have no expiry, so expires_at is null in mock mode.
+      all.push({
+        analysis_id: raw.analysis_id,
+        source: raw.source,
+        generated_at: raw.generated_at,
+        expires_at: null,
+        redacted: raw.redacted,
+        total_entries: raw.total_entries,
+        severity_counts: raw.severity_counts,
+        finding_count: raw.finding_count,
+        report: raw.report,
+      });
+    }
+    return { origin: 'mock', ...checkedHistory({ items: all.slice(offset, offset + limit), total: all.length, limit, offset }) };
+  }
+
+  let data;
+  try {
+    ({ data } = await request(`/api/results?limit=${limit}&offset=${offset}`, { timeoutMs: TIMEOUTS_MS.results }));
+  } catch (error) {
+    // The list itself can never be "missing" on a backend that has history.
+    if (error instanceof ApiError && error.kind === 'http' && (error.status === 404 || error.status === 405)) {
+      throw new ApiError('http', HISTORY_UNAVAILABLE_MESSAGE, { status: error.status, code: 'history_unavailable', url: error.url });
+    }
+    throw error;
+  }
+  return { origin: 'live', ...checkedHistory(data) };
+}
+
+/**
+ * DELETE /api/results/{id}. Success is HTTP 204. A 404 (missing, already
+ * deleted or expired) is thrown as an ApiError with code "not_found".
+ * In mock mode nothing is sent: the id is hidden from the mock list for this
+ * page session only, and the result says `simulated: true`.
+ * @returns {{origin: 'live'|'mock', simulated: boolean}}
+ */
+export async function deleteResult(analysisId) {
+  const { mode } = getConfig();
+  if (!ANALYSIS_ID_RE.test(String(analysisId))) {
+    throw new ApiError('http', ALREADY_GONE_MESSAGE, { status: 404, code: 'not_found', details: {} });
+  }
+  if (mode === 'mock') {
+    await sleep(250);
+    await mockFixtureById(analysisId); // 404 if it is not one of the samples
+    mockDeleted.add(analysisId);
+    return { origin: 'mock', simulated: true };
+  }
+  let res;
+  try {
+    res = await request(`/api/results/${analysisId}`, { method: 'DELETE', expect: 'none', timeoutMs: TIMEOUTS_MS.results });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      throw new ApiError('http', ALREADY_GONE_MESSAGE, { status: 404, code: 'not_found', details: error.details || {}, url: error.url });
+    }
+    throw error;
+  }
+  if (res.status !== 204) {
+    throw new ApiError('invalid_response', `Delete should answer HTTP 204 but answered HTTP ${res.status}.`, { status: res.status });
+  }
+  return { origin: 'live', simulated: false };
 }
 
 /** Extract filename from a Content-Disposition header, or null. */

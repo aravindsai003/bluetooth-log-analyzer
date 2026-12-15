@@ -264,3 +264,39 @@ export function buildTimeline(view) {
   });
   return { supported: true, bucketName, labels, series, skipped: view.entries.length - points.length };
 }
+
+// ---- History (GET /api/results) --------------------------------------------------
+
+/** One history list item (agreed contract fields only) as a flat row for the table. */
+export function historyRow(item) {
+  const sc = item.severity_counts || {};
+  const report = item.report || {};
+  return {
+    id: item.analysis_id,
+    source: item.source,
+    generatedAt: item.generated_at,
+    expiresAt: item.expires_at ?? null,
+    redacted: item.redacted,
+    total: item.total_entries,
+    errors: sc.ERROR ?? 0,
+    warnings: sc.WARNING ?? 0,
+    findings: item.finding_count,
+    report: { available: Boolean(report.available), filename: report.filename ?? null, url: report.url ?? null },
+  };
+}
+
+/** Paging facts for "Showing 51-100 of 120" and the Previous/Next buttons. */
+export function pageInfo({ total, limit, offset }) {
+  const count = Math.max(0, Math.min(limit, total - offset));
+  return {
+    from: count ? offset + 1 : 0,
+    to: offset + count,
+    total,
+    hasPrev: offset > 0,
+    hasNext: offset + limit < total,
+    prevOffset: Math.max(0, offset - limit),
+    nextOffset: offset + limit,
+    // Offset of the last page, used when deleting emptied the current one.
+    lastOffset: total > 0 ? Math.floor((total - 1) / limit) * limit : 0,
+  };
+}
