@@ -85,6 +85,7 @@ const CODE_TITLES = {
   history_unavailable: 'History is not available', // set by the frontend when GET /api/results does not exist
   forbidden: 'Request refused by the backend',
   busy: 'The backend is busy',
+  request_timeout: 'The upload timed out',
   method_not_allowed: 'Request not allowed',
   internal_error: 'The backend hit an internal error',
 };
@@ -99,6 +100,18 @@ export function describeError(error) {
     }
     if (error.code === 'file_too_large' && Number.isFinite(error.details?.max_lines)) {
       detail = `The backend accepts logs of up to ${error.details.max_lines.toLocaleString('en-US')} lines.`;
+    }
+    if (error.code === 'request_timeout') {
+      // 408 (contract section 5): details.reason is 'idle' (no data arrived) or 'total' (the whole upload took too long);
+      // details.timeout_seconds is the limit that was exceeded. Fixed texts; only a number from the response is shown.
+      const secs = Number.isFinite(error.details?.timeout_seconds) && error.details.timeout_seconds > 0 ? Math.round(error.details.timeout_seconds) : null;
+      const after = ' The log was not analysed or stored. Your file is still selected: check the connection and try again.';
+      detail =
+        error.details?.reason === 'idle'
+          ? `No data reached the backend for ${secs ? `${secs} seconds` : 'a while'}, so the upload was cancelled.${after}`
+          : error.details?.reason === 'total'
+            ? `Sending the file took longer than ${secs ? `${secs} seconds` : 'the backend allows'}, so the upload was cancelled. A faster connection or a smaller log helps.${after}`
+            : `The upload was too slow and the backend cancelled it.${after}`;
     }
     if (error.code === 'busy') {
       // 503 busy: nothing was read or stored; the same upload can simply be sent again.

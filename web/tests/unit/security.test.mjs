@@ -281,3 +281,48 @@ test('503 busy: the error carries code, details and Retry-After; describeError e
   assert.equal(error.retryAfter, null);
   assert.match(describeError(error).detail, /in about 2 seconds/);
 });
+
+test('describeError: 408 request_timeout explains idle and total, keeps the file, and never says "unreachable"', () => {
+  const mk = (details) => new api.ApiError('http', 'The upload was too slow.', { status: 408, code: 'request_timeout', details });
+  const idle = describeError(mk({ reason: 'idle', timeout_seconds: 30 }));
+  assert.equal(idle.title, 'The upload timed out');
+  assert.match(idle.detail, /No data reached the backend for 30 seconds/);
+  assert.match(idle.detail, /still selected/);
+  assert.match(idle.detail, /not analysed or stored/);
+  const total = describeError(mk({ reason: 'total', timeout_seconds: 300 }));
+  assert.match(total.detail, /took longer than 300 seconds/);
+  assert.match(total.detail, /still selected/);
+  for (const bad of [undefined, {}, { reason: '<b>x</b>' }, { reason: 'idle', timeout_seconds: '30; evil' }, { reason: 'total', timeout_seconds: -5 }, { reason: 'idle', timeout_seconds: NaN }]) {
+    const d = describeError(mk(bad));
+    assert.ok(!/unreachable|<b>|evil/i.test(`${d.title} ${d.detail}`), JSON.stringify(bad));
+    assert.match(d.detail, /still selected/);
+  }
+  assert.match(describeError(mk({ reason: 'idle', timeout_seconds: '30; evil' })).detail, /for a while/, 'a non-number is not shown');
+  assert.match(describeError(mk({ reason: 'bogus' })).detail, /too slow and the backend cancelled/);
+});
+
+test('408 from the backend is an ApiError with its code and details, not a network error', async () => {
+  globalThis.localStorage = store();
+  at('?mode=live&api=http://127.0.0.1:9000');
+  globalThis.fetch = async () => json(408, { error: { code: 'request_timeout', message: 'Upload too slow.', details: { reason: 'idle', timeout_seconds: 30 } } });
+  let error;
+  try { await api.analyze(new File(['x'], 'a.log')); } catch (e) { error = e; }
+  assert.equal(error.kind, 'http');
+  assert.equal(error.status, 408);
+  assert.equal(error.code, 'request_timeout');
+  assert.deepEqual(error.details, { reason: 'idle', timeout_seconds: 30 });
+});
+
+test('503 busy with an invalid Retry-After falls back to 2 seconds; a valid one is shown', async () => {
+  globalThis.localStorage = store();
+  at('?mode=live&api=http://127.0.0.1:9000');
+  const body = { error: { code: 'busy', message: 'Busy.', details: { max_concurrent_uploads: 4 } } };
+  for (const [header, expected] of [['soon', 2], ['', 2], ['-1', 2], ['Wed, 21 Oct 2026 07:28:00 GMT', 2], ['7', 7], ['0', 1], ['500', 60]]) {
+    globalThis.fetch = async () => new Response(JSON.stringify(body), { status: 503, headers: { 'content-type': 'application/json', ...(header === '' ? {} : { 'retry-after': header }) } });
+    let error;
+    try { await api.analyze(new File(['x'], 'a.log')); } catch (e) { error = e; }
+    const wait = describeError(error).detail.match(/in about (\d+) second/);
+    assert.ok(wait, header);
+    assert.equal(Number(wait[1]), expected, `Retry-After ${JSON.stringify(header)}`);
+  }
+});

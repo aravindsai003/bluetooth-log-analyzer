@@ -823,6 +823,8 @@ def run_security(browser, tmp):
         "host": (403, {"error": {"code": "forbidden", "message": "This request was refused because its Host is not one this server answers to. Open the app through localhost, or list the name in BTLA_ALLOWED_HOSTS.", "details": {"reason": "host"}}}),
         "origin": (403, {"error": {"code": "forbidden", "message": "This request was refused because it comes from a web page that is not allowed to change data here. List its origin in BTLA_CORS_ORIGINS to allow it.", "details": {"reason": "origin"}}}),
         "lines": (413, {"error": {"code": "file_too_large", "message": "The file has more than 200000 lines.", "details": {"max_lines": 200000}}}),
+        "timeout_idle": (408, {"error": {"code": "request_timeout", "message": "The upload stalled and was cancelled.", "details": {"reason": "idle", "timeout_seconds": 30}}}),
+        "timeout_total": (408, {"error": {"code": "request_timeout", "message": "The upload took too long and was cancelled.", "details": {"reason": "total", "timeout_seconds": 300}}}),
         "bytes": (413, {"error": {"code": "file_too_large", "message": "The file is larger than the 5242880 byte limit.", "details": {"max_bytes": 5242880, "received_bytes": 5300000}}}),
     }
     ctx = browser.new_context(viewport={"width": 1280, "height": 900})
@@ -836,13 +838,15 @@ def run_security(browser, tmp):
     for key, expect_title, expect in [("host", "Request refused by the backend", "BTLA_ALLOWED_HOSTS"),
                                       ("origin", "Request refused by the backend", "BTLA_CORS_ORIGINS"),
                                       ("lines", "File too large", "up to 200,000 lines"),
+                                      ("timeout_idle", "The upload timed out", "No data reached the backend for 30 seconds"),
+                                      ("timeout_total", "The upload timed out", "took longer than 300 seconds"),
                                       ("bytes", "File too large", "up to")]:
         mode_box["reply"] = replies[key]
         pg.set_input_files("#file-input", files=[{"name": "a.log", "mimeType": "text/plain", "buffer": b"Bluetooth: x\n"}])
         pg.click("#analyze-btn")
         pg.wait_for_selector(".state-error")
         txt = pg.locator(".state-error").inner_text()
-        check(S2, f"{key}: shows '{expect_title}', the backend's message and a hint naming {expect}", expect_title in txt and expect in txt and replies[key][1]["error"]["message"][:30] in txt, txt.replace("\n", " | ")[:200])
+        check(S2, f"{key}: shows '{expect_title}', the backend's message and a hint naming {expect}", expect_title in txt and expect in txt and replies[key][1]["error"]["message"][:30] in txt and "unreachable" not in txt.lower() and "could not reach" not in txt.lower(), txt.replace("\n", " | ")[:200])
         pg.click("text=Try again")
         pg.wait_for_selector("#file-input", state="attached")
     ctx.close()
@@ -1233,6 +1237,8 @@ def run_live_busy(browser, tmp):
         txt = pg.locator(".state-error").inner_text()
         check(S, "UI: 'The backend is busy', the backend's message, the limit and a retry time", "The backend is busy" in txt and "1 at a time" in txt and "in about" in txt and "seconds" in txt, txt.replace("\n", " | ")[:200])
         check(S, "UI: the file stays selected and the button works", "mine.log" in pg.locator("#file-info").inner_text() and pg.locator("#analyze-btn").is_enabled())
+        ra = pg.evaluate("""async () => { const fd = new FormData(); fd.append('file', new File(['x'], 'x.log')); const r = await fetch('http://127.0.0.1:8011/api/analyze', {method: 'POST', body: fd}); return {status: r.status, retryAfter: r.headers.get('retry-after')}; }""")
+        check(S, "a page on another origin can read Retry-After (exposed by CORS); the banner shows that value", ra["status"] == 503 and (ra["retryAfter"] or "").isdigit() and f"in about {ra['retryAfter']} second" in txt, str(ra) + " " + txt[:120])
         holder.close()
         holder = None
         time.sleep(1.5)
@@ -1244,6 +1250,157 @@ def run_live_busy(browser, tmp):
         if holder is not None:
             holder.close()
         proc.terminate()
+
+
+def raw_upload(port, head_extra="", chunks=(), pause=0.0, hold=0.0, origin=None, read_timeout=12):
+    """Send a multipart POST /api/analyze by hand, slowly, and return (status, headers, body) of the reply."""
+    import socket
+    boundary = "----raw"
+    first = f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="slow.log"\r\nContent-Type: text/plain\r\n\r\nBluetooth: hci0: x\n'
+    extra = f"Origin: {origin}\r\n" if origin else ""
+    sock = socket.create_connection(("127.0.0.1", port))
+    sock.settimeout(read_timeout)
+    sock.sendall((f"POST /api/analyze HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra}Content-Type: multipart/form-data; boundary={boundary}\r\n"
+                  f"Content-Length: 1000000\r\n\r\n{first}").encode())
+    try:
+        try:
+            for chunk in chunks:           # trickle: keeps the connection "alive" so only the TOTAL limit can fire
+                time.sleep(pause)
+                sock.sendall(chunk)
+        except OSError:
+            pass                           # the backend answered and closed while we were still sending: read its answer
+        if hold:
+            time.sleep(hold)
+        data = b""
+        while b"\r\n\r\n" not in data:
+            part = sock.recv(65536)
+            if not part:
+                break
+            data += part
+        head, _, rest = data.partition(b"\r\n\r\n")
+        lines = head.decode("latin-1").split("\r\n")
+        status = int(lines[0].split()[1])
+        headers = {k.strip().lower(): v.strip() for k, v in (l.split(":", 1) for l in lines[1:] if ":" in l)}
+        n = int(headers.get("content-length", "0"))
+        while len(rest) < n:
+            part = sock.recv(65536)
+            if not part:
+                break
+            rest += part
+        return status, headers, rest
+    except (socket.timeout, ConnectionError, OSError):
+        return None, {}, b""
+    finally:
+        sock.close()
+
+
+def run_live_security_contract(browser, tmp):
+    """Real backend, started with each security setting: 403 host/origin, 408 idle/total, Retry-After exposure."""
+    S = "LIVE-BACKEND/security"
+    base_env = dict(os.environ)
+    procs = []
+
+    def start(port, **extra):
+        proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "src.web.main:app", "--port", str(port), "--log-level", "warning"],
+                                cwd=str(REPO), env={**base_env, **extra}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        procs.append(proc)
+        return proc
+
+    def open_upload(api_url, file_name="a.log"):
+        ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+        pg = ctx.new_page()
+        pg.set_default_timeout(20000)
+        pg.goto(f"{APP}/?mode=live&api={api_url}")
+        pg.wait_for_selector("html[data-ready=true]")
+        pg.evaluate("location.hash = '#/upload'")
+        pg.wait_for_selector("[data-route=upload].is-active")
+        pg.set_input_files("#file-input", files=[{"name": file_name, "mimeType": "text/plain", "buffer": b"Bluetooth: hci0: x\n"}])
+        pg.click("#analyze-btn")
+        pg.wait_for_selector(".state-error")
+        return ctx, pg
+
+    try:
+        start(8012, BTLA_CORS_ORIGINS=APP, BTLA_ALLOWED_HOSTS="localhost")
+        start(8013)  # default CORS origins: APP is not listed
+        start(8014, BTLA_CORS_ORIGINS=APP, BTLA_UPLOAD_IDLE_TIMEOUT_SECONDS="1", BTLA_UPLOAD_TOTAL_TIMEOUT_SECONDS="3")
+        up = [wait_http(f"http://localhost:8012/api/health"), wait_http("http://127.0.0.1:8013/api/health"), wait_http("http://127.0.0.1:8014/api/health")]
+        if not all(up):
+            skipped.append(f"{S}: a backend on ports 8012-8014 did not start; the group did not run")
+            return
+
+        # ---- 403 host: readable in the browser when the page's origin is listed ----
+        req = urllib.request.Request("http://127.0.0.1:8012/api/health", headers={"Origin": APP})
+        try:
+            urllib.request.urlopen(req, timeout=10)
+            code403 = None
+        except urllib.error.HTTPError as exc:
+            code403, h403, b403 = exc.code, exc.headers, json.loads(exc.read() or b"{}")
+        if code403 != 403:
+            skipped.append(f"{S}: BTLA_ALLOWED_HOSTS=localhost did not refuse Host 127.0.0.1 (this backend has no Host guard); the 403 checks did not run")
+        else:
+            check(S, "403 host: real answer has code forbidden, details.reason host, and CORS headers for the listed origin",
+                  b403["error"]["code"] == "forbidden" and b403["error"]["details"].get("reason") == "host" and h403.get("Access-Control-Allow-Origin") == APP, f"{b403} {dict(h403)}")
+            ctx, pg = open_upload("http://127.0.0.1:8012")
+            txt = pg.locator(".state-error").inner_text().replace("\n", " | ")
+            check(S, "403 host in a real browser: 'Request refused by the backend' with the BTLA_ALLOWED_HOSTS hint, not 'unreachable'",
+                  "Request refused by the backend" in txt and "BTLA_ALLOWED_HOSTS" in txt and "unreachable" not in txt.lower(), txt[:200])
+            check(S, "403 host: the chosen file is still selected and Try again is enabled", "a.log" in pg.locator("#file-info").inner_text() and pg.get_by_role("button", name="Try again").is_enabled())
+            ctx.close()
+
+            # ---- 403 origin ----
+            req = urllib.request.Request("http://127.0.0.1:8013/api/analyze", data=b"x", method="POST", headers={"Origin": "http://evil.example", "Content-Type": "multipart/form-data; boundary=b"})
+            try:
+                urllib.request.urlopen(req, timeout=10)
+                origin_status = None
+            except urllib.error.HTTPError as exc:
+                origin_status, horigin, borigin = exc.code, exc.headers, json.loads(exc.read() or b"{}")
+            check(S, "403 origin: a POST from an unlisted origin gets code forbidden, details.reason origin, and NO CORS headers (by design: the page cannot read it)",
+                  origin_status == 403 and borigin["error"]["details"].get("reason") == "origin" and horigin.get("Access-Control-Allow-Origin") is None, f"{origin_status}")
+            ctx, pg = open_upload("http://127.0.0.1:8013")
+            txt = pg.locator(".state-error").inner_text().replace("\n", " | ")
+            check(S, "403 origin in a real browser: the page cannot read the refusal (no CORS headers), so it shows the unreachable message that names BTLA_CORS_ORIGINS",
+                  "BTLA_CORS_ORIGINS" in txt and "Could not reach the backend" in txt, txt[:200])
+            check(S, "403 origin: the chosen file is still selected", "a.log" in pg.locator("#file-info").inner_text())
+            ctx.close()
+
+        # ---- 408 idle and total: the real envelope, then the page's text for exactly that envelope ----
+        idle = raw_upload(8014, hold=2.5, origin=APP)
+        total = raw_upload(8014, chunks=[b"y" * 10] * 12, pause=0.4, origin=APP)
+        real = {}
+        for name, (status, headers, body) in (("idle", idle), ("total", total)):
+            if status != 408:
+                skipped.append(f"{S}: a slow upload (reason {name}) got {status}, not 408: this backend has no upload timeouts; the 408 checks did not run")
+                continue
+            envelope = json.loads(body)
+            real[name] = envelope
+            check(S, f"408 {name}: real answer is request_timeout with details.reason {name} and a timeout_seconds number, with CORS headers",
+                  envelope["error"]["code"] == "request_timeout" and envelope["error"]["details"].get("reason") == name
+                  and isinstance(envelope["error"]["details"].get("timeout_seconds"), int) and headers.get("access-control-allow-origin") == APP, f"{envelope} {headers}")
+        for name, envelope in real.items():
+            ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+            ctx.route(re.compile(r"^http://127\.0\.0\.1:9998/"), lambda route, request, e=envelope: route.fulfill(
+                status=204, headers={"access-control-allow-origin": APP, "access-control-allow-methods": "GET, POST, DELETE, OPTIONS", "access-control-allow-headers": "Content-Type, Accept"}
+            ) if request.method == "OPTIONS" else route.fulfill(
+                status=200 if request.url.endswith("/api/health") else 408, headers={"access-control-allow-origin": APP, "content-type": "application/json"},
+                body=json.dumps({"status": "ok", "version": "1.0", "rule_count": 19, "limits": {"max_upload_bytes": 5242880, "max_line_length": 4096, "max_result_entries": 2000, "max_stored_results": 100, "result_ttl_seconds": 3600}}) if request.url.endswith("/api/health") else json.dumps(e)))
+            pg = ctx.new_page()
+            pg.set_default_timeout(20000)
+            pg.goto(f"{APP}/?mode=live&api=http://127.0.0.1:9998")
+            pg.wait_for_selector("html[data-ready=true]")
+            pg.evaluate("location.hash = '#/upload'")
+            pg.wait_for_selector("[data-route=upload].is-active")
+            pg.set_input_files("#file-input", files=[{"name": "a.log", "mimeType": "text/plain", "buffer": b"Bluetooth: x\n"}])
+            pg.click("#analyze-btn")
+            pg.wait_for_selector(".state-error")
+            txt = pg.locator(".state-error").inner_text().replace("\n", " | ")
+            secs = envelope["error"]["details"]["timeout_seconds"]
+            want = f"No data reached the backend for {secs} seconds" if name == "idle" else f"took longer than {secs} seconds"
+            check(S, f"408 {name}: the page renders the backend's real envelope as 'The upload timed out' with the {name} explanation, file kept",
+                  "The upload timed out" in txt and want in txt and "unreachable" not in txt.lower() and "a.log" in pg.locator("#file-info").inner_text(), txt[:220])
+            ctx.close()
+    finally:
+        for proc in procs:
+            proc.terminate()
 
 
 def run_live_history(browser, api, tmp):
@@ -1719,6 +1876,7 @@ def main():
                 run_live_history(browser, api, tmp)
                 if not args.live_url:
                     run_live_busy(browser, tmp)  # needs its own backend (one upload slot)
+                    run_live_security_contract(browser, tmp)  # own backends: Host guard, CORS, upload timeouts
             browser.close()
     finally:
         for proc in procs:
