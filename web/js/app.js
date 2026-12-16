@@ -202,11 +202,46 @@ function openSettings() {
   dialog.showModal();
 }
 
+// ---- Mobile navigation drawer -------------------------------------------------
+// Below 860px the sidebar is a drawer under the top bar. The Menu button reports its state
+// (aria-expanded), Escape and a click outside close it, and it closes when the window becomes wide.
+
+function setupMobileNav() {
+  const menu = $('#menu-btn');
+  const bar = $('.topbar');
+  const phone = globalThis.matchMedia?.('(max-width: 860px)');
+  const sidebar = $('#sidebar');
+  // A closed drawer is off-screen: make it inert so keyboard and screen readers skip it.
+  const syncInert = () => {
+    sidebar.inert = Boolean(phone?.matches) && !document.body.classList.contains('nav-open');
+  };
+  const setOpen = (open, { restoreFocus = false } = {}) => {
+    document.body.classList.toggle('nav-open', open);
+    menu.setAttribute('aria-expanded', String(open));
+    syncInert();
+    if (!open && restoreFocus) menu.focus();
+  };
+  const measure = () => document.documentElement.style.setProperty('--topbar-h', `${bar.offsetHeight}px`);
+  measure();
+  if (globalThis.ResizeObserver) new ResizeObserver(measure).observe(bar);
+  menu.addEventListener('click', () => setOpen(!document.body.classList.contains('nav-open')));
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && document.body.classList.contains('nav-open')) setOpen(false, { restoreFocus: true });
+  });
+  document.addEventListener('click', (event) => {
+    if (document.body.classList.contains('nav-open') && !event.target.closest('#sidebar, #menu-btn')) setOpen(false);
+  });
+  phone?.addEventListener?.('change', () => setOpen(false)); // crossing 860px either way: closed, inert only on phones
+  syncInert();
+  // choosing a section closes the drawer (renderNav sets the same class off; keep the attribute in step)
+  $('#nav').addEventListener('click', () => setOpen(false));
+}
+
 // ---- Boot ---------------------------------------------------------------------
 
 function boot() {
   $('#settings-btn').addEventListener('click', openSettings);
-  $('#menu-btn').addEventListener('click', () => document.body.classList.toggle('nav-open'));
+  setupMobileNav();
   window.addEventListener('hashchange', renderView);
   subscribe(() => {
     renderHeader();

@@ -113,7 +113,13 @@ export function renderDashboard(container) {
         h('a', { class: 'btn btn-secondary', href: '#/results', text: 'Browse log entries' }),
         h('a', { class: 'btn btn-secondary', href: '#/reports', text: 'View report' }),
       ),
-      h('p', { class: 'muted small', text: 'The backend has no analysis-history endpoint, and results expire after a while, so “latest” means the last analysis opened in this browser.' }),
+      h(
+        'p',
+        { class: 'muted small', id: 'latest-note' },
+        '“Latest” is the analysis you opened last in this tab. The ',
+        h('a', { href: '#/history', text: 'History page' }),
+        ' lists the analyses the backend has saved (live mode) so you can reopen, download or delete them; saved results expire after the retention time shown there.',
+      ),
     ),
   );
 }

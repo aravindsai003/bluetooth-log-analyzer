@@ -118,7 +118,8 @@ message plus a hint; these are the causes:
 ```
 web/
   index.html            app shell
-  css/style.css         dark theme (tokens in :root)
+  css/style.css         the one stylesheet today: dark theme, colour/size tokens in :root, all components,
+                        the phone layout (max-width 860px / 700px) and the Phase 3 notices. No light theme yet.
   js/
     app.js              router, nav, header, settings dialog  (new section = one ROUTES entry)
     api.js              the ONLY module that talks to the backend / fixtures
@@ -173,6 +174,21 @@ A few live checks fake one response on purpose (listed in the script's summary):
 health with other limits, and failures the real backend does not produce on
 demand (500, malformed JSON). They are labelled `[simulated]` or listed under
 "Simulated".
+
+## CSS architecture
+
+**Today:** one file, `css/style.css`, linked from `index.html`. It holds the dark theme (colour,
+spacing and font tokens as custom properties on `:root`), every component, the responsive rules
+(the sidebar becomes a drawer under the top bar below 860px; History rows become labelled cards
+below 700px) and the Phase 3 notices. There is no light theme and no user-selectable theme yet.
+Because of the Content-Security-Policy (`style-src 'self'`) styles live in `.css` files, never in
+`style=""` attributes or `<style>` blocks.
+
+**Planned (not integrated, needs ORACLE's approval):** ATLAS's UI foundation splits this into
+`css/tokens.css` (design tokens, dark and light), `css/a11y.css` (focus, contrast, reduced motion),
+`css/fonts.css` (self-hosted fonts) next to the existing `style.css`, plus `js/theme.js` and
+`js/theme-init.js` for a saved `dark` / `light` / `system` preference (`bla.theme`, event
+`bla:themechange`). Until that bundle is merged, this file describes the code as it is.
 
 ## Known limitations
 

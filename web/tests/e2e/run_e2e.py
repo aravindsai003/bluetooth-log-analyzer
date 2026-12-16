@@ -333,6 +333,74 @@ def cells(row):
     return [t.strip() for t in row.locator("td").all_inner_texts()]
 
 
+def run_mobile_nav(browser):
+    """Dashboard footnote and the phone navigation drawer (mock mode; no backend involved)."""
+    S = "MOCK/nav"
+    ctx = browser.new_context(viewport={"width": 390, "height": 800})
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(f"{APP}/?mode=mock")
+    pg.wait_for_selector("html[data-ready=true]")
+    pg.evaluate("location.hash = '#/upload'")
+    pg.wait_for_selector("[data-route=upload].is-active")
+    pg.set_input_files("#file-input", files=[{"name": "n.log", "mimeType": "text/plain", "buffer": b"Bluetooth: hci0: x\n"}])
+    pg.click("#analyze-btn")
+    pg.wait_for_selector("#upload-success")
+    pg.evaluate("location.hash = '#/dashboard'")
+    pg.wait_for_selector("#latest-note")
+    note = pg.locator("#latest-note").inner_text()
+    check(S, "dashboard footnote describes the current History page and no longer says there is no history endpoint",
+          "History page" in note and "no analysis-history endpoint" not in note and "retention" in note, note)
+    pg.click("#latest-note a")
+    pg.wait_for_selector("[data-route=history].is-active")
+    check(S, "the footnote's History link opens the History page", pg.evaluate("location.hash") == "#/history")
+
+    menu = pg.locator("#menu-btn")
+    state = lambda: pg.evaluate("""() => ({open: document.body.classList.contains('nav-open'), expanded: document.querySelector('#menu-btn').getAttribute('aria-expanded'),
+        inert: document.querySelector('#sidebar').inert})""")
+    st = state()
+    check(S, "phone: drawer closed, Menu says aria-expanded=false, the closed drawer is inert (skipped by keyboard and screen readers)", st == {"open": False, "expanded": "false", "inert": True}, str(st))
+    pg.evaluate("document.querySelector('#nav a').focus()")
+    check(S, "phone: a link in the closed drawer cannot take keyboard focus", pg.evaluate("!document.activeElement.closest('#nav')"))
+    menu.click()
+    pg.wait_for_timeout(350)
+    st = state()
+    geo = pg.evaluate("""() => { const b = document.querySelector('#menu-btn').getBoundingClientRect(); const bar = document.querySelector('.topbar').getBoundingClientRect();
+        const sb = document.querySelector('#sidebar').getBoundingClientRect(); const e = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+        return {onTop: !!e.closest('#menu-btn'), sidebarTop: sb.top, barBottom: bar.bottom, sidebarLeft: sb.left} }""")
+    check(S, "phone: open drawer: aria-expanded=true and visible", st == {"open": True, "expanded": "true", "inert": False}, str(st))
+    check(S, "phone: the Menu button is not covered by the open drawer, and the drawer starts below the top bar", geo["onTop"] and geo["sidebarTop"] >= geo["barBottom"] - 1 and geo["sidebarLeft"] >= 0, str(geo))
+    menu.click()
+    pg.wait_for_timeout(300)
+    check(S, "phone: the Menu button closes the drawer again", state()["open"] is False and state()["expanded"] == "false")
+    menu.click()
+    pg.wait_for_timeout(300)
+    pg.locator('#nav a[href="#/upload"]').click()
+    pg.wait_for_selector("[data-route=upload].is-active")
+    check(S, "phone: choosing a section navigates and closes the drawer", pg.evaluate("location.hash") == "#/upload" and state()["open"] is False and state()["expanded"] == "false")
+    menu.click()
+    pg.wait_for_timeout(300)
+    pg.keyboard.press("Escape")
+    pg.wait_for_timeout(300)
+    check(S, "phone: Escape closes the drawer and returns focus to the Menu button", state()["open"] is False and pg.evaluate("document.activeElement.id") == "menu-btn")
+    menu.click()
+    pg.wait_for_timeout(300)
+    pg.mouse.click(300, 600)  # on the page content, outside the drawer
+    pg.wait_for_timeout(300)
+    check(S, "phone: a click outside the drawer closes it", state()["open"] is False)
+    menu.click()
+    pg.wait_for_timeout(300)
+    pg.set_viewport_size({"width": 1200, "height": 800})
+    pg.wait_for_timeout(300)
+    st = state()
+    check(S, "growing to desktop width closes the drawer state; the sidebar is shown normally and Menu is hidden",
+          st["open"] is False and st["expanded"] == "false" and st["inert"] is False and not menu.is_visible(), str(st))
+    check(S, "no page errors", not errors, "; ".join(errors))
+    ctx.close()
+
+
 def run_mock_history(browser, tmp):
     """History page in mock mode: recorded samples, labelled MOCK, deletion is simulated only."""
     S = "MOCK/history"
@@ -1625,6 +1693,7 @@ def main():
                 print("\n== [MOCK] recorded real backend output, no backend running ==")
                 run_mock(browser, tmp)
                 run_mock_history(browser, tmp)
+                run_mobile_nav(browser)
 
             run_security(browser, tmp)  # faked backend only: needs no real one
 

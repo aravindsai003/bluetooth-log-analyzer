@@ -204,7 +204,12 @@ dialog .input { width: 100%; }
 
 /* Responsive */
 @media (max-width: 860px) {
-  .sidebar { position: fixed; z-index: 30; left: 0; top: 0; transform: translateX(-100%); transition: transform .18s ease; box-shadow: 0 0 40px rgba(0,0,0,.6); }
+  /* The drawer starts below the top bar (height measured by app.js into --topbar-h), so the Menu
+     button stays visible and can close it. While closed it is `inert` (set by app.js), so its
+     links cannot be tabbed to off-screen or read out by a screen reader. */
+  .topbar { z-index: 40; }
+  .sidebar { position: fixed; z-index: 30; left: 0; top: var(--topbar-h, 3.5rem); height: calc(100vh - var(--topbar-h, 3.5rem)); transform: translateX(-100%);
+             transition: transform .18s ease; box-shadow: 0 0 40px rgba(0,0,0,.6); }
   .nav-open .sidebar { transform: none; }
   .btn.menu-btn { display: inline-block; }
   .chart-grid { grid-template-columns: 1fr; }
