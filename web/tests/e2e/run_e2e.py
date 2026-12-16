@@ -499,6 +499,8 @@ def hostile_result(redacted=True):
     r["source"] = "<img src=x onerror=\"window.__pwned='name'\">" + BIDI_NAME
     r["redacted"] = redacted
     r["warnings"] = [{"code": "unrecognised_lines", "message": XSS[1] + " warning", "count": 1}]
+    if not redacted:  # what the backend sends for redact=false (contract section 4)
+        r["warnings"].append({"code": "unredacted", "message": "MAC addresses are NOT masked in this result, its report and the saved history entry. Do not share them; delete the analysis when you are done.", "count": None})
     r["report"] = {"available": True, "format": "markdown", "filename": "../../evil.sh", "url": f"/api/results/{EVIL_ID}/report"}
     return r
 
@@ -684,7 +686,9 @@ def run_security(browser, tmp):
         go(route)
         pg.wait_for_selector("#unmasked-notice")
         txt = pg.locator("#unmasked-notice").inner_text()
-        check(S, f"unmasked result: the {route} page carries the warning and the badge", "NOT masked" in txt and "deleted or expires" in txt and pg.locator(".badge.redact-off").count() >= 1, txt[:80])
+        check(S, f"unmasked result: the {route} page shows the backend's unredacted message once, inside the notice, not again in the notes list",
+              "saved history entry" in txt and pg.locator("li[data-code=unredacted]").count() == 0 and pg.locator("li[data-code=unrecognised_lines]").count() in (0, 1), txt[:80])
+        check(S, f"unmasked result: the {route} page carries the warning and the badge", "NOT masked" in txt and "delete" in txt.lower() and pg.locator(".badge.redact-off").count() >= 1, txt[:80])
     ctx.close()
     state.update(redacted=True)
 
@@ -732,6 +736,84 @@ def run_security(browser, tmp):
         check(S, f"{why}: uploading is refused with a clear message", ("Refusing" in err or "not valid" in err or "must start" in err or "must not contain" in err or "not done from a link" in err), err[:160])
         check(S, f"{why}: no request left the page for another origin", leaks == [], str(leaks))
         ctx.close()
+
+
+    # ---- 8. backend Phase 3 errors (contract section 5): 403 forbidden, 413 lines, as the backend words them ----
+    S2 = "SECURITY/backend-phase3 [simulated]"
+    mode_box = {"reply": None}
+
+    def err_handler(route, request):
+        path = request.url.split("?")[0].replace(FAKE, "")
+        if request.method == "OPTIONS":
+            return route.fulfill(status=204, headers=cors)
+        if path == "/api/health":
+            return route.fulfill(status=200, headers=js, body=json.dumps(health))
+        status, body = mode_box["reply"]
+        return route.fulfill(status=status, headers=js, body=json.dumps(body))
+
+    replies = {
+        "host": (403, {"error": {"code": "forbidden", "message": "This request was refused because its Host is not one this server answers to. Open the app through localhost, or list the name in BTLA_ALLOWED_HOSTS.", "details": {"reason": "host"}}}),
+        "origin": (403, {"error": {"code": "forbidden", "message": "This request was refused because it comes from a web page that is not allowed to change data here. List its origin in BTLA_CORS_ORIGINS to allow it.", "details": {"reason": "origin"}}}),
+        "lines": (413, {"error": {"code": "file_too_large", "message": "The file has more than 200000 lines.", "details": {"max_lines": 200000}}}),
+        "bytes": (413, {"error": {"code": "file_too_large", "message": "The file is larger than the 5242880 byte limit.", "details": {"max_bytes": 5242880, "received_bytes": 5300000}}}),
+    }
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(re.compile(r"^http://127\.0\.0\.1:9999/"), err_handler)
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    pg.goto(f"{APP}/?mode=live&api={FAKE}")
+    pg.wait_for_selector("html[data-ready=true]")
+    pg.evaluate("location.hash = '#/upload'")
+    pg.wait_for_selector("[data-route=upload].is-active")
+    for key, expect_title, expect in [("host", "Request refused by the backend", "BTLA_ALLOWED_HOSTS"),
+                                      ("origin", "Request refused by the backend", "BTLA_CORS_ORIGINS"),
+                                      ("lines", "File too large", "up to 200,000 lines"),
+                                      ("bytes", "File too large", "up to")]:
+        mode_box["reply"] = replies[key]
+        pg.set_input_files("#file-input", files=[{"name": "a.log", "mimeType": "text/plain", "buffer": b"Bluetooth: x\n"}])
+        pg.click("#analyze-btn")
+        pg.wait_for_selector(".state-error")
+        txt = pg.locator(".state-error").inner_text()
+        check(S2, f"{key}: shows '{expect_title}', the backend's message and a hint naming {expect}", expect_title in txt and expect in txt and replies[key][1]["error"]["message"][:30] in txt, txt.replace("\n", " | ")[:200])
+        pg.click("text=Try again")
+        pg.wait_for_selector("#file-input", state="attached")
+    ctx.close()
+
+    # ---- 9. a page served over plain http from another computer (backend started with --allow-remote) ----
+    LAN = "http://lan.test:8000"
+    web_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+    mime = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml"}
+
+    def lan_handler(route, request):
+        path = request.url.split("?")[0].replace(LAN, "") or "/"
+        if path.startswith("/api/health"):
+            return route.fulfill(status=200, headers={"content-type": "application/json"}, body=json.dumps(health))
+        fp = os.path.normpath(os.path.join(web_root, "index.html" if path == "/" else path.lstrip("/")))
+        if not fp.startswith(os.path.normpath(web_root)) or not os.path.isfile(fp):
+            return route.fulfill(status=404, body="no")
+        with open(fp, "rb") as fh:
+            return route.fulfill(status=200, headers={"content-type": mime.get(os.path.splitext(fp)[1], "application/octet-stream")}, body=fh.read())
+
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(re.compile(r"^http://lan\.test:8000/"), lan_handler)
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    pg.goto(f"{LAN}/?mode=live")
+    pg.wait_for_selector("html[data-ready=true]")
+    banner = pg.locator("#mode-banner")
+    check(S, "page served over plain http from another computer: live mode says NOT ENCRYPTED and names the host", banner.is_visible() and "NOT ENCRYPTED" in banner.inner_text() and "lan.test:8000" in banner.inner_text(), banner.inner_text()[:100] if banner.is_visible() else "no banner")
+    check(S, "that page is still usable (same origin is not blocked, health works)", pg.locator("#health").inner_text().startswith("Backend OK"), pg.locator("#health").inner_text())
+    pg.goto(f"{LAN}/?mode=mock")
+    pg.wait_for_selector("html[data-ready=true]")
+    check(S, "the same page in mock mode shows the MOCK banner, not the encryption warning", "NOT ENCRYPTED" not in pg.locator("#mode-banner").inner_text() and "MOCK" in pg.locator("#mode-banner").inner_text())
+    ctx.close()
+    ctx = browser.new_context()
+    pg = ctx.new_page()
+    pg.route(re.compile(r"^http://127\.0\.0\.1:9999/"), handler)
+    pg.goto(f"{APP}/?mode=live&api={FAKE}")
+    pg.wait_for_selector("html[data-ready=true]")
+    check(S, "a page on this computer (127.0.0.1) shows no encryption warning", not pg.locator("#insecure-page").count())
+    ctx.close()
 
     # redirects are refused instead of followed
     ctx = browser.new_context(viewport={"width": 1280, "height": 900})

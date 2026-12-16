@@ -60,7 +60,7 @@ async function request(path, { method = 'GET', body, timeoutMs, expect = 'json',
     }
     throw new ApiError(
       'network',
-      'Could not reach the backend. Check that it is running, the API base URL is right, and CORS allows this page.',
+      'Could not reach the backend. Check that it is running, the API base URL is right, and that the backend allows this page (BTLA_CORS_ORIGINS) and this server name (BTLA_ALLOWED_HOSTS).',
       { url, detail: String(error && error.message ? error.message : error) },
     );
   } finally {

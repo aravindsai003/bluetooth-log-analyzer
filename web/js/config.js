@@ -142,7 +142,11 @@ export function getConfig() {
       };
     }
   }
-  return { mode, apiBase: apiIssue ? '' : parsed.base, apiIssue, apiKind, rawApiBase: rawBase };
+  // The page itself came from another computer over plain http (a backend started with
+  // --allow-remote): what is uploaded then crosses the network unencrypted.
+  const loc = globalThis.location;
+  const pageUnencrypted = Boolean(loc && loc.protocol === 'http:' && loc.hostname && !isLoopbackHost(loc.hostname));
+  return { mode, apiBase: apiIssue ? '' : parsed.base, apiIssue, apiKind, rawApiBase: rawBase, pageUnencrypted };
 }
 
 /** Whether a non-local API origin has been approved by the user (Settings). */

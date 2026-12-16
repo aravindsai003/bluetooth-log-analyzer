@@ -62,7 +62,7 @@ let lastHealth = 'mock'; // 'mock' | 'checking' | 'ok' | 'down'
 
 function renderHeader(healthState = lastHealth) {
   lastHealth = healthState;
-  const { mode, apiBase, apiIssue, apiKind } = getConfig();
+  const { mode, apiBase, apiIssue, apiKind, pageUnencrypted } = getConfig();
   const status = $('#status');
   clear(status);
 
@@ -93,6 +93,10 @@ function renderHeader(healthState = lastHealth) {
     banner.hidden = false;
     banner.classList.add('is-blocked');
     banner.append(h('strong', { text: 'API ADDRESS BLOCKED' }), ` — ${apiIssue.message} `, h('a', { href: '#settings', onClick: (event) => { event.preventDefault(); openSettings(); }, text: 'Open settings' }));
+  } else if (mode === 'live' && pageUnencrypted && apiKind === 'same-origin') {
+    banner.hidden = false;
+    banner.classList.add('is-blocked');
+    banner.append(h('strong', { id: 'insecure-page', text: 'NOT ENCRYPTED' }), ` — this page and its backend are reached over plain http at ${location.host}, not on this computer. Logs you upload and the results can be read by others on the network. There is no sign-in either.`);
   } else {
     banner.classList.remove('is-blocked');
   }

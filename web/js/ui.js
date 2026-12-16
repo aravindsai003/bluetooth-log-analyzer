@@ -1,7 +1,7 @@
 // Small DOM helpers shared by all views. Everything goes through textContent /
 // text nodes, never innerHTML, so log messages can never inject markup.
 
-import { isSafeDownloadName } from './safe.js';
+import { isSafeDownloadName, messageText } from './safe.js';
 
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -83,6 +83,7 @@ const CODE_TITLES = {
   unsupported_file_content: 'Not a plain-text log',
   not_found: 'Analysis not found',
   history_unavailable: 'History is not available', // set by the frontend when GET /api/results does not exist
+  forbidden: 'Request refused by the backend',
   method_not_allowed: 'Request not allowed',
   internal_error: 'The backend hit an internal error',
 };
@@ -94,6 +95,18 @@ export function describeError(error) {
     let detail = error.detail || undefined;
     if (error.code === 'file_too_large' && Number.isFinite(error.details?.max_bytes)) {
       detail = `The backend accepts files up to ${formatBytes(error.details.max_bytes)}.`;
+    }
+    if (error.code === 'file_too_large' && Number.isFinite(error.details?.max_lines)) {
+      detail = `The backend accepts logs of up to ${error.details.max_lines.toLocaleString('en-US')} lines.`;
+    }
+    if (error.code === 'forbidden') {
+      // details.reason is 'host' or 'origin' (contract section 5). Fixed texts; nothing from the response is echoed.
+      detail =
+        error.details?.reason === 'host'
+          ? 'The backend does not answer to this server name. Open the app through localhost, or add the name to BTLA_ALLOWED_HOSTS on the backend.'
+          : error.details?.reason === 'origin'
+            ? 'The backend does not accept uploads or deletes from this page. Add the page address to BTLA_CORS_ORIGINS on the backend.'
+            : 'The backend refused this request.';
     }
     if (!detail && error.status && error.kind === 'http') detail = `HTTP ${error.status}${error.code ? ` · ${error.code}` : ''}`;
     // Only the server's address, never the full path: result URLs contain the analysis id.
@@ -125,12 +138,14 @@ function errorTitle(kind) {
 
 /** Notes from result.warnings[] (truncated_lines, unrecognised_lines, invalid_utf8, ...). null when none. */
 export function warningsBox(view) {
-  if (!view.warnings.length) return null;
+  // 'unredacted' (MACs not masked) is shown by unmaskedNotice(), so it is not listed twice.
+  const notes = view.warnings.filter((w) => !(w.code === 'unredacted' && view.redacted === false));
+  if (!notes.length) return null;
   return h(
     'div',
     { class: 'notice notice-warn', id: 'upload-warnings', role: 'note' },
-    h('strong', { text: view.warnings.length === 1 ? 'Note about this upload' : 'Notes about this upload' }),
-    h('ul', {}, view.warnings.map((w) => h('li', { dataset: { code: w.code }, text: w.message }))),
+    h('strong', { text: notes.length === 1 ? 'Note about this upload' : 'Notes about this upload' }),
+    h('ul', {}, notes.map((w) => h('li', { dataset: { code: w.code }, text: w.message }))),
   );
 }
 
@@ -161,11 +176,16 @@ export function redactionBadge(view) {
  */
 export function unmaskedNotice(view) {
   if (view.redacted !== false) return null;
+  const backend = view.warnings.find((w) => w.code === 'unredacted' && typeof w.message === 'string' && w.message);
   return h(
     'div',
     { class: 'notice notice-privacy', id: 'unmasked-notice', role: 'note' },
-    h('strong', { text: 'MAC addresses are NOT masked in this analysis. ' }),
-    'The entries, findings and report show real device addresses, and the backend keeps this analysis with those addresses until it is deleted or expires. Do not share it. You can delete it from History.',
+    h('strong', { text: backend ? 'Masking was off. ' : 'MAC addresses are NOT masked in this analysis. ' }),
+    // The backend's own wording when it sent the 'unredacted' warning (contract section 4), else ours.
+    backend
+      ? messageText(backend.message)
+      : 'The entries, findings and report show real device addresses, and the backend keeps this analysis with those addresses until it is deleted or expires. Do not share it.',
+    ' You can delete it from History.',
   );
 }
 

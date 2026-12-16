@@ -99,6 +99,19 @@ What the page does, and what it cannot do. Backend facts are those of
 Not covered by the frontend: transport security of an `http://localhost` backend, authentication,
 encryption at rest, and who else can reach the backend. These belong to the backend and its host.
 
+### If the backend refuses or cannot be reached
+
+The backend (Phase 3) checks the `Host` and `Origin` of requests. The page shows the backend's own
+message plus a hint; these are the causes:
+
+| What you see | Cause | Fix (on the backend) |
+|---|---|---|
+| "Request refused by the backend" + `BTLA_ALLOWED_HOSTS` hint (HTTP 403, `reason: host`) | the page or API was opened under a name the backend does not answer to | open it through `localhost` / `127.0.0.1`, or list the name in `BTLA_ALLOWED_HOSTS` |
+| "Request refused by the backend" + `BTLA_CORS_ORIGINS` hint (HTTP 403, `reason: origin`) | an upload or delete came from a page whose origin is not listed | list the page address in `BTLA_CORS_ORIGINS` (the e2e runner sets `http://127.0.0.1:8765`) |
+| "Backend unreachable" although it is running, with a CORS error in the browser console | the same two refusals, when the page and the API are on **different origins**: the 403 carries no CORS header, so the browser hides it and the page cannot tell which one it was | check both settings above |
+| "File too large" + "up to N lines" (HTTP 413, `max_lines`) | more lines than the backend accepts (default 200,000); the byte limit is checked in the page first, the line limit only by the backend | split the log |
+| red "NOT ENCRYPTED" banner | the page and backend are served over plain `http` from another computer (`python -m src.web --allow-remote`) | use `localhost`, or put https in front; the backend has no login either |
+
 ## Structure
 
 ```

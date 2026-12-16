@@ -212,3 +212,37 @@ test('state: the last analysis id lives in sessionStorage only, and an old local
   assert.equal(globalThis.sessionStorage.getItem('bla.lastAnalysis'), null);
   assert.equal([...globalThis.localStorage._m.keys()].some((k) => k.includes('last') || k.includes(ID)), false);
 });
+
+test('describeError: 403 forbidden is explained by details.reason, without echoing the response', () => {
+  const mk = (details) => new api.ApiError('http', 'This request was refused because its Host ...', { status: 403, code: 'forbidden', details });
+  const host = describeError(mk({ reason: 'host' }));
+  assert.equal(host.title, 'Request refused by the backend');
+  assert.match(host.detail, /BTLA_ALLOWED_HOSTS/);
+  const origin = describeError(mk({ reason: 'origin' }));
+  assert.match(origin.detail, /BTLA_CORS_ORIGINS/);
+  assert.equal(describeError(mk({ reason: '<script>x</script>' })).detail, 'The backend refused this request.');
+  assert.equal(describeError(mk(undefined)).detail, 'The backend refused this request.');
+});
+
+test('describeError: 413 shows the byte limit or the line limit', () => {
+  const bytes = describeError(new api.ApiError('http', 'too big', { status: 413, code: 'file_too_large', details: { max_bytes: 5242880, received_bytes: 6000000 } }));
+  assert.match(bytes.detail, /5(\.0)? MB|5 MiB|5,?242,?880|5\.0 MiB/i);
+  const lines = describeError(new api.ApiError('http', 'The file has more than 200000 lines.', { status: 413, code: 'file_too_large', details: { max_lines: 200000 } }));
+  assert.equal(lines.detail, 'The backend accepts logs of up to 200,000 lines.');
+  assert.equal(lines.title, 'File too large');
+});
+
+test('getConfig: a page served over plain http from another computer is flagged, localhost and https are not', () => {
+  globalThis.localStorage = store();
+  const set = (origin) => { const u = new URL(origin); globalThis.location = { search: '?mode=live', origin, href: origin, protocol: u.protocol, hostname: u.hostname, host: u.host }; };
+  set('http://192.168.1.20:8000');
+  assert.equal(getConfig().pageUnencrypted, true);
+  assert.equal(getConfig().apiIssue, null, 'still usable: the backend was started with --allow-remote on purpose');
+  set('http://fedora.local:8000');
+  assert.equal(getConfig().pageUnencrypted, true);
+  for (const ok of ['http://127.0.0.1:8000', 'http://localhost:8000', 'https://tools.example.org']) {
+    set(ok);
+    assert.equal(getConfig().pageUnencrypted, false, ok);
+  }
+  at('');
+});
