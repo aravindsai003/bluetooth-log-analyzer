@@ -183,7 +183,6 @@ def health_body(settings: Settings, rule_count: int) -> Dict[str, Any]:
         "limits": {
             "max_upload_bytes": settings.max_upload_bytes,
             "max_line_length": settings.max_line_length,
-            "max_lines": settings.max_lines,
             "max_result_entries": settings.max_result_entries,
             "max_stored_results": settings.store_max_items,
             "result_ttl_seconds": settings.store_ttl_seconds,

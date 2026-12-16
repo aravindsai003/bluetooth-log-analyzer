@@ -167,4 +167,4 @@ def test_normal_requests_from_a_listed_origin_still_work(browser, api, origins):
     result = _fetch_from(browser, origins["listed"], f"http://localhost:{api}/api/health")
 
     assert result["readable"] is True and result["status"] == 200
-    assert result["body"]["limits"]["max_lines"] > 0
+    assert result["body"]["status"] == "ok"

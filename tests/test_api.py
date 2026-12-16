@@ -1545,10 +1545,10 @@ def test_retry_after_is_readable_by_a_page_on_a_listed_origin():
     assert b"Retry-After" in headers[b"access-control-expose-headers"]
 
 
-def test_health_reports_the_line_limit():
-    client = make_client(dataclasses.replace(Settings(), max_lines=1234))
+def test_health_limits_keep_exactly_the_agreed_keys():
+    # The frontend's live contract check compares this key set exactly, so a new key (for example
+    # max_lines) must be agreed with the frontend first; see the contract changelog.
+    limits = make_client().get("/api/health").json()["limits"]
 
-    limits = client.get("/api/health").json()["limits"]
-
-    assert limits["max_lines"] == 1234
-    assert isinstance(limits["max_lines"], int)
+    assert set(limits) == {"max_upload_bytes", "max_line_length", "max_result_entries",
+                           "max_stored_results", "result_ttl_seconds"}
