@@ -110,6 +110,7 @@ message plus a hint; these are the causes:
 | "Request refused by the backend" + `BTLA_CORS_ORIGINS` hint (HTTP 403, `reason: origin`) | an upload or delete came from a page whose origin is not listed | list the page address in `BTLA_CORS_ORIGINS` (the e2e runner sets `http://127.0.0.1:8765`) |
 | "Backend unreachable" although it is running, with a CORS error in the browser console | the same two refusals, when the page and the API are on **different origins**: the 403 carries no CORS header, so the browser hides it and the page cannot tell which one it was | check both settings above |
 | "File too large" + "up to N lines" (HTTP 413, `max_lines`) | more lines than the backend accepts (default 200,000); the byte limit is checked in the page first, the line limit only by the backend | split the log |
+| "The backend is busy" (HTTP 503, `busy`, `Retry-After`) | as many uploads as `BTLA_MAX_CONCURRENT_UPLOADS` (default 4) are being handled; the refused one was not read or stored | wait a few seconds and press **Try again**: the file stays selected. `Retry-After` is used when the browser may read it (same origin); otherwise the page says 2 seconds, the backend's usual value |
 | red "NOT ENCRYPTED" banner | the page and backend are served over plain `http` from another computer (`python -m src.web --allow-remote`) | use `localhost`, or put https in front; the backend has no login either |
 
 ## Structure

@@ -11,11 +11,11 @@ export class ApiError extends Error {
   /**
    * @param {'network'|'timeout'|'http'|'invalid_response'|'bad_request'} kind
    * @param {string} message  shown to the user (the backend's error.message when there is one)
-   * @param {{status?: number|null, code?: string|null, details?: object|null, detail?: string|null, url?: string|null}} extra
+   * @param {{status?: number|null, code?: string|null, details?: object|null, detail?: string|null, url?: string|null, retryAfter?: number|null}} extra
    *   `code` and `details` come from the backend's error envelope
    *   {"error": {"code", "message", "details"}}; `detail` is free text for diagnostics.
    */
-  constructor(kind, message, { status = null, code = null, details = null, detail = null, url = null } = {}) {
+  constructor(kind, message, { status = null, code = null, details = null, detail = null, url = null, retryAfter = null } = {}) {
     super(message);
     this.name = 'ApiError';
     this.kind = kind;
@@ -24,6 +24,7 @@ export class ApiError extends Error {
     this.details = details;
     this.detail = detail;
     this.url = url;
+    this.retryAfter = retryAfter; // seconds, from a Retry-After header the page was allowed to read
   }
 }
 
@@ -92,6 +93,13 @@ async function request(path, { method = 'GET', body, timeoutMs, expect = 'json',
  * body is {"error": {"code", "message", "details"}}; anything else (a proxy's
  * HTML page, say) falls back to the HTTP status line.
  */
+/** Retry-After as whole seconds (1 to 60), or null. A date, junk or a header hidden by CORS gives null. */
+export function retryAfterSeconds(response) {
+  const raw = response?.headers?.get?.('retry-after');
+  if (typeof raw !== 'string' || !/^\d{1,4}$/.test(raw.trim())) return null;
+  return Math.min(60, Math.max(1, Number(raw.trim())));
+}
+
 async function httpError(response, url, notFoundMeansExpired) {
   const statusLine = `Backend returned HTTP ${response.status}${response.statusText ? ` ${messageText(response.statusText, 60)}` : ''}`;
   let code = null;
@@ -112,7 +120,7 @@ async function httpError(response, url, notFoundMeansExpired) {
   if (code === 'not_found' && notFoundMeansExpired) message = EXPIRED_MESSAGE;
   // A body that is not the documented error envelope is never echoed (it could contain anything).
   if (!message) message = statusLine;
-  return new ApiError('http', message, { status: response.status, code, details, url });
+  return new ApiError('http', message, { status: response.status, code, details, url, retryAfter: retryAfterSeconds(response) });
 }
 
 function sleep(ms) {

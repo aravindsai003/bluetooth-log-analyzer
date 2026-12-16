@@ -84,6 +84,7 @@ const CODE_TITLES = {
   not_found: 'Analysis not found',
   history_unavailable: 'History is not available', // set by the frontend when GET /api/results does not exist
   forbidden: 'Request refused by the backend',
+  busy: 'The backend is busy',
   method_not_allowed: 'Request not allowed',
   internal_error: 'The backend hit an internal error',
 };
@@ -98,6 +99,13 @@ export function describeError(error) {
     }
     if (error.code === 'file_too_large' && Number.isFinite(error.details?.max_lines)) {
       detail = `The backend accepts logs of up to ${error.details.max_lines.toLocaleString('en-US')} lines.`;
+    }
+    if (error.code === 'busy') {
+      // 503 busy: nothing was read or stored; the same upload can simply be sent again.
+      // Retry-After is used when the browser may read it (same origin), else the backend's usual 2 s.
+      const wait = Number.isFinite(error.retryAfter) ? error.retryAfter : 2;
+      const limit = Number.isFinite(error.details?.max_concurrent_uploads) ? ` (the backend handles ${error.details.max_concurrent_uploads} at a time)` : '';
+      detail = `Other uploads are being handled${limit}. Your file is still selected and nothing was stored. Try again in about ${wait} second${wait === 1 ? '' : 's'}.`;
     }
     if (error.code === 'forbidden') {
       // details.reason is 'host' or 'origin' (contract section 5). Fixed texts; nothing from the response is echoed.

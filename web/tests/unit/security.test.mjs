@@ -246,3 +246,38 @@ test('getConfig: a page served over plain http from another computer is flagged,
   }
   at('');
 });
+
+test('retryAfterSeconds: whole seconds only, bounded; a date or a missing header gives null', () => {
+  const r = (v) => api.retryAfterSeconds({ headers: new Headers(v === undefined ? {} : { 'retry-after': v }) });
+  assert.equal(r('2'), 2);
+  assert.equal(r(' 7 '), 7);
+  assert.equal(r('0'), 1);
+  assert.equal(r('9999'), 60);
+  assert.equal(r('Wed, 21 Oct 2026 07:28:00 GMT'), null);
+  assert.equal(r('-3'), null);
+  assert.equal(r('2; evil'), null);
+  assert.equal(r(undefined), null);
+});
+
+test('503 busy: the error carries code, details and Retry-After; describeError explains it and says the file is kept', async () => {
+  globalThis.localStorage = store();
+  at('?mode=live&api=http://127.0.0.1:9000');
+  const body = { error: { code: 'busy', message: 'The server is busy with other uploads. Try again in a moment.', details: { max_concurrent_uploads: 4 } } };
+  globalThis.fetch = async () => new Response(JSON.stringify(body), { status: 503, headers: { 'content-type': 'application/json', 'retry-after': '3' } });
+  let error;
+  try { await api.analyze(new File(['x'], 'a.log')); } catch (e) { error = e; }
+  assert.equal(error.status, 503);
+  assert.equal(error.code, 'busy');
+  assert.equal(error.retryAfter, 3);
+  assert.equal(error.details.max_concurrent_uploads, 4);
+  const d = describeError(error);
+  assert.equal(d.title, 'The backend is busy');
+  assert.match(d.detail, /4 at a time/);
+  assert.match(d.detail, /still selected/);
+  assert.match(d.detail, /in about 3 seconds/);
+  // header hidden by CORS: the backend's usual 2 seconds
+  globalThis.fetch = async () => new Response(JSON.stringify(body), { status: 503, headers: { 'content-type': 'application/json' } });
+  try { await api.analyze(new File(['x'], 'a.log')); } catch (e) { error = e; }
+  assert.equal(error.retryAfter, null);
+  assert.match(describeError(error).detail, /in about 2 seconds/);
+});

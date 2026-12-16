@@ -779,6 +779,50 @@ def run_security(browser, tmp):
         pg.wait_for_selector("#file-input", state="attached")
     ctx.close()
 
+
+    # 503 busy: clear message, the chosen file stays selected, and one click sends the same file again
+    S3 = "SECURITY/busy [simulated]"
+    sent = []
+
+    def busy_handler(route, request):
+        path = request.url.split("?")[0].replace(FAKE, "")
+        if request.method == "OPTIONS":
+            return route.fulfill(status=204, headers=cors)
+        if path == "/api/health":
+            return route.fulfill(status=200, headers=js, body=json.dumps(health))
+        if path == "/api/analyze":
+            sent.append(request.post_data_buffer or b"")
+            if len(sent) <= 2:
+                headers = {**js, "retry-after": "5", "access-control-expose-headers": "Retry-After"} if len(sent) == 1 else js
+                return route.fulfill(status=503, headers=headers, body=json.dumps({"error": {"code": "busy", "message": "The server is busy with other uploads. Try again in a moment.", "details": {"max_concurrent_uploads": 4}}}))
+            return route.fulfill(status=201, headers=js, body=json.dumps(hostile_result(True)))
+        return route.fulfill(status=404, headers=js, body=json.dumps({"error": {"code": "not_found", "message": "No.", "details": {}}}))
+
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(re.compile(r"^http://127\.0\.0\.1:9999/"), busy_handler)
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    pg.goto(f"{APP}/?mode=live&api={FAKE}")
+    pg.wait_for_selector("html[data-ready=true]")
+    pg.evaluate("location.hash = '#/upload'")
+    pg.wait_for_selector("[data-route=upload].is-active")
+    pg.set_input_files("#file-input", files=[{"name": "keep-me.log", "mimeType": "text/plain", "buffer": b"Bluetooth: hci0: busy test\n"}])
+    pg.click("#analyze-btn")
+    pg.wait_for_selector(".state-error")
+    txt = pg.locator(".state-error").inner_text()
+    check(S3, "busy: title, the backend's message and the retry hint (Retry-After 5 s, readable because the backend exposes it)",
+          "The backend is busy" in txt and "Try again in a moment" in txt and "in about 5 seconds" in txt and "4 at a time" in txt, txt.replace("\n", " | ")[:220])
+    check(S3, "busy: the chosen file is still shown and the analyse button is usable", "keep-me.log" in pg.locator("#file-info").inner_text() and pg.locator("#analyze-btn").is_enabled())
+    pg.get_by_role("button", name="Try again").click()
+    pg.wait_for_function("() => document.querySelector('.state-error')?.innerText.includes('in about 2 seconds')")
+    check(S3, "busy again (header not exposed): falls back to 'about 2 seconds'", "in about 2 seconds" in pg.locator(".state-error").inner_text())
+    pg.get_by_role("button", name="Try again").click()
+    pg.wait_for_selector("#upload-success")
+    check(S3, "retry succeeded without choosing the file again, and the same file was sent each time",
+          len(sent) == 3 and all(b'filename="keep-me.log"' in b and b"busy test" in b for b in sent), str(len(sent)))
+    check(S3, "after success no error is left on the page", pg.locator(".state-error").count() == 0)
+    ctx.close()
+
     # ---- 9. a page served over plain http from another computer (backend started with --allow-remote) ----
     LAN = "http://lan.test:8000"
     web_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
@@ -1014,6 +1058,64 @@ def run_history_ui_simulated(browser, api):
 
 
 # ======================================================== HISTORY (real backend)
+
+def run_live_busy(browser, tmp):
+    """Real backend, one upload slot (BTLA_MAX_CONCURRENT_UPLOADS=1), the slot held by a half-sent upload."""
+    import socket
+    S = "LIVE-BACKEND/busy"
+    api = "http://127.0.0.1:8011"
+    env = dict(os.environ, BTLA_CORS_ORIGINS=APP, BTLA_MAX_CONCURRENT_UPLOADS="1")
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "src.web.main:app", "--port", "8011", "--log-level", "warning"],
+                            cwd=str(REPO), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    holder = None
+    try:
+        if not wait_http(f"{api}/api/health"):
+            skipped.append(f"{S}: the second backend (port 8011) did not start; 503 busy not tested against a real backend")
+            return
+        boundary = "----hold"
+        head = f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="hold.log"\r\nContent-Type: text/plain\r\n\r\nBluetooth: partial'
+        holder = socket.create_connection(("127.0.0.1", 8011))
+        holder.sendall((f"POST /api/analyze HTTP/1.1\r\nHost: 127.0.0.1:8011\r\nContent-Type: multipart/form-data; boundary={boundary}\r\n"
+                        f"Content-Length: 100000\r\n\r\n{head}").encode())
+        time.sleep(1)
+        body = b'--b\r\nContent-Disposition: form-data; name="file"; filename="x.log"\r\nContent-Type: text/plain\r\n\r\nBluetooth: x\r\n--b--\r\n'
+        req = urllib.request.Request(f"{api}/api/analyze", data=body, method="POST", headers={"Content-Type": "multipart/form-data; boundary=b"})
+        try:
+            urllib.request.urlopen(req, timeout=10)
+            status, headers, raw = 200, {}, b""
+        except urllib.error.HTTPError as exc:
+            status, headers, raw = exc.code, exc.headers, exc.read()
+        if status != 503:
+            skipped.append(f"{S}: with BTLA_MAX_CONCURRENT_UPLOADS=1 and the slot held, the backend answered HTTP {status}, not 503: it has no upload admission control. Nothing in this group ran.")
+            return
+        env_body = json.loads(raw)
+        check(S, "real 503: error.code busy, details.max_concurrent_uploads 1, Retry-After header present",
+              env_body["error"]["code"] == "busy" and env_body["error"]["details"].get("max_concurrent_uploads") == 1 and (headers.get("Retry-After") or "").isdigit(), f"{headers.get('Retry-After')} {env_body}")
+        ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+        pg = ctx.new_page()
+        pg.set_default_timeout(20000)
+        pg.goto(f"{APP}/?mode=live&api={api}")
+        pg.wait_for_selector("html[data-ready=true]")
+        pg.evaluate("location.hash = '#/upload'")
+        pg.wait_for_selector("[data-route=upload].is-active")
+        pg.set_input_files("#file-input", files=[{"name": "mine.log", "mimeType": "text/plain", "buffer": b"Bluetooth: hci0: real busy\n"}])
+        pg.click("#analyze-btn")
+        pg.wait_for_selector(".state-error")
+        txt = pg.locator(".state-error").inner_text()
+        check(S, "UI: 'The backend is busy', the backend's message, the limit and a retry time", "The backend is busy" in txt and "1 at a time" in txt and "in about" in txt and "seconds" in txt, txt.replace("\n", " | ")[:200])
+        check(S, "UI: the file stays selected and the button works", "mine.log" in pg.locator("#file-info").inner_text() and pg.locator("#analyze-btn").is_enabled())
+        holder.close()
+        holder = None
+        time.sleep(1.5)
+        pg.get_by_role("button", name="Try again").click()
+        pg.wait_for_selector("#upload-success")
+        check(S, "after the slot is free, 'Try again' analyses the same file without choosing it again", pg.locator("#upload-success").is_visible() and "mine.log" in pg.locator("#file-info").inner_text())
+        ctx.close()
+    finally:
+        if holder is not None:
+            holder.close()
+        proc.terminate()
+
 
 def run_live_history(browser, api, tmp):
     """History against the REAL backend. Skipped, and reported as skipped, when the backend has no history endpoint."""
@@ -1411,18 +1513,18 @@ def run_live(browser, api, tmp):
     check(S, "[simulated] 500 internal_error: backend message shown with retry", e500["error"]["message"] in pg.locator(".state-error").inner_text() and pg.locator("text=Try again").count() == 1, pg.locator(".state-error").inner_text()[:200])
     pg.unroute("**/api/analyze")
     pg.route("**/api/analyze", lambda r: r.fulfill(status=201, content_type="application/json", body='{"nope":1}'))
-    pg.click("text=Try again"); pg.wait_for_selector(".state-error")
+    pg.get_by_role("button", name="Try again").click(); pg.wait_for_selector(".state-error")
     check(S, "[simulated] 201 without the required fields is an invalid response", "missing required fields" in pg.locator(".state-error").inner_text())
     pg.unroute("**/api/analyze")
     pg.route("**/api/analyze", lambda r: r.fulfill(status=201, content_type="text/html", body="<html>proxy</html>"))
-    pg.click("text=Try again"); pg.wait_for_selector(".state-error")
+    pg.get_by_role("button", name="Try again").click(); pg.wait_for_selector(".state-error")
     check(S, "[simulated] HTML instead of JSON is an invalid response", "not valid JSON" in pg.locator(".state-error").inner_text())
     pg.unroute("**/api/analyze")
     pg.route("**/api/analyze", lambda r: r.abort())
-    pg.click("text=Try again"); pg.wait_for_selector(".state-error")
+    pg.get_by_role("button", name="Try again").click(); pg.wait_for_selector(".state-error")
     check(S, "[simulated] network failure shown as backend unreachable", "unreachable" in pg.locator(".state-error").inner_text().lower())
     pg.unroute("**/api/analyze")
-    pg.click("text=Try again"); pg.wait_for_selector("#upload-success")
+    pg.get_by_role("button", name="Try again").click(); pg.wait_for_selector("#upload-success")
     check(S, "Try again succeeds once the backend answers (real)", pg.locator("#upload-success").is_visible())
     aid = p.last_id()  # the analysis created by the successful "Try again"
     pg.route(f"**/api/results/{aid}", lambda r: r.fulfill(status=200, content_type="application/json", body='{"hello":"world"}'))
@@ -1485,6 +1587,8 @@ def main():
                 run_live(browser, api, tmp)
                 run_history_ui_simulated(browser, api)
                 run_live_history(browser, api, tmp)
+                if not args.live_url:
+                    run_live_busy(browser, tmp)  # needs its own backend (one upload slot)
             browser.close()
     finally:
         for proc in procs:
