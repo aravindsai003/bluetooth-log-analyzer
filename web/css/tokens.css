@@ -30,7 +30,7 @@
   --border: #2a3140;
   --border-subtle: #212836;      /* new: hairlines inside tables and lists */
   --border-strong: #3a4252;      /* new: emphasis, drag-over, selected outlines */
-  --border-control: var(--border); /* borders of form controls. Dark baseline = --border (see README: known gap) */
+  --border-control: #5f6b7c;     /* form-control borders: 3.4:1 on the input fill, 3.2:1 on --surface (WCAG 1.4.11) */
 
   /* Text hierarchy */
   --text: #e6e9ef;               /* primary */

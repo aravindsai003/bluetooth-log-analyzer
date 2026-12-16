@@ -93,8 +93,9 @@ const CONTROL_BORDER_PAIRS = [
   ['form-control border on --input-bg', 'border-control', 'input-bg', 3],
   ['form-control border on --surface', 'border-control', 'surface', 3],
 ];
-// Known gaps in the shipped dark baseline, reported but not failed (changing them changes the existing look; see README).
-const KNOWN_GAPS = new Set(['dark|form-control border on --input-bg', 'dark|form-control border on --surface']);
+// Known gaps: none. (The dark form-control border gap, 1.3-1.4:1 in the original baseline, was closed by --border-control #5f6b7c.)
+// Add an entry here, 'theme|label', only to record a deliberate, documented exception; it is reported, never silently ignored.
+const KNOWN_GAPS = new Set();
 
 for (const theme of Object.keys(THEMES)) {
   test(`[${theme}] text contrast meets WCAG AA (4.5:1) for every pairing the stylesheet uses`, () => {
@@ -144,11 +145,12 @@ test('every var(--token) used by the stylesheets is defined in tokens.css', () =
   assert.deepEqual([...new Set(undefinedRefs)], []);
 });
 
-test('dark theme values are the original shipped values (visual baseline must not drift silently)', () => {
+test('dark theme values are the original shipped values plus the one documented a11y change (baseline must not drift silently)', () => {
   const expected = {
     '--bg': '#0f131a', '--surface': '#171c26', '--surface-2': '#1e2531', '--border': '#2a3140', '--text': '#e6e9ef',
     '--text-dim': '#9aa4b2', '--accent': '#5b9cf5', '--accent-contrast': '#08111f', '--error': '#ef6b6b',
     '--warning': '#f2b84b', '--info': '#6aa9f4', '--ok': '#4fd18b', '--radius': 'var(--radius-lg)', '--sidebar-w': '224px',
+    '--border-control': '#5f6b7c', // the one deliberate change to the baseline palette: a11y fix, see README
     '--radius-lg': '8px',
   };
   for (const [k, v] of Object.entries(expected)) assert.equal(base.get(k), v, `${k} changed`);

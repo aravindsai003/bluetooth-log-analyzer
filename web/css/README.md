@@ -32,7 +32,7 @@ theme is decided in exactly one place, `js/theme.js` (and its pre-paint twin `js
 | `--border` | `#2a3140` | `#dde2e9` | default 1px line |
 | `--border-subtle` | `#212836` | `#eceff3` | hairlines inside tables/lists (new, available) |
 | `--border-strong` | `#3a4252` | `#c3cbd6` | emphasis outlines (new, available) |
-| `--border-control` | `var(--border)` | `#7d8796` | form-control border (3:1 in light) |
+| `--border-control` | `#5f6b7c` | `#7d8796` | form-control border (`.input`); 3:1 or better in both themes |
 | `--text` | `#e6e9ef` | `#12161c` | primary text |
 | `--text-dim` | `#9aa4b2` | `#4a5565` | secondary text, AA on every surface |
 | `--text-faint` | `#6f7a8a` | `#7b8696` | decoration only. **Never essential text** |
@@ -134,9 +134,11 @@ dark. In light they are readable but weaker (e.g. the warning yellow on white). 
 - Not colour alone: severity badges carry text; a toggled severity chip now also shows a check mark; the active nav item has a bar
   and `aria-current`; forced-colours mode keeps borders/outlines.
 - Disabled controls keep their existing reduced-opacity, `not-allowed` treatment (exempt from contrast rules).
-- **Known baseline gap (dark):** form-control borders are 1.3-1.4:1 against their surroundings (WCAG 1.4.11 asks for 3:1). The
-  dark values were preserved on purpose. Proposed fix, one token: dark `--border-control: #5f6b7c` (3.4:1 on inputs, 3.2:1 on
-  surfaces). Light already complies.
+- **Form-control borders (WCAG 1.4.11, 3:1):** measured on every real `.input` in the app (search, category and sort selects, the two
+  Settings fields). Dark: 3.44:1 against the input fill and 3.15-3.44:1 against the surface behind it (worst case: the Settings dialog).
+  Light: 3.42-3.63:1. The original dark border (`--border`, 1.3-1.4:1) was the only known gap; `--border-control: #5f6b7c` closes it, and
+  it is the single deliberate change to the original dark palette. Buttons and chips are identified by their text, so their borders are
+  not subject to the 3:1 rule and are unchanged.
 
 ## Changing tokens
 
