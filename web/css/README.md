@@ -95,6 +95,8 @@ inline): no violations, the font loads, and the mock e2e passes.
 
 ## Theme contract (for NEXUS)
 
+Exact wiring diffs, the Settings-control contract, CSP notes and ownership rules are in [`INTEGRATION.md`](INTEGRATION.md).
+
 `html[data-theme]` is `dark` or `light`. `html[data-theme-preference]` is `system`, `light` or `dark`. The preference is
 stored in `localStorage` key **`bla.theme`**. No value saved, or an invalid one, means **`dark`**
 (`DEFAULT_PREFERENCE` in `theme.js`; the one-line switch to `system` once light-theme QA is signed off).
