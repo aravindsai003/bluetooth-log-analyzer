@@ -11,8 +11,9 @@ Variable                 Default     Meaning
 ======================== =========== ==========================================
 BTLA_MAX_UPLOAD_BYTES    5242880     Largest accepted upload (bytes)
 BTLA_MAX_LINE_LENGTH     4096        Longer log lines are truncated
-BTLA_MAX_CONCURRENT_ANALYSES 4       How many uploads are analysed at the same time; the
-                                     others wait (bounds memory under many uploads)
+BTLA_MAX_CONCURRENT_UPLOADS  4       Uploads handled at the same time. One more is refused
+                                     at once (503 busy) before its body is read, which
+                                     bounds the memory uploads can use
 BTLA_MAX_LINES           200000      Uploads with more lines are rejected (a 5 MiB file of
                                      one-character lines would otherwise cost ~13 s CPU
                                      and ~700 MB memory)
@@ -55,7 +56,7 @@ DB_DEFAULT_MAX_ITEMS = 1000
 DB_DEFAULT_TTL_SECONDS = 30 * 24 * 3600
 MAX_TTL_SECONDS = 366 * 24 * 3600
 DEFAULT_MAX_LINES = 200_000
-DEFAULT_MAX_CONCURRENT_ANALYSES = 4
+DEFAULT_MAX_CONCURRENT_UPLOADS = 4
 
 DEFAULT_CORS_ORIGINS: Tuple[str, ...] = (
     "http://localhost:3000",
@@ -86,7 +87,7 @@ class Settings:
     max_upload_bytes: int = 5 * MIB
     max_line_length: int = 4096
     max_lines: int = DEFAULT_MAX_LINES
-    max_concurrent_analyses: int = DEFAULT_MAX_CONCURRENT_ANALYSES
+    max_concurrent_uploads: int = DEFAULT_MAX_CONCURRENT_UPLOADS
     top_n: int = 5
     max_errors: int = 10
     max_result_entries: int = 2000
@@ -136,8 +137,8 @@ class Settings:
                 source, "BTLA_MAX_LINE_LENGTH", defaults.max_line_length, 128, 65536
             ),
             max_lines=_int_setting(source, "BTLA_MAX_LINES", defaults.max_lines, 1, 5_000_000),
-            max_concurrent_analyses=_int_setting(
-                source, "BTLA_MAX_CONCURRENT_ANALYSES", defaults.max_concurrent_analyses, 1, 64
+            max_concurrent_uploads=_int_setting(
+                source, "BTLA_MAX_CONCURRENT_UPLOADS", defaults.max_concurrent_uploads, 1, 64
             ),
             top_n=defaults.top_n,
             max_errors=defaults.max_errors,

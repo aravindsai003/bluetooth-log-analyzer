@@ -4,7 +4,9 @@ Each group names the risk it guards against. Nothing here needs FastAPI: the
 HTTP-level versions of these checks are in ``tests/test_api.py`` (CI only).
 """
 
+import asyncio
 import dataclasses
+import json
 import os
 import re
 import sqlite3
@@ -22,6 +24,7 @@ from src.privacy import redact_macs
 from src.service import UploadError, analyze_upload, sanitize_filename
 from src.storage.sqlite_repository import SqliteAnalysisRepository
 from src.web import errors
+from src.web.admission import UploadAdmissionMiddleware
 from src.web import __main__ as launcher
 from src.web.guard import (
     RequestGuardMiddleware,
@@ -467,3 +470,199 @@ def test_the_remote_warning_is_printed_for_every_non_local_address():
     for host in ("0.0.0.0", "192.168.1.5", "example.com"):
         assert launcher.startup_lines(host, 8000, api_only=False)[-1].startswith("WARNING")
     assert not any(l.startswith("WARNING") for l in launcher.startup_lines("127.0.0.1", 8000, False))
+
+
+def _run(coroutine):
+    """Run a scenario with a deadline, so a broken limiter fails the test instead of hanging it."""
+    async def bounded():
+        return await asyncio.wait_for(coroutine, timeout=10)
+
+    return asyncio.run(bounded())
+
+
+# --- admission control: surplus uploads are refused before their body is read ------------------------
+
+class _Gate:
+    """An application that holds every upload until released, and counts what it is asked to read."""
+
+    def __init__(self):
+        self.release = asyncio.Event()
+        self.entered = 0
+
+    async def __call__(self, scope, receive, send):
+        if scope["path"] == "/api/analyze":
+            self.entered += 1
+            await receive()  # reading the body is what costs memory
+            await self.release.wait()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+
+async def _request(app, method="POST", path="/api/analyze"):
+    """Run one request; returns (messages sent, how many times the body was read)."""
+    sent, reads = [], [0]
+
+    async def receive():
+        reads[0] += 1
+        return {"type": "http.request", "body": b"x" * 100, "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": method, "path": path, "headers": []}
+    await app(scope, receive, send)
+    return sent, reads[0]
+
+
+def _status(sent):
+    return sent[0]["status"]
+
+
+def test_the_surplus_upload_is_refused_at_once_and_its_body_is_never_read():
+    async def scenario():
+        gate = _Gate()
+        admission = UploadAdmissionMiddleware(gate, max_concurrent=2)
+        admitted = [asyncio.ensure_future(_request(admission)) for _ in range(2)]
+        while admission.in_flight < 2:
+            await asyncio.sleep(0)
+
+        refused_sent, refused_reads = await _request(admission)  # returns without waiting
+        other = await _request(admission, "GET", "/api/health")  # not an upload
+        other_post = await _request(admission, "POST", "/api/other")
+
+        assert admission.in_flight == 2  # the refusal took no permit
+        gate.release.set()
+        done = await asyncio.gather(*admitted)
+        return refused_sent, refused_reads, other, other_post, done, admission.in_flight, gate.entered
+
+    refused_sent, refused_reads, other, other_post, done, in_flight, entered = _run(scenario())
+
+    assert _status(refused_sent) == 503
+    assert refused_reads == 0  # the body was never consumed
+    headers = dict(refused_sent[0]["headers"])
+    assert headers[b"retry-after"] == b"2" and headers[b"cache-control"] == b"no-store"
+    body = json.loads(refused_sent[1]["body"])
+    assert body == {"error": {"code": "busy", "message": body["error"]["message"],
+                              "details": {"max_concurrent_uploads": 2}}}
+    assert _status(other[0]) == 200 and _status(other_post[0]) == 200
+    assert [_status(sent) for sent, _ in done] == [200, 200]
+    assert in_flight == 0 and entered == 2  # the refused one never reached the application
+
+
+def test_a_waiting_upload_is_not_queued_it_is_turned_away_deterministically():
+    async def scenario():
+        gate = _Gate()
+        admission = UploadAdmissionMiddleware(gate, max_concurrent=1)
+        first = asyncio.ensure_future(_request(admission))
+        while admission.in_flight < 1:
+            await asyncio.sleep(0)
+        results = [await _request(admission) for _ in range(20)]
+        gate.release.set()
+        await first
+        return results
+
+    results = _run(scenario())
+
+    assert all(_status(sent) == 503 and reads == 0 for sent, reads in results)
+
+
+def test_permits_are_returned_after_success_error_exception_disconnect_and_cancellation():
+    async def scenario():
+        modes = {}
+
+        async def app(scope, receive, send):
+            mode = modes["current"]
+            if mode == "exception":
+                raise RuntimeError("boom")
+            if mode == "error-response":
+                await send({"type": "http.response.start", "status": 413, "headers": []})
+                await send({"type": "http.response.body", "body": b""})
+                return
+            if mode == "disconnect":
+                message = await receive()
+                assert message["type"] == "http.disconnect"
+                return  # the client left; the application gives up
+            if mode == "hang":
+                await asyncio.Event().wait()
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        admission = UploadAdmissionMiddleware(app, max_concurrent=1)
+        seen = {}
+
+        async def receive_disconnect():
+            return {"type": "http.disconnect"}
+
+        for mode in ("success", "error-response", "disconnect"):
+            modes["current"] = mode
+            scope = {"type": "http", "method": "POST", "path": "/api/analyze", "headers": []}
+            receive = receive_disconnect if mode == "disconnect" else None
+
+            async def noop_send(message):
+                pass
+
+            await admission(scope, receive or receive_disconnect, noop_send)
+            seen[mode] = admission.in_flight
+
+        modes["current"] = "exception"
+        try:
+            await _request(admission)
+        except RuntimeError:
+            pass
+        seen["exception"] = admission.in_flight
+
+        modes["current"] = "hang"
+        task = asyncio.ensure_future(_request(admission))
+        while admission.in_flight < 1:
+            await asyncio.sleep(0)
+        sent_while_held, _ = await _request(admission)  # refused: the permit is taken
+        task.cancel()  # the connection went away mid-request
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        seen["cancelled"] = admission.in_flight
+
+        modes["current"] = "success"
+        after, _ = await _request(admission)  # a leaked permit would make this a 503
+        return seen, _status(sent_while_held), _status(after)
+
+    seen, while_held, after = _run(scenario())
+
+    assert seen == {"success": 0, "error-response": 0, "disconnect": 0, "exception": 0, "cancelled": 0}
+    assert while_held == 503 and after == 200
+
+
+def test_admission_never_blocks_the_event_loop():
+    async def scenario():
+        gate = _Gate()
+        admission = UploadAdmissionMiddleware(gate, max_concurrent=1)
+        held = asyncio.ensure_future(_request(admission))
+        while admission.in_flight < 1:
+            await asyncio.sleep(0)
+        ticks = []
+
+        async def ticker():
+            for i in range(50):
+                ticks.append(i)
+                await asyncio.sleep(0)
+
+        started = time.monotonic()
+        await asyncio.gather(ticker(), *[_request(admission) for _ in range(50)])
+        elapsed = time.monotonic() - started
+        gate.release.set()
+        await held
+        return len(ticks), elapsed
+
+    ticks, elapsed = _run(scenario())
+
+    assert ticks == 50 and elapsed < 1
+
+
+def test_admission_limit_is_validated_and_configurable():
+    with pytest.raises(ValueError):
+        UploadAdmissionMiddleware(_Gate(), max_concurrent=0)
+    assert Settings().max_concurrent_uploads == 4
+    assert Settings.from_env({"BTLA_MAX_CONCURRENT_UPLOADS": "8"}).max_concurrent_uploads == 8
+    for bad in ("0", "-1", "many", "65"):
+        with pytest.raises(ConfigError, match="BTLA_MAX_CONCURRENT_UPLOADS"):
+            Settings.from_env({"BTLA_MAX_CONCURRENT_UPLOADS": bad})
+    assert ERROR_STATUS["busy"] == 503

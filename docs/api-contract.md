@@ -639,6 +639,7 @@ Every error uses this envelope and an appropriate HTTP status:
 | 413 | `file_too_large` | Upload exceeds the byte limit, or has more lines than the line limit | `max_bytes`, `received_bytes` (when known), or `max_lines` |
 | 415 | `unsupported_file_content` | File is binary or not UTF-8 text | `{}` |
 | 500 | `internal_error` | Unexpected backend failure (details are logged, not returned) | `{}` |
+| 503 | `busy` | `POST /api/analyze` only: as many uploads as `BTLA_MAX_CONCURRENT_UPLOADS` are already being handled. Nothing was read or stored; retry after the `Retry-After` header (seconds) | `max_concurrent_uploads` |
 
 Examples:
 
@@ -746,6 +747,19 @@ Examples:
 }
 ```
 
+<!-- example:error-busy -->
+```json
+{
+  "error": {
+    "code": "busy",
+    "message": "The server is analysing other uploads right now. Please try again in a few seconds.",
+    "details": {
+      "max_concurrent_uploads": 4
+    }
+  }
+}
+```
+
 For `413`, `received_bytes` is `null` when the request was rejected before the
 whole file had been received (an oversized upload is cut off while streaming, so its
 real size is not known). It is a number when the file arrived in full but was still
@@ -761,6 +775,7 @@ over the limit (a file only slightly over it).
 | Content | Plain UTF-8 text only. Any NUL byte rejects the file (this also catches UTF-16 and most binary formats); a file with more than 10 % undecodable bytes is rejected (`unsupported_file_content`) |
 | Few bad bytes | Accepted, replaced, and reported as warning `invalid_utf8` |
 | Maximum line length | 4 096 characters; longer lines are truncated and reported as warning `truncated_lines` |
+| Concurrent uploads | 4 (`BTLA_MAX_CONCURRENT_UPLOADS`). The next `POST /api/analyze` is refused at once with `503 busy` and a `Retry-After` header, **before its body is read**; there is no queue. The limit counts uploads from the moment they arrive until their response is complete, and applies to this endpoint only (health, results, reports and deletes are never refused for it). Show `message` and offer to retry |
 | Maximum number of lines | 200 000; a file with more is rejected (`413 file_too_large`, `details.max_lines`). Without this, a 5 MiB file of one-character lines costs about 13 s of CPU and 700 MB of memory |
 | File name / extension | Not restricted. The name is only displayed; it is sanitised (directories, control, invisible and line-separator characters removed, MAC addresses masked, at most 255 characters) |
 | Log formats | `dmesg` (plain, `-T`, `-x`, `-r`), `journalctl` short, `short-iso` and `-o json`, and syslog-style lines. Other lines are kept and reported as `unrecognised_lines` |
@@ -896,7 +911,7 @@ Optional settings (environment variables):
 | `BTLA_MAX_UPLOAD_BYTES` | `5242880` | Largest accepted upload |
 | `BTLA_MAX_LINE_LENGTH` | `4096` | Longer lines are truncated |
 | `BTLA_MAX_LINES` | `200000` | Uploads with more lines are rejected |
-| `BTLA_MAX_CONCURRENT_ANALYSES` | `4` | Uploads analysed at the same time; others wait (bounds memory) |
+| `BTLA_MAX_CONCURRENT_UPLOADS` | `4` | Uploads handled at the same time (1 to 64); one more is refused with `503 busy` before its body is read |
 | `BTLA_MAX_RESULT_ENTRIES` | `2000` | Log entries returned per result (1 to 50000) |
 | `BTLA_DB_PATH` | none (`python -m src.web`: `~/.local/share/bluetooth-log-analyzer/analyses.db`) | SQLite database file for saved analyses and history |
 | `BTLA_STORE_MAX_ITEMS` | `100`; `1000` with a database | Analyses kept; the oldest are removed first |
@@ -924,7 +939,7 @@ Optional settings (environment variables):
 | 1.0 | 2026-12-12 | **Draft revised before any client existed**, to match the frontend's proposal (`web/API_CONTRACT.md`): result object flattened (`summary.*` moved to the top level), `created_at` renamed `generated_at`, `source` is now the file name string with the upload facts in `upload`, `entries[]` with `entries_total` and `entries_truncated` added, optional `redact` upload field, `limits.max_result_entries` added to health, ports 8080 added to the default CORS origins. Not a breaking change for anyone: no client had been built against the earlier draft |
 | 1.0 | 2026-12-12 | Compatible: built-in detection rules grew from 9 to 19 (new `rule` names appear in `findings`; `rule_count` in health changes; `controller_reset` no longer reports failed resets, which now come as `controller_reset_failed` with severity `ERROR`). Existing rule names, categories and field shapes are unchanged |
 | 1.0 | 2026-12-13 | Compatible, no change to any endpoint or response: the operator can now keep results across restarts (`BTLA_STORE_DIR`, off by default), and `python -m src.web` serves the web app and the API from one server. `/api/...` behaviour is identical with or without the site |
-| 1.0 | 2026-12-15 | **Security hardening, compatible for clients on this computer:** new error `403 forbidden` (`details.reason` `host` or `origin`) for a request whose `Host` is not allowed or a cross-site `POST`/`DELETE` from an unlisted origin (browser pages from the default CORS origins, and the app served by `python -m src.web`, are unaffected); `413 file_too_large` now also covers more than `BTLA_MAX_LINES` lines (`details.max_lines`); new warning code `unredacted` when `redact=false`; MAC addresses in BlueZ's `dev_AA_BB_CC_DD_EE_FF` form are now masked; file names lose invisible and line-separator characters; `BTLA_CORS_ORIGINS=*` now needs `BTLA_ALLOW_ANY_ORIGIN=yes`; new settings `BTLA_ALLOWED_HOSTS`, `BTLA_MAX_LINES`; `python -m src.web --host` refuses non-local addresses without `--allow-remote` |
+| 1.0 | 2026-12-15 | **Security hardening, compatible for clients on this computer:** new error `403 forbidden` (`details.reason` `host` or `origin`) for a request whose `Host` is not allowed or a cross-site `POST`/`DELETE` from an unlisted origin (browser pages from the default CORS origins, and the app served by `python -m src.web`, are unaffected); `413 file_too_large` now also covers more than `BTLA_MAX_LINES` lines (`details.max_lines`); new `503 busy` (`details.max_concurrent_uploads`, `Retry-After` header) when more than `BTLA_MAX_CONCURRENT_UPLOADS` uploads are in flight, so a client that uploads several logs at once must be ready to retry; new warning code `unredacted` when `redact=false`; MAC addresses in BlueZ's `dev_AA_BB_CC_DD_EE_FF` form are now masked; file names lose invisible and line-separator characters; `BTLA_CORS_ORIGINS=*` now needs `BTLA_ALLOW_ANY_ORIGIN=yes`; new settings `BTLA_ALLOWED_HOSTS`, `BTLA_MAX_LINES`, `BTLA_MAX_CONCURRENT_UPLOADS`; `python -m src.web --host` refuses non-local addresses without `--allow-remote` |
 | 1.0 | 2026-12-15 | Compatible (new endpoints only; no existing request or response changed): `GET /api/results` lists stored analyses (`limit` 1 to 200, `offset`, newest first, `{items, total, limit, offset}`), and `DELETE /api/results/{analysis_id}` removes one (`204`, or `404 not_found`). `DELETE` is now allowed by CORS. Analyses can be kept in a SQLite database that survives restarts (`BTLA_DB_PATH`; `python -m src.web` uses one by default), which also changes the retention defaults when a database is used (30 days, 1000 analyses). `limits.result_ttl_seconds` and `limits.max_stored_results` keep their names and integer type and report the values in force. **Security note:** the list makes every stored analysis visible to anyone who can reach the API, where before only holders of an ID could read one; see section 8 |
 
 ## 11. Open items to confirm

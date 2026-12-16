@@ -1217,41 +1217,103 @@ def test_no_response_reveals_where_the_database_lives(tmp_path):
 
 # -- resource limits ---------------------------------------------------------------------------------
 
-def test_only_a_few_uploads_are_analysed_at_once(monkeypatch):
+@pytest.fixture()
+def parse_counter(monkeypatch):
+    """Count how many request bodies reach the multipart parser."""
+    from starlette.formparsers import MultiPartParser
+
+    calls = []
+    original = MultiPartParser.parse
+
+    async def counting(self):
+        calls.append(1)
+        return await original(self)
+
+    monkeypatch.setattr(MultiPartParser, "parse", counting)
+    return calls
+
+
+def _hold_analyses(monkeypatch):
+    """Make every analysis wait until released; returns (entered, release)."""
     import src.web.app as app_module
 
     real = app_module.analyze_upload
-    running = []
-    peak = []
-    lock = threading.Lock()
+    entered = threading.Semaphore(0)
+    release = threading.Event()
 
-    def slow(*args, **kwargs):
-        with lock:
-            running.append(1)
-            peak.append(len(running))
-        time.sleep(0.05)
-        try:
-            return real(*args, **kwargs)
-        finally:
-            with lock:
-                running.pop()
+    def gated(*args, **kwargs):
+        entered.release()
+        assert release.wait(timeout=20)
+        return real(*args, **kwargs)
 
-    monkeypatch.setattr(app_module, "analyze_upload", slow)
-    settings = dataclasses.replace(Settings(), max_concurrent_analyses=2)
-    client = make_client(settings)
-    results = []
+    monkeypatch.setattr(app_module, "analyze_upload", gated)
+    return entered, release
 
-    def send():
-        results.append(upload(client).status_code)
 
-    threads = [threading.Thread(target=send) for _ in range(8)]
+def test_surplus_uploads_are_refused_with_503_before_their_body_is_parsed(monkeypatch, parse_counter):
+    entered, release = _hold_analyses(monkeypatch)
+    client = make_client(dataclasses.replace(Settings(), max_concurrent_uploads=2))
+    first_wave = []
+    threads = [threading.Thread(target=lambda: first_wave.append(upload(client).status_code))
+               for _ in range(2)]
     for thread in threads:
         thread.start()
-    for thread in threads:
-        thread.join()
+    assert entered.acquire(timeout=10) and entered.acquire(timeout=10)  # both are inside
+    assert len(parse_counter) == 2
 
-    assert results == [201] * 8  # nobody is turned away, they wait their turn
-    assert max(peak) <= 2
+    refused = [upload(client, headers={"Origin": ORIGIN}) for _ in range(3)]
+    health = client.get("/api/health")
+    listing = client.get("/api/results")
+
+    release.set()
+    for thread in threads:
+        thread.join(timeout=20)
+
+    for response in refused:
+        assert_error(response, 503, "busy")
+        assert response.json()["error"]["details"] == {"max_concurrent_uploads": 2}
+        assert response.headers["retry-after"] == "2"
+        assert response.headers["access-control-allow-origin"] == ORIGIN  # readable by the app
+        assert response.headers["x-frame-options"] == "DENY"
+    assert len(parse_counter) == 2, "a refused upload's body reached the multipart parser"
+    assert health.status_code == 200 and listing.status_code == 200  # only uploads are limited
+    assert first_wave == [201, 201]  # nobody who was admitted is hurt
+    assert client.get("/api/results").json()["total"] == 2  # and the refused ones left no trace
+
+
+def test_the_permit_is_released_after_every_way_an_upload_can_end(monkeypatch):
+    import src.web.app as app_module
+
+    client = make_client(dataclasses.replace(Settings(), max_concurrent_uploads=1))
+    real = app_module.analyze_upload
+
+    endings = [
+        ("empty file", lambda: upload(client, b""), 400),
+        ("binary file", lambda: upload(client, b"\x00\x01\x02 not text"), 415),
+        ("too many lines", lambda: upload(client, b"a\n" * (2 * 1024 * 1024)), 413),
+        ("bad redact value", lambda: upload(client, fields={"redact": "maybe"}), 400),
+        ("no file part", lambda: client.post("/api/analyze", data={"redact": "true"}), 400),
+        ("broken multipart", lambda: client.post(
+            "/api/analyze", content=b"not multipart at all",
+            headers={"Content-Type": "multipart/form-data; boundary=x"}), 400),
+        ("body over the byte limit", lambda: upload(
+            make_client(dataclasses.replace(Settings(), max_upload_bytes=100_000,
+                                            max_concurrent_uploads=1)), b"x" * 400_000), 413),
+        ("success", lambda: upload(client), 201),
+    ]
+    for name, send, expected in endings:
+        response = send()
+        assert response.status_code == expected, name
+        # With a limit of 1, a leaked permit would make this next upload a 503.
+        assert upload(client).status_code == 201, f"permit not released after: {name}"
+
+    def explode(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(app_module, "analyze_upload", explode)
+    assert_error(upload(client), 500, "internal_error")
+    monkeypatch.setattr(app_module, "analyze_upload", real)
+    assert upload(client).status_code == 201, "permit not released after an exception"
 
 
 def test_the_byte_limit_still_cuts_an_oversized_upload_off_while_it_streams():

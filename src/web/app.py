@@ -6,7 +6,6 @@ This file only wires them to HTTP. The engine works without it.
 """
 
 import logging
-import threading
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Union
 
@@ -38,6 +37,7 @@ from src.detectors import DEFAULT_RULES, Rule
 from src.service import UploadError, analyze_upload, is_valid_analysis_id
 from src.store import ResultStore, create_store
 from src.web import errors
+from src.web.admission import UploadAdmissionMiddleware
 from src.web.guard import RequestGuardMiddleware
 from src.web.limits import BodySizeLimitMiddleware
 from src.web.site import SiteMiddleware
@@ -112,7 +112,6 @@ def create_app(
     if store is None:
         store = create_store(settings)
     _keep_uploads_in_memory(settings.max_upload_bytes + MULTIPART_OVERHEAD_BYTES)
-    analysis_slots = threading.BoundedSemaphore(settings.max_concurrent_analyses)
 
     app = FastAPI(
         title="Bluetooth Log Analyzer API",
@@ -158,12 +157,10 @@ def create_app(
             # The body limiter already capped the request; this read cap is a
             # second guard so the file can never be read without bound.
             data = file.file.read(settings.max_upload_bytes + MULTIPART_OVERHEAD_BYTES + 1)
-            # Each analysis can hold tens of MB: only a few run at once, the rest wait here.
-            with analysis_slots:
-                record = analyze_upload(
-                    data, file.filename, settings=settings, rules=rules, redact=redact_flag
-                )
-                store.save(record)
+            record = analyze_upload(
+                data, file.filename, settings=settings, rules=rules, redact=redact_flag
+            )
+            store.save(record)
         except UploadError as exc:
             return _error(errors.upload_error_response(exc))
         except Exception as exc:
@@ -239,6 +236,11 @@ def create_app(
         BodySizeLimitMiddleware,
         max_body_bytes=settings.max_upload_bytes + MULTIPART_OVERHEAD_BYTES,
         file_limit_bytes=settings.max_upload_bytes,
+    )
+    # Admission control sits inside CORS (a refusal is readable by the browser) and outside
+    # the size limiter, so a surplus upload is refused before any of its body is read.
+    app.add_middleware(
+        UploadAdmissionMiddleware, max_concurrent=settings.max_concurrent_uploads
     )
     app.add_middleware(
         CORSMiddleware,

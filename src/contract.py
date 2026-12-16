@@ -25,6 +25,7 @@ CODE_NOT_FOUND = "not_found"
 CODE_METHOD_NOT_ALLOWED = "method_not_allowed"
 CODE_INTERNAL_ERROR = "internal_error"
 CODE_FORBIDDEN = "forbidden"
+CODE_BUSY = "busy"
 
 # Error code -> HTTP status.
 ERROR_STATUS: Dict[str, int] = {
@@ -37,6 +38,7 @@ ERROR_STATUS: Dict[str, int] = {
     CODE_METHOD_NOT_ALLOWED: 405,
     CODE_FORBIDDEN: 403,
     CODE_INTERNAL_ERROR: 500,
+    CODE_BUSY: 503,
 }
 
 # Fixed messages for errors that do not come from the service layer.
@@ -49,6 +51,7 @@ MESSAGE_ROUTE_NOT_FOUND = "No such endpoint."
 MESSAGE_INVALID_REDACT = "The 'redact' field must be 'true' or 'false'."
 MESSAGE_METHOD_NOT_ALLOWED = "This endpoint does not support that HTTP method."
 MESSAGE_INTERNAL_ERROR = "An unexpected error occurred. The analysis was not completed."
+MESSAGE_BUSY = "The server is analysing other uploads right now. Please try again in a few seconds."
 # Fixed texts: they never repeat what the client sent (no header values are echoed back).
 MESSAGE_FORBIDDEN_HOST = (
     "This request was refused because its Host is not one this server answers to. "

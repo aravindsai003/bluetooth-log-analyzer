@@ -44,7 +44,7 @@ never a bigger one, so you can read the engine without knowing anything about th
 |---|---|---|---|
 | 1. Engine | `parser`, `reader`, `collector`, `detectors`, `stats`, `privacy`, `report`, `analyzer` (all in `src/`) | Turn log text into entries, findings, statistics and a report; the command line is `analyzer.py` | standard library |
 | 2. Service | `config`, `service`, `contract`, `store`, `file_store`, `storage/` | Settings, "uploaded bytes in, result out", the API's constants, and where results are kept (memory, files or SQLite) | standard library |
-| 3. Web | `src/web/app.py`, `site.py`, `__main__.py`, plus `errors.py`, `limits.py`, `guard.py`, `main.py` | HTTP endpoints, serving the pages, size limit, Host/Origin checks, error format | FastAPI, uvicorn |
+| 3. Web | `src/web/app.py`, `site.py`, `__main__.py`, plus `errors.py`, `limits.py`, `admission.py`, `guard.py`, `main.py` | HTTP endpoints, serving the pages, size limit, upload admission, Host/Origin checks, error format | FastAPI, uvicorn |
 | 4. Front end | `web/` | The pages in the browser (written by PLANY) | a browser |
 
 Only `src/web/app.py`, `site.py` and `__main__.py` import a web framework directly.
@@ -64,6 +64,7 @@ Only `src/web/app.py`, `site.py` and `__main__.py` import a web framework direct
 | What the API returns for an analysis | `src/service.py` | `test_service.py`, `test_contract.py` |
 | Endpoints, status codes, error JSON | `src/web/app.py`, `src/web/errors.py` | `test_api.py` |
 | Rejecting oversized uploads | `src/web/limits.py` (bytes), `src/service.py` (lines) | `test_web_limits.py`, `test_security.py` |
+| How many uploads run at once | `src/web/admission.py`, `src/config.py` (`BTLA_MAX_CONCURRENT_UPLOADS`) | `test_security.py`, `test_api.py` |
 | Which hosts and websites may call the API | `src/web/guard.py`, `src/config.py` (`BTLA_ALLOWED_HOSTS`, `BTLA_CORS_ORIGINS`) | `test_security.py`, `test_api.py` |
 | Where results are stored | `src/store.py` (memory, store choice), `src/file_store.py` (files), `src/storage/` (SQLite repository, migrations, shared types) | `test_store.py`, `test_file_store.py`, `test_sqlite_repository.py`, `test_storage_base.py` |
 | The history list and delete endpoints | `src/web/app.py`, `src/contract.py` (pagination, list body) | `test_api.py`, `test_contract.py` |
@@ -335,6 +336,7 @@ bluetooth-log-analyzer/
 │   ├── service.py      # validate + analyze an uploaded log (no web framework)
 │   ├── stats.py        # summary statistics
 │   ├── web/guard.py    # Host and Origin checks, anti-framing headers (no framework needed)
+│   ├── web/admission.py # refuses surplus uploads (503 busy) before their body is read
 │   ├── store.py        # in-memory result store; chooses the store (DB, files, memory)
 │   ├── file_store.py   # optional on-disk result store (BTLA_STORE_DIR)
 │   ├── storage/        # database-independent storage layer
@@ -378,7 +380,7 @@ a network or on the internet. What it does protect:
 | Wildcard CORS set to silence a browser error | `BTLA_CORS_ORIGINS=*` is refused unless `BTLA_ALLOW_ANY_ORIGIN=yes` is also set |
 | The app framed inside another site (clickjacking) | `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'` on every response |
 | Oversized uploads | 5 MiB byte limit enforced while the body streams (cut off before it is parsed); at most 200,000 lines (`BTLA_MAX_LINES`), checked before the file is split; lines over 4,096 characters are truncated; binary and non-UTF-8 files are refused |
-| Many uploads at once | At most 4 analyses run at the same time (`BTLA_MAX_CONCURRENT_ANALYSES`); the rest wait |
+| Many uploads at once | At most 4 uploads are handled at the same time (`BTLA_MAX_CONCURRENT_UPLOADS`). The next one is refused at once with `503 busy` and `Retry-After`, **before its body is read or buffered**. There is no queue of waiting uploads |
 | The raw log being stored | It never is: not in the database, the files, the report or the logs. Uploads are kept in memory, not in temporary files |
 | MAC addresses | Masked as `<MAC>` by default (`AA:BB:CC:DD:EE:FF`, `AA-BB-...` and BlueZ's `dev_AA_BB_...`), including in file names. `redact=false` turns it off, adds an `unredacted` warning to the result, and **stores the raw addresses in the database or files and in the report** |
 | Hostile file names | Directories, control, invisible and line-separator characters are removed; the name is only displayed, never used as a path |
@@ -398,9 +400,13 @@ a network or on the internet. What it does protect:
 - **Data at rest is not encrypted**, and deleted rows can stay in the SQLite file until it
   is rewritten.
 - **No rate limit or user quota.** Each upload is bounded (about 2.5 s of CPU and 40 to
-  100 MB of memory in the worst case measured here), but a client that keeps sending
-  uploads can keep the server busy. Uploads that arrive while four are running wait in
-  memory.
+  100 MB of process memory in the worst case measured here). With the default of 4 at once,
+  uploads can hold roughly 4 x (5 MiB body + up to about 80 MB of analysis) of memory, a few
+  hundred MB at most, and the surplus costs almost nothing because it is refused unread. But
+  a client can keep all four permits busy, or hold them by sending a body very slowly (there
+  is no timeout on a slow upload), and then every other upload gets `503 busy`. The limit
+  is per server process: running several `uvicorn` workers multiplies it. Requests still
+  cost a connection and their headers until they are refused.
 - **Other local users and programs.** Anyone who can already run code as you can read the
   database; the port can also be reached by other local accounts.
 - **`/docs` and `/redoc`** load their page scripts from a public CDN. Leave them alone if
