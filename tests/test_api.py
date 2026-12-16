@@ -1324,3 +1324,231 @@ def test_the_byte_limit_still_cuts_an_oversized_upload_off_while_it_streams():
 
     assert_error(response, 413, "file_too_large")
     assert client.get("/api/results").json()["total"] == 0
+
+
+# --- upload timeouts (HTTP level: the real app, driven with a slow request body) ---------------------
+
+import asyncio  # noqa: E402
+
+_BOUNDARY = "btlaboundary"
+
+
+def _multipart(log=LOG_WITH_MAC):
+    return (
+        f"--{_BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"bt.log\"\r\n"
+        f"Content-Type: text/plain\r\n\r\n".encode() + log + f"\r\n--{_BOUNDARY}--\r\n".encode()
+    )
+
+
+async def _slow_post(app, chunks, path="/api/analyze", headers=()):
+    """POST ``chunks`` to the real app, ``[(delay, bytes)]``, then go silent if the body is incomplete.
+
+    Returns (status, parsed JSON body or raw bytes). The final chunk is sent with ``more_body``
+    False only when ``chunks`` ends with ``None`` as its payload marker (see callers).
+    """
+    queue = list(chunks)
+    sent = []
+
+    async def receive():
+        if queue:
+            delay, payload, more = queue.pop(0)
+            await asyncio.sleep(delay)
+            return {"type": "http.request", "body": payload, "more_body": more}
+        await asyncio.Event().wait()  # the client has gone silent
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+        "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "", "query_string": b"",
+        "client": ("127.0.0.1", 50000), "server": ("localhost", 8000),
+        "headers": [(b"host", b"localhost"),
+                    (b"content-type", f"multipart/form-data; boundary={_BOUNDARY}".encode()),
+                    *headers],
+    }
+    await app(scope, receive, send)
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    return start["status"], dict(start["headers"]), body
+
+
+def _timeout_settings(**overrides):
+    return dataclasses.replace(
+        Settings(), upload_idle_timeout_seconds=1, upload_total_timeout_seconds=2,
+        max_concurrent_uploads=1, **overrides)
+
+
+def _count_analyses(monkeypatch):
+    import src.web.app as app_module
+
+    calls = []
+    real = app_module.analyze_upload
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(app_module, "analyze_upload", counting)
+    return calls
+
+
+def test_a_stalled_upload_gets_408_and_is_never_analysed_or_stored(monkeypatch):
+    calls = _count_analyses(monkeypatch)
+    app = create_app(_timeout_settings())
+    half = _multipart()[:40]
+
+    status, headers, body = asyncio.run(asyncio.wait_for(
+        _slow_post(app, [(0, half, True)]), timeout=15))
+
+    assert status == 408
+    error = json.loads(body)["error"]
+    assert error["code"] == "request_timeout"
+    assert error["details"] == {"reason": "idle", "timeout_seconds": 1}
+    assert headers[b"connection"] == b"close"
+    assert calls == []  # the analysis never ran
+    client = TestClient(app, base_url="http://localhost")
+    assert client.get("/api/results").json()["total"] == 0  # and nothing was stored
+
+
+def test_a_trickling_upload_gets_408_total(monkeypatch):
+    calls = _count_analyses(monkeypatch)
+    app = create_app(_timeout_settings())
+    body = _multipart()
+    chunks = [(0.4, bytes([b]), True) for b in body[:30]]  # a byte every 0.4 s: never idle for 1 s
+
+    status, _, raw = asyncio.run(asyncio.wait_for(_slow_post(app, chunks), timeout=15))
+
+    assert status == 408
+    assert json.loads(raw)["error"]["details"] == {"reason": "total", "timeout_seconds": 2}
+    assert calls == []
+    assert TestClient(app, base_url="http://localhost").get("/api/results").json()["total"] == 0
+
+
+def test_the_permit_is_free_after_a_timeout_and_other_endpoints_stay_available(monkeypatch):
+    calls = _count_analyses(monkeypatch)
+    app = create_app(_timeout_settings())
+    client = TestClient(app, base_url="http://localhost")
+
+    async def scenario():
+        stalled = asyncio.ensure_future(_slow_post(app, [(0, _multipart()[:40], True)]))
+        await asyncio.sleep(0.3)  # the stalled upload now holds the only permit
+        busy = await _slow_post(app, [(0, _multipart(), False)])
+        timed_out = await stalled
+        return busy, timed_out
+
+    busy, timed_out = asyncio.run(asyncio.wait_for(scenario(), timeout=15))
+
+    assert busy[0] == 503 and timed_out[0] == 408
+    assert client.get("/api/health").status_code == 200
+    assert upload(client).status_code == 201  # a leaked permit would make this a 503
+    assert calls == [1]  # only the good upload was analysed
+
+
+def test_a_normal_slow_upload_within_the_limits_is_analysed(monkeypatch):
+    calls = _count_analyses(monkeypatch)
+    app = create_app(_timeout_settings())
+    body = _multipart()
+    third = len(body) // 3
+    chunks = [(0.3, body[:third], True), (0.3, body[third:2 * third], True), (0.3, body[2 * third:], False)]
+
+    status, _, raw = asyncio.run(asyncio.wait_for(_slow_post(app, chunks), timeout=15))
+
+    assert status == 201
+    assert json.loads(raw)["total_entries"] == 3
+    assert calls == [1]
+
+
+def test_the_default_timeouts_do_not_affect_ordinary_uploads(client):
+    assert upload(client).status_code == 201
+
+
+# --- the guard's refusals are readable by a page on a listed origin ----------------------------------
+
+def _refused_host(origin):
+    app = create_app(dataclasses.replace(Settings(), cors_origins=(ORIGIN,)))
+    client = TestClient(app, base_url="http://localhost")
+    headers = {"Host": "rebound.example"}
+    if origin:
+        headers["Origin"] = origin
+    return client.get("/api/health", headers=headers)
+
+
+def test_a_wrong_host_is_refused_with_cors_headers_for_a_listed_origin_only():
+    listed = _refused_host(ORIGIN)
+    unlisted = _refused_host("http://evil.example")
+    no_origin = _refused_host(None)
+
+    for response in (listed, unlisted, no_origin):
+        assert_error(response, 403, "forbidden")
+        assert response.json()["error"]["details"] == {"reason": "host"}
+    assert listed.headers["access-control-allow-origin"] == ORIGIN
+    assert listed.headers["vary"] == "Origin"
+    assert "retry-after" in listed.headers["access-control-expose-headers"].lower()
+    for response in (unlisted, no_origin):  # the rebinding page learns nothing from it
+        assert "access-control-allow-origin" not in response.headers
+        assert "access-control-expose-headers" not in response.headers
+
+
+def test_a_cross_site_write_is_refused_without_cors_headers():
+    client = make_client(dataclasses.replace(Settings(), cors_origins=(ORIGIN,)))
+
+    response = upload(client, headers={"Origin": "http://evil.example"})
+
+    assert_error(response, 403, "forbidden")
+    assert response.json()["error"]["details"] == {"reason": "origin"}
+    assert "access-control-allow-origin" not in response.headers
+
+
+def test_a_preflight_to_a_wrong_host_is_still_refused_not_answered_by_cors():
+    app = create_app(dataclasses.replace(Settings(), cors_origins=(ORIGIN,)))
+    client = TestClient(app, base_url="http://localhost")
+
+    response = client.options("/api/analyze", headers={
+        "Host": "rebound.example", "Origin": "http://evil.example",
+        "Access-Control-Request-Method": "POST"})
+
+    assert_error(response, 403, "forbidden")
+    assert "access-control-allow-methods" not in response.headers
+
+
+def test_a_wrong_host_is_refused_for_the_static_site_too(site):
+    client = TestClient(create_app(Settings(), web_dir=site), base_url="http://localhost")
+
+    refused = client.get("/", headers={"Host": "rebound.example"})
+    allowed = client.get("/")
+
+    assert_error(refused, 403, "forbidden")
+    assert "the site" in allowed.text
+
+
+def test_retry_after_is_readable_by_a_page_on_a_listed_origin():
+    import src.web.app as app_module  # noqa: F401  (the 503 comes from the admission middleware)
+
+    app = create_app(dataclasses.replace(Settings(), max_concurrent_uploads=1,
+                                         upload_idle_timeout_seconds=1,
+                                         upload_total_timeout_seconds=2))
+
+    async def scenario():
+        stalled = asyncio.ensure_future(_slow_post(app, [(0, _multipart()[:40], True)]))
+        await asyncio.sleep(0.3)
+        busy = await _slow_post(app, [(0, _multipart(), False)],
+                                headers=[(b"origin", ORIGIN.encode())])
+        await stalled
+        return busy
+
+    status, headers, _ = asyncio.run(asyncio.wait_for(scenario(), timeout=15))
+
+    assert status == 503
+    assert headers[b"retry-after"] == b"2"
+    assert headers[b"access-control-allow-origin"] == ORIGIN.encode()
+    assert b"Retry-After" in headers[b"access-control-expose-headers"]
+
+
+def test_health_reports_the_line_limit():
+    client = make_client(dataclasses.replace(Settings(), max_lines=1234))
+
+    limits = client.get("/api/health").json()["limits"]
+
+    assert limits["max_lines"] == 1234
+    assert isinstance(limits["max_lines"], int)

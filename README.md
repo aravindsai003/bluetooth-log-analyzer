@@ -376,11 +376,12 @@ a network or on the internet. What it does protect:
 |---|---|
 | Reachable from other computers by accident | Listens on `127.0.0.1` by default. `python -m src.web --host` refuses an address other computers can reach unless `--allow-remote` is given. Whichever way the server is started, it answers only requests whose `Host` header is `localhost`, `127.0.0.1` or `::1` (`BTLA_ALLOWED_HOSTS` changes the list), so even `uvicorn --host 0.0.0.0` serves nobody else |
 | A website you visit reading your history (DNS rebinding) | The same `Host` check: a rebound page still sends its own name, and gets `403 forbidden` |
-| A website you visit adding or deleting analyses | A `POST` or `DELETE` that carries an `Origin` header must come from an origin in `BTLA_CORS_ORIGINS` or from the app's own address; otherwise `403 forbidden` |
+| A website you visit adding or deleting analyses | A `POST` or `DELETE` that carries an `Origin` header must come from an origin in `BTLA_CORS_ORIGINS` or from the app's own address; otherwise `403 forbidden`. A page on a *listed* origin can read why it was refused (the `403` carries CORS headers for listed origins only); any other site learns nothing from it |
 | Wildcard CORS set to silence a browser error | `BTLA_CORS_ORIGINS=*` is refused unless `BTLA_ALLOW_ANY_ORIGIN=yes` is also set |
 | The app framed inside another site (clickjacking) | `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'` on every response |
 | Oversized uploads | 5 MiB byte limit enforced while the body streams (cut off before it is parsed); at most 200,000 lines (`BTLA_MAX_LINES`), checked before the file is split; lines over 4,096 characters are truncated; binary and non-UTF-8 files are refused |
 | Many uploads at once | At most 4 uploads are handled at the same time (`BTLA_MAX_CONCURRENT_UPLOADS`). The next one is refused at once with `503 busy` and `Retry-After`, **before its body is read or buffered**. There is no queue of waiting uploads |
+| Slow uploads holding those places | The body of `POST /api/analyze` must keep arriving: `408 request_timeout` after 30 s without data (`BTLA_UPLOAD_IDLE_TIMEOUT_SECONDS`) or when the whole body takes over 300 s (`BTLA_UPLOAD_TOTAL_TIMEOUT_SECONDS`). The place is freed whether the upload finishes, fails, times out, disconnects or is cancelled. Other endpoints have no such timeout |
 | The raw log being stored | It never is: not in the database, the files, the report or the logs. Uploads are kept in memory, not in temporary files |
 | MAC addresses | Masked as `<MAC>` by default (`AA:BB:CC:DD:EE:FF`, `AA-BB-...` and BlueZ's `dev_AA_BB_...`), including in file names. `redact=false` turns it off, adds an `unredacted` warning to the result, and **stores the raw addresses in the database or files and in the report** |
 | Hostile file names | Directories, control, invisible and line-separator characters are removed; the name is only displayed, never used as a path |
@@ -402,11 +403,15 @@ a network or on the internet. What it does protect:
 - **No rate limit or user quota.** Each upload is bounded (about 2.5 s of CPU and 40 to
   100 MB of process memory in the worst case measured here). With the default of 4 at once,
   uploads can hold roughly 4 x (5 MiB body + up to about 80 MB of analysis) of memory, a few
-  hundred MB at most, and the surplus costs almost nothing because it is refused unread. But
-  a client can keep all four permits busy, or hold them by sending a body very slowly (there
-  is no timeout on a slow upload), and then every other upload gets `503 busy`. The limit
-  is per server process: running several `uvicorn` workers multiplies it. Requests still
-  cost a connection and their headers until they are refused.
+  hundred MB at most, and the surplus costs almost nothing because it is refused unread. A
+  client can still keep all four places busy: each upload may take up to 300 s to arrive
+  (and 30 s of silence is the most it may pause), so a handful of slow connections can make
+  every other upload get `503 busy` for that long, and they can start again as soon as they
+  are cut off. The timeouts bound that, they do not prevent it. A stalled upload has also
+  started being parsed with the bytes received so far (only those bytes are held); it is
+  never analysed or stored. The limits are per server process: running several `uvicorn`
+  workers multiplies them. Requests still cost a connection and their headers until they
+  are refused.
 - **Other local users and programs.** Anyone who can already run code as you can read the
   database; the port can also be reached by other local accounts.
 - **`/docs` and `/redoc`** load their page scripts from a public CDN. Leave them alone if

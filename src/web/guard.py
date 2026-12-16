@@ -42,6 +42,10 @@ ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 # (CORS), and the Host check already covers DNS rebinding.
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
+# Response headers a browser page on an allowed origin may read. One list, used by the CORS
+# middleware for normal responses and by this guard for its own refusals.
+CORS_EXPOSE_HEADERS: Tuple[str, ...] = ("Location", "Content-Disposition", "Retry-After")
+
 SECURITY_HEADERS: Tuple[Tuple[bytes, bytes], ...] = (
     (b"x-frame-options", b"DENY"),
     (b"content-security-policy", b"frame-ancestors 'none'"),
@@ -90,6 +94,33 @@ def origin_allowed(
     return bool(netloc) and netloc == host_header.strip().lower()
 
 
+def cors_headers_for_refusal(
+    origin: Optional[str], allowed_origins: Iterable[str]
+) -> List[Tuple[bytes, bytes]]:
+    """CORS headers for a refusal, only if ``origin`` is one the operator listed.
+
+    The guard sits outside the CORS middleware (so that a wrong ``Host`` is refused before
+    anything else, preflights included), which means its 403 would carry no CORS headers and a
+    page on a *listed* origin could not read why its request failed. This gives the refusal the
+    same headers a normal answer would have, to listed origins only: an unlisted origin (the
+    DNS-rebinding page, any other site) still gets none, so the refusal stays unreadable to it.
+    """
+    if not origin:
+        return []
+    listed = {o.rstrip("/").lower() for o in allowed_origins}
+    if "*" in listed:
+        allow = b"*"
+    elif origin.rstrip("/").lower() in listed:
+        allow = origin.encode("latin-1", errors="ignore")
+    else:
+        return []
+    return [
+        (b"access-control-allow-origin", allow),
+        (b"access-control-expose-headers", ", ".join(CORS_EXPOSE_HEADERS).encode("ascii")),
+        (b"vary", b"Origin"),
+    ]
+
+
 class RequestGuardMiddleware:
     """ASGI middleware: check ``Host`` and ``Origin``, add anti-framing headers.
 
@@ -114,7 +145,7 @@ class RequestGuardMiddleware:
         headers = _headers(scope)
         host = headers.get("host")
         if not host_allowed(host, self.allowed_hosts):
-            await self._refuse(send, MESSAGE_FORBIDDEN_HOST, "host")
+            await self._refuse(send, MESSAGE_FORBIDDEN_HOST, "host", headers.get("origin"))
             return
         origin = headers.get("origin")
         if (
@@ -122,7 +153,7 @@ class RequestGuardMiddleware:
             and scope.get("method", "GET").upper() not in _SAFE_METHODS
             and not origin_allowed(origin, host, self.allowed_origins)
         ):
-            await self._refuse(send, MESSAGE_FORBIDDEN_ORIGIN, "origin")
+            await self._refuse(send, MESSAGE_FORBIDDEN_ORIGIN, "origin", origin)
             return
 
         async def guarded_send(message: Message) -> None:
@@ -132,8 +163,13 @@ class RequestGuardMiddleware:
 
         await self.app(scope, receive, guarded_send)
 
-    async def _refuse(self, send: Send, message: str, reason: str) -> None:
-        """Send the ``403 forbidden`` response (the body never echoes the request)."""
+    async def _refuse(
+        self, send: Send, message: str, reason: str, origin: Optional[str] = None
+    ) -> None:
+        """Send the ``403 forbidden`` response (the body never echoes the request).
+
+        A listed ``origin`` also gets the CORS headers, so its page can read the reason.
+        """
         body = json.dumps(
             error_body(CODE_FORBIDDEN, message, {"reason": reason}), ensure_ascii=False
         ).encode("utf-8")
@@ -145,7 +181,7 @@ class RequestGuardMiddleware:
                 (b"content-length", str(len(body)).encode("ascii")),
                 (b"cache-control", b"no-store"),
                 (b"x-content-type-options", b"nosniff"),
-            ]),
+            ] + cors_headers_for_refusal(origin, self.allowed_origins)),
         })
         await send({"type": "http.response.body", "body": body})
 

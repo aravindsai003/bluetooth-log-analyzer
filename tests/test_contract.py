@@ -195,6 +195,7 @@ def test_health_body_reflects_settings():
     assert body["limits"] == {
         "max_upload_bytes": 1234,
         "max_line_length": 256,
+        "max_lines": Settings().max_lines,
         "max_result_entries": 55,
         "max_stored_results": 7,
         "result_ttl_seconds": 99,

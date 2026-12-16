@@ -666,3 +666,320 @@ def test_admission_limit_is_validated_and_configurable():
         with pytest.raises(ConfigError, match="BTLA_MAX_CONCURRENT_UPLOADS"):
             Settings.from_env({"BTLA_MAX_CONCURRENT_UPLOADS": bad})
     assert ERROR_STATUS["busy"] == 503
+
+
+# --- upload timeouts: a slow body cannot hold an admission permit ------------------------------------
+
+class _BodyReader:
+    """Stands in for FastAPI: reads the whole body, then "analyses" it.
+
+    A cut-off read (``http.disconnect`` before the body is complete) is answered with a 400,
+    exactly as FastAPI does, which the middleware must replace with the real reason.
+    """
+
+    def __init__(self):
+        self.analysed = 0
+        self.chunks = 0
+
+    async def __call__(self, scope, receive, send):
+        if scope["path"] != "/api/analyze":
+            await receive()
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"other"})
+            return
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                await send({"type": "http.response.start", "status": 400, "headers": []})
+                await send({"type": "http.response.body", "body": b"cut off"})
+                return
+            self.chunks += 1
+            if not message.get("more_body", False):
+                break
+        self.analysed += 1  # only a complete body gets this far
+        await send({"type": "http.response.start", "status": 201, "headers": []})
+        await send({"type": "http.response.body", "body": b"stored"})
+
+
+async def _upload(app, script, path="/api/analyze", stall_after=False):
+    """Run an upload whose body arrives as ``script`` = [(delay_seconds, more_body), ...].
+
+    With ``stall_after`` the client then goes silent (it never sends the rest, never hangs up).
+    """
+    sent = []
+    queue = list(script)
+
+    async def receive():
+        if queue:
+            delay, more = queue.pop(0)
+            await asyncio.sleep(delay)
+            return {"type": "http.request", "body": b"x" * 10, "more_body": more}
+        await asyncio.Event().wait()  # silence
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": path, "headers": []}
+    await app(scope, receive, send)
+    return sent
+
+
+def _timeout_body(sent):
+    return json.loads(sent[-1]["body"])["error"]
+
+
+def test_a_client_that_stops_sending_hits_the_idle_timeout():
+    async def scenario():
+        reader = _BodyReader()
+        admission = UploadAdmissionMiddleware(reader, 1, idle_timeout=0.2, total_timeout=5)
+        started = asyncio.get_running_loop().time()
+        sent = await _upload(admission, [(0, True)])  # one chunk, then silence
+        return sent, reader, admission.in_flight, asyncio.get_running_loop().time() - started
+
+    sent, reader, in_flight, took = _run(scenario())
+
+    assert [m["type"] for m in sent] == ["http.response.start", "http.response.body"]  # one response
+    assert sent[0]["status"] == 408
+    headers = dict(sent[0]["headers"])
+    assert headers[b"connection"] == b"close" and headers[b"cache-control"] == b"no-store"
+    error = _timeout_body(sent)
+    assert error["code"] == "request_timeout"
+    assert error["details"] == {"reason": "idle", "timeout_seconds": 0.2}
+    assert reader.analysed == 0 and in_flight == 0
+    assert 0.15 < took < 2  # cut off by the idle timeout, not the total one
+
+
+def test_a_client_that_never_sends_a_byte_is_also_cut_off():
+    async def scenario():
+        admission = UploadAdmissionMiddleware(_BodyReader(), 1, idle_timeout=0.2, total_timeout=5)
+        return await _upload(admission, [])
+
+    sent = _run(scenario())
+
+    assert sent[0]["status"] == 408 and _timeout_body(sent)["details"]["reason"] == "idle"
+
+
+def test_a_steady_trickle_hits_the_total_timeout_even_though_it_is_never_idle():
+    async def scenario():
+        reader = _BodyReader()
+        admission = UploadAdmissionMiddleware(reader, 1, idle_timeout=0.3, total_timeout=0.6)
+        sent = await _upload(admission, [(0.1, True)] * 50)  # a chunk every 100 ms, forever
+        return sent, reader, admission.in_flight
+
+    sent, reader, in_flight = _run(scenario())
+
+    assert sent[0]["status"] == 408
+    error = _timeout_body(sent)
+    assert error["details"] == {"reason": "total", "timeout_seconds": 0.6}
+    assert "took longer than" in error["message"]
+    assert reader.analysed == 0 and in_flight == 0
+    assert 2 <= reader.chunks < 10  # it was receiving, and was stopped in the middle
+
+
+def test_a_slow_but_in_time_upload_succeeds():
+    async def scenario():
+        reader = _BodyReader()
+        admission = UploadAdmissionMiddleware(reader, 1, idle_timeout=0.5, total_timeout=3)
+        script = [(0.1, True)] * 4 + [(0.1, False)]
+        return await _upload(admission, script), reader
+
+    sent, reader = _run(scenario())
+
+    assert sent[0]["status"] == 201 and sent[1]["body"] == b"stored"
+    assert reader.analysed == 1
+
+
+def test_waiting_for_the_client_to_disconnect_after_the_body_is_not_a_timeout():
+    async def scenario():
+        async def app(scope, receive, send):
+            await receive()  # the whole body
+            await asyncio.sleep(0.5)  # analysis takes longer than the idle timeout
+            message = await receive()  # then wait to see whether the client hangs up
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": message["type"].encode()})
+
+        admission = UploadAdmissionMiddleware(app, 1, idle_timeout=0.2, total_timeout=0.3)
+        queue = [{"type": "http.request", "body": b"", "more_body": False}]
+
+        async def receive():
+            if queue:
+                return queue.pop(0)
+            await asyncio.sleep(0.6)
+            return {"type": "http.disconnect"}
+
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        await admission({"type": "http", "method": "POST", "path": "/api/analyze", "headers": []},
+                        receive, send)
+        return sent
+
+    sent = _run(scenario())
+
+    assert sent[0]["status"] == 200 and sent[1]["body"] == b"http.disconnect"
+
+
+def test_the_permit_is_free_again_after_a_timeout():
+    async def scenario():
+        reader = _BodyReader()
+        admission = UploadAdmissionMiddleware(reader, 1, idle_timeout=0.3, total_timeout=5)
+        stalled = asyncio.ensure_future(_upload(admission, [(0, True)]))
+        while admission.in_flight < 1:
+            await asyncio.sleep(0)
+        refused = await _upload(admission, [(0, False)])  # the only permit is held by the stalled one
+        timed_out = await stalled
+        after = await _upload(admission, [(0, False)])  # a leaked permit would make this a 503
+        return refused, timed_out, after, admission.in_flight, reader.analysed
+
+    refused, timed_out, after, in_flight, analysed = _run(scenario())
+
+    assert refused[0]["status"] == 503
+    assert timed_out[0]["status"] == 408
+    assert after[0]["status"] == 201
+    assert in_flight == 0 and analysed == 1  # only the good upload was analysed
+
+
+def test_a_timeout_releases_the_permit_when_the_application_fails_or_is_cancelled():
+    async def scenario():
+        mode = {"current": "raise"}
+
+        async def app(scope, receive, send):
+            await receive()
+            message = await receive()  # the cut-off: the client "hung up"
+            assert message["type"] == "http.disconnect"
+            if mode["current"] == "raise":
+                raise RuntimeError("the application fell over")
+            await asyncio.Event().wait()  # "hang": never answers
+
+        admission = UploadAdmissionMiddleware(app, 1, idle_timeout=0.2, total_timeout=5)
+        raised = await _upload(admission, [(0, True)])  # the error after a timeout is not re-raised
+        after_raise = admission.in_flight
+
+        mode["current"] = "hang"
+        task = asyncio.ensure_future(_upload(admission, [(0, True)]))
+        while admission.in_flight < 1:
+            await asyncio.sleep(0)
+        await asyncio.sleep(0.4)  # past the idle timeout; the application still hangs
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return raised, after_raise, admission.in_flight
+
+    raised, after_raise, after_cancel = _run(scenario())
+
+    assert raised[0]["status"] == 408
+    assert after_raise == 0 and after_cancel == 0
+
+
+def test_timeouts_apply_to_the_analyze_upload_only():
+    async def scenario():
+        reader = _BodyReader()
+        admission = UploadAdmissionMiddleware(reader, 1, idle_timeout=0.2, total_timeout=0.4)
+        # Another path whose body arrives far slower than the idle timeout: untouched.
+        other = await _upload(admission, [(0.5, False)], path="/api/other")
+        get_sent = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            get_sent.append(message)
+
+        await admission({"type": "http", "method": "GET", "path": "/api/analyze", "headers": []},
+                        receive, send)
+        return other, get_sent
+
+    other, get_sent = _run(scenario())
+
+    assert other[0]["status"] == 200  # slower than the idle timeout, but not an upload
+    assert get_sent[0]["status"] == 201  # a GET is passed straight through (the reader answers it)
+
+
+def test_waiting_on_a_slow_upload_does_not_block_the_event_loop():
+    async def scenario():
+        admission = UploadAdmissionMiddleware(_BodyReader(), 1, idle_timeout=0.4, total_timeout=5)
+        upload = asyncio.ensure_future(_upload(admission, [(0, True)]))
+        ticks, last, worst = 0, asyncio.get_running_loop().time(), 0.0
+        while not upload.done():
+            await asyncio.sleep(0.01)
+            now = asyncio.get_running_loop().time()
+            worst, last, ticks = max(worst, now - last), now, ticks + 1
+        return ticks, worst
+
+    ticks, worst = _run(scenario())
+
+    assert ticks > 20 and worst < 0.2  # the loop kept running while the upload waited
+
+
+def test_the_middleware_rejects_non_positive_timeouts():
+    for kwargs in ({"idle_timeout": 0}, {"total_timeout": -1}):
+        with pytest.raises(ValueError):
+            UploadAdmissionMiddleware(_BodyReader(), 1, **kwargs)
+
+
+def test_timeout_settings_have_documented_defaults_and_are_validated():
+    defaults = Settings.from_env({})
+    assert (defaults.upload_idle_timeout_seconds, defaults.upload_total_timeout_seconds) == (30, 300)
+    custom = Settings.from_env({"BTLA_UPLOAD_IDLE_TIMEOUT_SECONDS": "5",
+                                "BTLA_UPLOAD_TOTAL_TIMEOUT_SECONDS": "60"})
+    assert (custom.upload_idle_timeout_seconds, custom.upload_total_timeout_seconds) == (5, 60)
+    for env in (
+        {"BTLA_UPLOAD_IDLE_TIMEOUT_SECONDS": "0"},
+        {"BTLA_UPLOAD_IDLE_TIMEOUT_SECONDS": "3601"},
+        {"BTLA_UPLOAD_TOTAL_TIMEOUT_SECONDS": "abc"},
+        {"BTLA_UPLOAD_IDLE_TIMEOUT_SECONDS": "60", "BTLA_UPLOAD_TOTAL_TIMEOUT_SECONDS": "30"},
+    ):
+        with pytest.raises(ConfigError):
+            Settings.from_env(env)
+
+
+# --- the guard's refusals carry CORS headers for listed origins only ---------------------------------
+
+from src.web.guard import CORS_EXPOSE_HEADERS, cors_headers_for_refusal  # noqa: E402
+
+
+def test_the_exposed_headers_include_retry_after_and_are_shared():
+    assert "Retry-After" in CORS_EXPOSE_HEADERS
+    assert {"Location", "Content-Disposition"} <= set(CORS_EXPOSE_HEADERS)
+
+
+def test_cors_headers_for_a_refusal_go_to_listed_origins_only():
+    listed = dict(cors_headers_for_refusal("http://localhost:8080", ["http://localhost:8080"]))
+    assert listed[b"access-control-allow-origin"] == b"http://localhost:8080"
+    assert listed[b"vary"] == b"Origin"
+    assert b"Retry-After" in listed[b"access-control-expose-headers"]
+
+    assert cors_headers_for_refusal("http://evil.example", ["http://localhost:8080"]) == []
+    assert cors_headers_for_refusal(None, ["http://localhost:8080"]) == []
+    assert cors_headers_for_refusal("", ["*"]) == []
+    # Matching ignores case and a trailing slash, like the Origin check does.
+    assert cors_headers_for_refusal("HTTP://LOCALHOST:8080/", ["http://localhost:8080"]) != []
+    # Never a prefix or substring match.
+    assert cors_headers_for_refusal("http://localhost:8080.evil.example", ["http://localhost:8080"]) == []
+    assert dict(cors_headers_for_refusal("http://x.example", ["*"]))[b"access-control-allow-origin"] == b"*"
+
+
+def test_a_host_refusal_is_readable_from_a_listed_origin_and_not_from_others():
+    guard = _guarded(origins=("http://localhost:8080",))
+
+    listed = call_asgi(guard, method="GET", path="/api/results",
+                       headers=[("host", "rebound.example"), ("origin", "http://localhost:8080")])
+    other = call_asgi(guard, method="GET", path="/api/results",
+                      headers=[("host", "rebound.example"), ("origin", "http://rebound.example")])
+
+    assert listed.status == other.status == 403
+    assert listed.json()["error"]["details"] == {"reason": "host"}
+    assert listed.headers["access-control-allow-origin"] == "http://localhost:8080"
+    assert "access-control-allow-origin" not in other.headers
+
+
+def test_an_origin_refusal_never_gets_cors_headers():
+    # The origin is refused *because* it is not listed, so it can never be given access.
+    response = call_asgi(_guarded(), method="POST", path="/api/analyze",
+                         headers=[("host", "localhost"), ("origin", "http://evil.example")])
+
+    assert response.status == 403
+    assert response.json()["error"]["details"] == {"reason": "origin"}
+    assert not any(name.startswith("access-control") for name in response.headers)

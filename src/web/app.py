@@ -38,7 +38,7 @@ from src.service import UploadError, analyze_upload, is_valid_analysis_id
 from src.store import ResultStore, create_store
 from src.web import errors
 from src.web.admission import UploadAdmissionMiddleware
-from src.web.guard import RequestGuardMiddleware
+from src.web.guard import CORS_EXPOSE_HEADERS, RequestGuardMiddleware
 from src.web.limits import BodySizeLimitMiddleware
 from src.web.site import SiteMiddleware
 
@@ -240,14 +240,17 @@ def create_app(
     # Admission control sits inside CORS (a refusal is readable by the browser) and outside
     # the size limiter, so a surplus upload is refused before any of its body is read.
     app.add_middleware(
-        UploadAdmissionMiddleware, max_concurrent=settings.max_concurrent_uploads
+        UploadAdmissionMiddleware,
+        max_concurrent=settings.max_concurrent_uploads,
+        idle_timeout=settings.upload_idle_timeout_seconds,
+        total_timeout=settings.upload_total_timeout_seconds,
     )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Accept"],
-        expose_headers=["Location", "Content-Disposition"],
+        expose_headers=list(CORS_EXPOSE_HEADERS),
         allow_credentials=False,
     )
     if web_dir is not None:

@@ -14,6 +14,10 @@ BTLA_MAX_LINE_LENGTH     4096        Longer log lines are truncated
 BTLA_MAX_CONCURRENT_UPLOADS  4       Uploads handled at the same time. One more is refused
                                      at once (503 busy) before its body is read, which
                                      bounds the memory uploads can use
+BTLA_UPLOAD_IDLE_TIMEOUT_SECONDS  30  An upload is cancelled (408) if no data arrives for
+                                     this long, so a stalled client cannot hold an upload slot
+BTLA_UPLOAD_TOTAL_TIMEOUT_SECONDS 300 An upload is cancelled (408) if receiving its body takes
+                                     longer than this, however steadily the data trickles in
 BTLA_MAX_LINES           200000      Uploads with more lines are rejected (a 5 MiB file of
                                      one-character lines would otherwise cost ~13 s CPU
                                      and ~700 MB memory)
@@ -57,6 +61,8 @@ DB_DEFAULT_TTL_SECONDS = 30 * 24 * 3600
 MAX_TTL_SECONDS = 366 * 24 * 3600
 DEFAULT_MAX_LINES = 200_000
 DEFAULT_MAX_CONCURRENT_UPLOADS = 4
+DEFAULT_UPLOAD_IDLE_TIMEOUT_SECONDS = 30
+DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS = 300
 
 DEFAULT_CORS_ORIGINS: Tuple[str, ...] = (
     "http://localhost:3000",
@@ -88,6 +94,8 @@ class Settings:
     max_line_length: int = 4096
     max_lines: int = DEFAULT_MAX_LINES
     max_concurrent_uploads: int = DEFAULT_MAX_CONCURRENT_UPLOADS
+    upload_idle_timeout_seconds: int = DEFAULT_UPLOAD_IDLE_TIMEOUT_SECONDS
+    upload_total_timeout_seconds: int = DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS
     top_n: int = 5
     max_errors: int = 10
     max_result_entries: int = 2000
@@ -116,6 +124,17 @@ class Settings:
         """
         source = os.environ if env is None else env
         defaults = cls()
+        idle_timeout = _int_setting(
+            source, "BTLA_UPLOAD_IDLE_TIMEOUT_SECONDS", defaults.upload_idle_timeout_seconds, 1, 3600
+        )
+        total_timeout = _int_setting(
+            source, "BTLA_UPLOAD_TOTAL_TIMEOUT_SECONDS", defaults.upload_total_timeout_seconds, 1, 3600
+        )
+        if total_timeout < idle_timeout:
+            raise ConfigError(
+                "BTLA_UPLOAD_TOTAL_TIMEOUT_SECONDS must not be smaller than "
+                "BTLA_UPLOAD_IDLE_TIMEOUT_SECONDS"
+            )
         allow_any_origin = (source.get("BTLA_ALLOW_ANY_ORIGIN") or "").strip().lower() in _TRUE_WORDS
         origins = _parse_origins(
             source.get("BTLA_CORS_ORIGINS"), defaults.cors_origins, allow_any_origin
@@ -140,6 +159,8 @@ class Settings:
             max_concurrent_uploads=_int_setting(
                 source, "BTLA_MAX_CONCURRENT_UPLOADS", defaults.max_concurrent_uploads, 1, 64
             ),
+            upload_idle_timeout_seconds=idle_timeout,
+            upload_total_timeout_seconds=total_timeout,
             top_n=defaults.top_n,
             max_errors=defaults.max_errors,
             max_result_entries=_int_setting(

@@ -22,6 +22,7 @@ from typing import Dict
 from src.config import DB_DEFAULT_TTL_SECONDS, Settings
 from src.contract import (
     CODE_BUSY,
+    CODE_REQUEST_TIMEOUT,
     CODE_FORBIDDEN,
     CODE_INTERNAL_ERROR,
     CODE_INVALID_REQUEST,
@@ -29,6 +30,7 @@ from src.contract import (
     CODE_MISSING_FILE,
     CODE_NOT_FOUND,
     MESSAGE_BUSY,
+    MESSAGE_TIMEOUT_IDLE,
     MESSAGE_FORBIDDEN_HOST,
     MESSAGE_INTERNAL_ERROR,
     MESSAGE_INVALID_LIMIT,
@@ -105,6 +107,11 @@ def example_objects() -> Dict[str, dict]:
         "error-forbidden": error_body(CODE_FORBIDDEN, MESSAGE_FORBIDDEN_HOST, {"reason": "host"}),
         "error-internal": error_body(CODE_INTERNAL_ERROR, MESSAGE_INTERNAL_ERROR),
         "error-busy": error_body(CODE_BUSY, MESSAGE_BUSY, {"max_concurrent_uploads": 4}),
+        "error-request-timeout": error_body(
+            CODE_REQUEST_TIMEOUT,
+            MESSAGE_TIMEOUT_IDLE.format(seconds=30),
+            {"reason": "idle", "timeout_seconds": 30},
+        ),
     }
 
 

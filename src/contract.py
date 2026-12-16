@@ -26,6 +26,7 @@ CODE_METHOD_NOT_ALLOWED = "method_not_allowed"
 CODE_INTERNAL_ERROR = "internal_error"
 CODE_FORBIDDEN = "forbidden"
 CODE_BUSY = "busy"
+CODE_REQUEST_TIMEOUT = "request_timeout"
 
 # Error code -> HTTP status.
 ERROR_STATUS: Dict[str, int] = {
@@ -39,6 +40,7 @@ ERROR_STATUS: Dict[str, int] = {
     CODE_FORBIDDEN: 403,
     CODE_INTERNAL_ERROR: 500,
     CODE_BUSY: 503,
+    CODE_REQUEST_TIMEOUT: 408,
 }
 
 # Fixed messages for errors that do not come from the service layer.
@@ -51,6 +53,9 @@ MESSAGE_ROUTE_NOT_FOUND = "No such endpoint."
 MESSAGE_INVALID_REDACT = "The 'redact' field must be 'true' or 'false'."
 MESSAGE_METHOD_NOT_ALLOWED = "This endpoint does not support that HTTP method."
 MESSAGE_INTERNAL_ERROR = "An unexpected error occurred. The analysis was not completed."
+# The two reasons an upload can time out; the number is the configured limit, never client input.
+MESSAGE_TIMEOUT_IDLE = "The upload was cancelled because no data arrived for {seconds} seconds."
+MESSAGE_TIMEOUT_TOTAL = "The upload was cancelled because it took longer than {seconds} seconds."
 MESSAGE_BUSY = "The server is analysing other uploads right now. Please try again in a few seconds."
 # Fixed texts: they never repeat what the client sent (no header values are echoed back).
 MESSAGE_FORBIDDEN_HOST = (
@@ -178,6 +183,7 @@ def health_body(settings: Settings, rule_count: int) -> Dict[str, Any]:
         "limits": {
             "max_upload_bytes": settings.max_upload_bytes,
             "max_line_length": settings.max_line_length,
+            "max_lines": settings.max_lines,
             "max_result_entries": settings.max_result_entries,
             "max_stored_results": settings.store_max_items,
             "result_ttl_seconds": settings.store_ttl_seconds,
