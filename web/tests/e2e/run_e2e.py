@@ -823,6 +823,67 @@ def run_security(browser, tmp):
     check(S3, "after success no error is left on the page", pg.locator(".state-error").count() == 0)
     ctx.close()
 
+
+    # Repeated clicks on "Try again" (and on Analyse) must never start a second upload while one is in flight
+    S4 = "SECURITY/double-submit [simulated]"
+    held, seen_posts = [], []
+
+    def held_handler(route, request):
+        path = request.url.split("?")[0].replace(FAKE, "")
+        if request.method == "OPTIONS":
+            return route.fulfill(status=204, headers=cors)
+        if path == "/api/health":
+            return route.fulfill(status=200, headers=js, body=json.dumps(health))
+        if path == "/api/analyze":
+            seen_posts.append(1)
+            held.append(route)  # not answered yet: the upload stays "in flight" until the test answers
+            return
+        return route.fulfill(status=404, headers=js, body="{}")
+
+    def answer(kind):
+        route = held.pop(0)
+        if kind == "busy":
+            route.fulfill(status=503, headers=js, body=json.dumps({"error": {"code": "busy", "message": "The server is busy with other uploads. Try again in a moment.", "details": {"max_concurrent_uploads": 4}}}))
+        else:
+            route.fulfill(status=201, headers=js, body=json.dumps(hostile_result(True)))
+
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    ctx.route(re.compile(r"^http://127\.0\.0\.1:9999/"), held_handler)
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    pg.goto(f"{APP}/?mode=live&api={FAKE}")
+    pg.wait_for_selector("html[data-ready=true]")
+    pg.evaluate("location.hash = '#/upload'")
+    pg.wait_for_selector("[data-route=upload].is-active")
+    pg.set_input_files("#file-input", files=[{"name": "once.log", "mimeType": "text/plain", "buffer": b"Bluetooth: hci0: once\n"}])
+    pg.locator("#analyze-btn").click(click_count=5, delay=20)  # five quick clicks on Analyse
+    pg.wait_for_timeout(400)
+    check(S4, "five quick clicks on Analyse send exactly one upload", len(seen_posts) == 1 and len(held) == 1, str(len(seen_posts)))
+    check(S4, "while it is in flight the Analyse button is disabled and no Try again button exists",
+          pg.locator("#analyze-btn").is_disabled() and pg.get_by_role("button", name="Try again").count() == 0)
+    answer("busy")
+    pg.wait_for_selector(".state-error")
+    retry = pg.get_by_role("button", name="Try again")
+    check(S4, "after the refusal Try again and Analyse are enabled again", retry.is_enabled() and pg.locator("#analyze-btn").is_enabled())
+    retry.click(click_count=5, delay=20)  # five quick clicks on Try again
+    pg.wait_for_timeout(400)
+    check(S4, "five quick clicks on Try again add exactly one more upload (two in total)", len(seen_posts) == 2 and len(held) == 1, str(len(seen_posts)))
+    check(S4, "while the retry is in flight: Analyse disabled, no Try again button, no error shown",
+          pg.locator("#analyze-btn").is_disabled() and pg.get_by_role("button", name="Try again").count() == 0 and pg.locator(".state-error").count() == 0)
+    pg.keyboard.press("Enter")  # a stray Enter must not start another one either
+    pg.wait_for_timeout(200)
+    check(S4, "Enter during the retry starts nothing", len(seen_posts) == 2)
+    answer("busy")
+    pg.wait_for_function("() => document.querySelector('.state-error') !== null")
+    check(S4, "busy again: controls restored", pg.get_by_role("button", name="Try again").is_enabled() and pg.locator("#analyze-btn").is_enabled())
+    pg.get_by_role("button", name="Try again").click()
+    pg.wait_for_timeout(300)
+    answer("ok")
+    pg.wait_for_selector("#upload-success")
+    pg.wait_for_timeout(300)
+    check(S4, "success after the last retry: three uploads in total, none concurrent, no error left", len(seen_posts) == 3 and not held and pg.locator(".state-error").count() == 0, str(len(seen_posts)))
+    ctx.close()
+
     # ---- 9. a page served over plain http from another computer (backend started with --allow-remote) ----
     LAN = "http://lan.test:8000"
     web_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
