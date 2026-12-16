@@ -1,0 +1,31 @@
+/* BTLA accessibility layer.  Owner: ATLAS.  Reference: css/README.md ("Accessibility")
+
+   Additive rules only.  Nothing here changes a layout or removes a style; each rule closes a specific gap
+   found when auditing style.css against WCAG 2.1 AA.  Imported by style.css. */
+
+/* 1.4.1 Use of colour: a toggled severity filter chip used to differ from an untoggled one by tint only.
+   A check mark now says "on" in shapes, too (aria-pressed already says it to assistive tech, so the mark is
+   decorative: the "/ ''" form gives it empty alternative text where supported, the first line is the fallback). */
+.chip[aria-pressed="true"]::before {
+  content: "\2713\00a0";
+  content: "\2713\00a0" / "";
+}
+
+/* 2.4.7 Focus visible: the file input is visually hidden and its label (.dropzone) is what the user sees,
+   but the dropzone only changed border colour on focus.  Give it the same outline as every other control. */
+#file-input:focus-visible + .dropzone {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Windows High Contrast / forced colours: tinted backgrounds are discarded there, so make sure state is still
+   visible through borders and outlines. */
+@media (forced-colors: active) {
+  .badge,
+  .chip,
+  .notice,
+  .state-box { border: 1px solid CanvasText; }
+  .chip[aria-pressed="true"],
+  .nav-link.is-active { outline: 2px solid Highlight; outline-offset: -2px; }
+  .stat-card { border-top-width: 3px; border-top-color: CanvasText; }
+}

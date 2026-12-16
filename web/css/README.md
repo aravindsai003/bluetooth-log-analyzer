@@ -1,0 +1,146 @@
+# BTLA design foundation (`web/css`)
+
+Owner: ATLAS (UI/UX). Scope of this layer: tokens, typography, themes, focus and contrast. It does **not** restyle
+individual pages; every existing class, id, `data-*` attribute and JavaScript hook is unchanged.
+
+## Files
+
+| File | Role | Loaded |
+|---|---|---|
+| `tokens.css` | Every design token: colour per theme, spacing, type, radius, motion, stacking, font stacks | `@import` from `style.css` |
+| `a11y.css` | Additive accessibility rules (non-colour state cue, dropzone focus, forced-colours) | `@import` from `style.css` |
+| `fonts.css` | `@font-face` for self-hosted Inter | **Not yet** (see *Fonts*) |
+| `style.css` | Layout and component rules. Reads tokens only; defines no colour | `index.html` (unchanged) |
+
+`index.html` still links only `css/style.css`; the other files arrive through `@import`, so no shared file changed.
+
+## Tokens
+
+The dark theme is `:root` and holds the **original shipped values, unchanged**. The light theme is
+`:root[data-theme="light"]` and overrides every colour token. There is no `prefers-color-scheme` media query in CSS: the
+theme is decided in exactly one place, `js/theme.js` (and its pre-paint twin `js/theme-init.js`).
+
+### Colour (dark / light)
+
+| Token | Dark | Light | Use |
+|---|---|---|---|
+| `--bg` | `#0f131a` | `#f7f8fa` | page background |
+| `--surface` | `#171c26` | `#ffffff` | panels, sidebar, topbar |
+| `--surface-2` | `#1e2531` | `#f1f3f6` | controls, table head, inset blocks |
+| `--surface-3` | `#262e3d` | `#e7ebf0` | hover / active fill (new, available) |
+| `--input-bg` | `var(--bg)` | `#ffffff` | text inputs |
+| `--border` | `#2a3140` | `#dde2e9` | default 1px line |
+| `--border-subtle` | `#212836` | `#eceff3` | hairlines inside tables/lists (new, available) |
+| `--border-strong` | `#3a4252` | `#c3cbd6` | emphasis outlines (new, available) |
+| `--border-control` | `var(--border)` | `#7d8796` | form-control border (3:1 in light) |
+| `--text` | `#e6e9ef` | `#12161c` | primary text |
+| `--text-dim` | `#9aa4b2` | `#4a5565` | secondary text, AA on every surface |
+| `--text-faint` | `#6f7a8a` | `#7b8696` | decoration only. **Never essential text** |
+| `--accent` | `#5b9cf5` | `#2457c5` | primary action, links, active nav, focus |
+| `--accent-hover` | `#7ab0f8` | `#1b47a6` | (new, available) |
+| `--accent-contrast` | `#08111f` | `#ffffff` | text on `--accent` |
+| `--accent-2` | `#8b6cf0` | `#6d4fd9` | logo gradient only |
+| `--focus-ring` | `var(--accent)` | `var(--accent)` | keyboard focus outline |
+| `--error` `--warning` `--info` `--ok` | `#ef6b6b` `#f2b84b` `#6aa9f4` `#4fd18b` | `#b3261e` `#8a5300` `#1b5fb8` `#127040` | status text/fill |
+| `--issue` | `#b48ef5` | `#6a3dc4` | "detected issues" tone |
+| `--on-error` | `#1a0d0d` | `#ffffff` | text on solid `--error` |
+| `--mock-bg/-border/-text/-link` | `#3a2f12 #6b5420 #f7dfa6 #ffd77a` | `#fff4d6 #e0bb62 #5c3f00 #7a4f00` | the amber MOCK treatment |
+| `--row-hover` `--overlay` `--shadow-sidebar` `--shadow-pop` | see file | see file | interaction and elevation |
+| `--chart-1…8` | see file | see file | categorical chart palette |
+
+**Status tints are derived, not stored:** `color-mix(in srgb, var(--error) 15%, transparent)`. Recipes in use:
+badge background 12-15%, notice 10%, state box 6%, selected chip 20%, border 35-55%. A new status colour needs no new tint tokens.
+
+### Scales (theme independent)
+
+| Group | Tokens |
+|---|---|
+| Spacing (4px grid) | `--space-1…8` = 4, 8, 12, 16, 20, 24, 32, 48 px |
+| Radius | `--radius-sm` 4, `--radius-md` 6, `--radius-lg` 8, `--radius-xl` 12, `--radius-full` 999; legacy `--radius` = `--radius-lg` |
+| Type (px) | `--text-xs` 12, `-sm` 13, `-base` 15, `-md` 16, `-lg` 20, `-xl` 24, `-2xl` 28; `--leading-tight` 1.25, `--leading-base` 1.5; weights 400 / 500 / 600 |
+| Motion | `--duration-fast` 120ms, `--duration-base` 180ms, `--ease-standard` |
+| Stacking | `--z-topbar` 10, `--z-sidebar` 30, `--z-toast` 60, `--z-skip` 100 |
+| Layout | `--sidebar-w` 224px |
+
+Tokens marked *new, available* exist for the next phases and are not yet consumed. The base text size stays 15px;
+moving to 14px is a visible change deferred to the palette/type refresh.
+
+## Fonts
+
+Strategy: **Inter** (UI) + **system monospace** (log text, ids). Monospace is deliberately not vendored.
+
+| | |
+|---|---|
+| Font | Inter 4.001, variable weight axis 100-900, Latin subset |
+| File | `vendor/fonts/inter-latin-wght-normal.woff2`, **48,368 bytes** (47 KB), unmodified |
+| Source | npm `@fontsource-variable/inter@5.3.2` |
+| SHA-256 | `7607354f1c7c3affaa83d5efbc70b35528d5f4a9d2976f5537c21a5ffc9caa90` |
+| Licence | SIL Open Font License 1.1: bundling and redistribution permitted; the copyright notice and licence text must accompany the font |
+| Family name | `"BTLA Inter"` (cannot be satisfied by a different locally installed Inter) |
+| Fallback | the previous system stack, unchanged; non-Latin characters also fall through to it (`unicode-range`) |
+
+**Status: ready but not enabled.** The binary is not in this branch (the tooling used to author it commits text only), and
+enabling `fonts.css` without the file would 404 and fail the e2e "no console errors" check. To enable, in one commit:
+
+```sh
+npm pack @fontsource-variable/inter@5.3.2 && tar xzf fontsource-variable-inter-5.3.2.tgz
+mkdir -p web/vendor/fonts
+cp package/files/inter-latin-wght-normal.woff2 web/vendor/fonts/
+cp package/LICENSE web/vendor/fonts/LICENSE-Inter.txt
+sha256sum web/vendor/fonts/inter-latin-wght-normal.woff2   # must equal the SHA-256 above
+```
+
+then in `style.css` replace the commented line `/* @import url("fonts.css"); ... */` with `@import url("fonts.css");`.
+Verified: with both applied, the mock e2e passes (89/89) and, under the strict CSP of `feature/frontend-security`
+(`font-src 'self'`, no inline), there are no violations and the font loads.
+
+## Theme contract (for NEXUS)
+
+`html[data-theme]` is `dark` or `light`. `html[data-theme-preference]` is `system`, `light` or `dark`. The preference is
+stored in `localStorage` key **`bla.theme`**. No value saved, or an invalid one, means **`dark`**
+(`DEFAULT_PREFERENCE` in `theme.js`; the one-line switch to `system` once light-theme QA is signed off).
+
+`js/theme.js` (ES module) exports:
+
+| Export | Purpose |
+|---|---|
+| `initTheme()` | call once at start-up, before the first render. Applies the saved preference, then follows OS changes (only while `system`) and other tabs. Idempotent |
+| `setThemePreference(pref)` | `'system' \| 'light' \| 'dark'`. Saves, applies, emits the event. Returns `{preference, theme}`, or `null` for an invalid value |
+| `getThemeState()` / `getThemePreference()` / `getResolvedTheme()` | read current state |
+| `onThemeChange(fn)` | `fn({preference, theme})`; returns an unsubscribe function |
+| `themeToken('--error')` | computed token value, for canvas code |
+| `THEME_CHANGE_EVENT` = `'bla:themechange'` | `CustomEvent` on `window`, `detail: {preference, theme}`, emitted only on a real change |
+
+**Integration steps (none are done on this branch; they touch NEXUS-owned or shared files):**
+
+1. `index.html`, in `<head>`, **before** the stylesheet link: `<script src="js/theme-init.js"></script>`. Classic, external,
+   CSP-safe. It sets `data-theme` before first paint so there is no flash. Without it the page is always dark.
+2. `app.js`: `import { initTheme, onThemeChange } from './theme.js'`, call `initTheme()` before the first `renderView()`,
+   and `onThemeChange(() => renderView())`. The re-render is required because charts draw colours into a canvas at render time.
+3. Settings UI (later): a control that calls `setThemePreference(...)`. It applies instantly; it needs no Save step.
+
+Do not set `data-theme` anywhere else, do not branch on `prefers-color-scheme` in CSS, and do not store theme state in `state.js`.
+`web/tests/unit/theme.test.mjs` fails if `theme.js` and `theme-init.js` ever disagree.
+
+**Charts (shared file, not changed here).** `charts.js` still uses hard-coded hex `SEVERITY_COLORS` / `CATEGORY_COLORS` tuned for
+dark. In light they are readable but weaker (e.g. the warning yellow on white). Fix: read `--error`, `--warning`, `--info` and
+`--chart-1…8` through `themeToken()` at draw time. Chart text and grid already follow the theme.
+
+## Accessibility
+
+- Contrast: `web/tests/unit/tokens.test.mjs` reads `tokens.css` and asserts WCAG 2.1 AA (4.5:1 text, 3:1 non-text) for every
+  pairing the stylesheet produces, including text on status tints, in **both** themes.
+- Focus: one global `:focus-visible` 2px accent outline with 2px offset. The dropzone (focus lands on a hidden file input) now
+  shows it too (`a11y.css`).
+- Not colour alone: severity badges carry text; a toggled severity chip now also shows a check mark; the active nav item has a bar
+  and `aria-current`; forced-colours mode keeps borders/outlines.
+- Disabled controls keep their existing reduced-opacity, `not-allowed` treatment (exempt from contrast rules).
+- **Known baseline gap (dark):** form-control borders are 1.3-1.4:1 against their surroundings (WCAG 1.4.11 asks for 3:1). The
+  dark values were preserved on purpose. Proposed fix, one token: dark `--border-control: #5f6b7c` (3.4:1 on inputs, 3.2:1 on
+  surfaces). Light already complies.
+
+## Changing tokens
+
+Edit `tokens.css` only. Add a colour to **both** themes (a test enforces parity). Run
+`node --test web/tests/unit/*.test.mjs`. The dark values are pinned by a test so they cannot drift silently; changing the dark
+palette on purpose means updating that test in the same commit.
