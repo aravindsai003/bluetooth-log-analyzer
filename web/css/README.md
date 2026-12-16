@@ -9,7 +9,7 @@ individual pages; every existing class, id, `data-*` attribute and JavaScript ho
 |---|---|---|
 | `tokens.css` | Every design token: colour per theme, spacing, type, radius, motion, stacking, font stacks | `@import` from `style.css` |
 | `a11y.css` | Additive accessibility rules (non-colour state cue, dropzone focus, forced-colours) | `@import` from `style.css` |
-| `fonts.css` | `@font-face` for self-hosted Inter | **Not yet** (see *Fonts*) |
+| `fonts.css` | `@font-face` for self-hosted Inter | `@import` from `style.css` |
 | `style.css` | Layout and component rules. Reads tokens only; defines no colour | `index.html` (unchanged) |
 
 `index.html` still links only `css/style.css`; the other files arrive through `@import`, so no shared file changed.
@@ -79,20 +79,19 @@ Strategy: **Inter** (UI) + **system monospace** (log text, ids). Monospace is de
 | Family name | `"BTLA Inter"` (cannot be satisfied by a different locally installed Inter) |
 | Fallback | the previous system stack, unchanged; non-Latin characters also fall through to it (`unicode-range`) |
 
-**Status: ready but not enabled.** The binary is not in this branch (the tooling used to author it commits text only), and
-enabling `fonts.css` without the file would 404 and fail the e2e "no console errors" check. To enable, in one commit:
+**Status: enabled.** `fonts.css` is imported by `style.css` and the file and licence are in `vendor/fonts/` (`LICENSE-Inter.txt` is the
+OFL text from the npm package; the SHA-256 above was checked on the committed file). If the font ever has to be re-vendored:
 
 ```sh
 npm pack @fontsource-variable/inter@5.3.2 && tar xzf fontsource-variable-inter-5.3.2.tgz
-mkdir -p web/vendor/fonts
 cp package/files/inter-latin-wght-normal.woff2 web/vendor/fonts/
 cp package/LICENSE web/vendor/fonts/LICENSE-Inter.txt
 sha256sum web/vendor/fonts/inter-latin-wght-normal.woff2   # must equal the SHA-256 above
 ```
 
-then in `style.css` replace the commented line `/* @import url("fonts.css"); ... */` with `@import url("fonts.css");`.
-Verified: with both applied, the mock e2e passes (89/89) and, under the strict CSP of `feature/frontend-security`
-(`font-src 'self'`, no inline), there are no violations and the font loads.
+To switch Inter off without touching anything else, comment out the `@import url("fonts.css");` line in `style.css`: `--font-ui`
+then resolves to the previous system stack. Verified under the strict CSP of `feature/frontend-security` (`font-src 'self'`, no
+inline): no violations, the font loads, and the mock e2e passes.
 
 ## Theme contract (for NEXUS)
 

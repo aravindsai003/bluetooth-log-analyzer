@@ -4,7 +4,7 @@
 
 @import url("tokens.css");
 @import url("a11y.css");
-/* @import url("fonts.css");   enable together with vendor/fonts/inter-latin-wght-normal.woff2 (README.md, "Fonts") */
+@import url("fonts.css");
 
 *, *::before, *::after { box-sizing: border-box; }
 body {
