@@ -113,7 +113,7 @@ test('analyze: times out via AbortController', async () => {
       init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
     }));
     const caught = assert.rejects(analyze(logFile()), (e) => e.kind === 'timeout');
-    mock.timers.tick(121_000);
+    mock.timers.tick(331_000); // analyze timeout is 330 s (above the backend's 300 s upload limit)
     await caught;
   } finally {
     mock.timers.reset();

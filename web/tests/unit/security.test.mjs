@@ -326,3 +326,44 @@ test('503 busy with an invalid Retry-After falls back to 2 seconds; a valid one 
     assert.equal(Number(wait[1]), expected, `Retry-After ${JSON.stringify(header)}`);
   }
 });
+
+test('timeout alignment: the analyze timeout is above the backend total upload limit (300 s)', async () => {
+  const { TIMEOUTS_MS } = await import('../../js/config.js');
+  const BACKEND_TOTAL_UPLOAD_TIMEOUT_MS = 300 * 1000; // BTLA_UPLOAD_TOTAL_TIMEOUT_SECONDS default, contract section 5
+  assert.equal(TIMEOUTS_MS.analyze, 330000);
+  assert.ok(TIMEOUTS_MS.analyze > BACKEND_TOTAL_UPLOAD_TIMEOUT_MS, 'the backend 408 must be able to arrive first');
+});
+
+test('a real 408 arriving after 305 s is an HTTP request_timeout error, not the page\'s own timeout; silence past 330 s is', async (t) => {
+  globalThis.localStorage = store();
+  at('?mode=live&api=http://127.0.0.1:9000');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const envelope = { error: { code: 'request_timeout', message: 'Upload too slow.', details: { reason: 'total', timeout_seconds: 300 } } };
+  // the backend answers 408 after 305 s of a slow upload
+  globalThis.fetch = (url, init) => new Promise((resolve, reject) => {
+    init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+    setTimeout(() => resolve(json(408, envelope)), 305000);
+  });
+  const pending = api.analyze(new File(['x'], 'slow.log')).then(() => null, (e) => e);
+  t.mock.timers.tick(305000);
+  const error = await pending;
+  assert.equal(error.kind, 'http', `got ${error.kind}: ${error.message}`);
+  assert.equal(error.status, 408);
+  assert.equal(error.code, 'request_timeout');
+  assert.equal(error.details.reason, 'total');
+  // no answer at all: the page gives up only after 330 s, with its own timeout error
+  globalThis.fetch = (url, init) => new Promise((resolve, reject) => {
+    init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+  });
+  const silent = api.analyze(new File(['x'], 'slow.log')).then(() => null, (e) => e);
+  t.mock.timers.tick(329000);
+  await Promise.resolve();
+  let early = true;
+  silent.then(() => { early = false; });
+  await Promise.resolve();
+  assert.equal(early, true, 'still waiting at 329 s');
+  t.mock.timers.tick(2000);
+  const gaveUp = await silent;
+  assert.equal(gaveUp.kind, 'timeout');
+  assert.match(gaveUp.message, /330 seconds/);
+});

@@ -196,7 +196,7 @@ Because of the Content-Security-Policy (`style-src 'self'`) styles live in `.css
 - Security: see "Security and privacy". Markup in log text is shown literally; log text with direction characters is isolated per cell but not rewritten. The File object of the last upload stays in memory until another file is chosen or the tab is closed.
 
 - Upload progress is a spinner (`fetch` has no upload progress events).
-- Analysis is synchronous; a very large log may hit the 120 s client timeout (`js/config.js`).
+- Analysis is synchronous; a very large log may hit the 330 s client timeout (`js/config.js`; kept above the backend's 300 s upload limit so its 408 arrives first).
 - Entries are capped by the backend (default 2,000, errors first); the table shows up to 200 rows at a time with "show more".
 - The timeline needs absolute ISO-8601 timestamps; dmesg uptime and syslog-style stamps are not plotted.
 - History shows only what the backend still holds. How long that is depends on the backend: `GET /api/health` reports `result_ttl_seconds` (1 hour for a plain `uvicorn` run, 30 days when saved results are on, as with `python -m src.web`), and the page shows it. "Latest analysis" on reload is remembered by id for the current tab only (`sessionStorage`).

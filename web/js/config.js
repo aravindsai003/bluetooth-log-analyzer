@@ -34,7 +34,7 @@ export const TIMEOUTS_MS = Object.freeze({
   health: 8000,
   results: 20000,
   report: 20000,
-  analyze: 120000,
+  analyze: 330000, // must stay above the backend's total upload limit (300 s) so its 408 arrives before this page gives up
 });
 
 const KEY_MODE = 'bla.mode';
