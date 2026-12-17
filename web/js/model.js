@@ -3,6 +3,8 @@
 // normalizeResult() turns a results JSON document into the view model used by
 // every screen. It only reads fields documented in docs/api-contract.md and
 // never invents values. Unknown fields are ignored, as the contract requires.
+import { displayName } from './safe.js';
+
 
 export const SEVERITIES = ['ERROR', 'WARNING', 'INFO'];
 const SEVERITY_RANK = { ERROR: 0, WARNING: 1, INFO: 2 };
@@ -86,7 +88,7 @@ export function normalizeResult(raw, origin) {
     id: typeof raw.analysis_id === 'string' ? raw.analysis_id : null,
     origin,
     schemaVersion: raw.schema_version != null ? String(raw.schema_version) : null,
-    source: typeof raw.source === 'string' ? raw.source : '(unknown source)',
+    source: typeof raw.source === 'string' ? displayName(raw.source, { fallback: '(unknown source)' }) : '(unknown source)',
     generatedAt: raw.generated_at ?? null,
     redacted: typeof raw.redacted === 'boolean' ? raw.redacted : null,
     upload: {
@@ -273,7 +275,7 @@ export function historyRow(item) {
   const report = item.report || {};
   return {
     id: item.analysis_id,
-    source: item.source,
+    source: displayName(item.source),
     generatedAt: item.generated_at,
     expiresAt: item.expires_at ?? null,
     redacted: item.redacted,

@@ -3,7 +3,7 @@
 import { getReport } from './api.js';
 import { categoryLabel } from './model.js';
 import { state } from './state.js';
-import { appendNodes, button, clear, describeError, downloadText, formatDateTime, h, originBadge, redactionBadge, severityBadge, stateBox, truncationNotice, warningsBox } from './ui.js';
+import { appendNodes, button, clear, describeError, downloadText, formatDateTime, h, originBadge, redactionBadge, severityBadge, stateBox, truncationNotice, unmaskedNotice, warningsBox } from './ui.js';
 import { truncationSummary } from './model.js';
 
 // Report text cache for the current analysis only (id + origin).
@@ -47,6 +47,7 @@ export function renderReports(container) {
   appendNodes(container, 
     h('div', { class: 'view-sub' }, h('span', { class: 'muted', text: view.source }), originBadge(view.origin), redactionBadge(view)),
     truncationNotice(view, truncationSummary(view)),
+    unmaskedNotice(view),
     warningsBox(view),
     h(
       'section',

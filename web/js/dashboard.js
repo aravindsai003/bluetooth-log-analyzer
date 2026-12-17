@@ -2,7 +2,7 @@
 // Every number comes from the current analysis; with none loaded, nothing is shown.
 
 import { forgetLast, lastAnalysisId, loadAnalysis, state } from './state.js';
-import { appendNodes, button, clear, describeError, formatBytes, formatDateTime, h, originBadge, redactionBadge, severityBadge, stateBox, truncationNotice, warningsBox } from './ui.js';
+import { appendNodes, button, clear, describeError, formatBytes, formatDateTime, h, originBadge, redactionBadge, severityBadge, stateBox, truncationNotice, unmaskedNotice, warningsBox } from './ui.js';
 import { categoryLabel, truncationSummary } from './model.js';
 
 function statCard(label, value, tone, hint) {
@@ -101,6 +101,7 @@ export function renderDashboard(container) {
       h('div', { class: 'panel-head' }, h('h2', { id: 'latest-title', text: 'Latest analysis' }), h('span', { class: 'badges' }, originBadge(view.origin), redactionBadge(view))),
       view.origin === 'mock' ? h('p', { class: 'mock-note', text: 'MOCK DATA: a recorded sample analysis (real backend output from an earlier run), not your log.' }) : null,
       truncationNotice(view, truncationSummary(view)),
+      unmaskedNotice(view),
       warningsBox(view),
       h('dl', { class: 'kv' }, summaryRows.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: String(v) })])),
       h('h3', { text: 'Detected issues' }),
@@ -112,7 +113,13 @@ export function renderDashboard(container) {
         h('a', { class: 'btn btn-secondary', href: '#/results', text: 'Browse log entries' }),
         h('a', { class: 'btn btn-secondary', href: '#/reports', text: 'View report' }),
       ),
-      h('p', { class: 'muted small', text: 'The backend has no analysis-history endpoint, and results expire after a while, so “latest” means the last analysis opened in this browser.' }),
+      h(
+        'p',
+        { class: 'muted small', id: 'latest-note' },
+        '“Latest” is the analysis you opened last in this tab. The ',
+        h('a', { href: '#/history', text: 'History page' }),
+        ' lists the analyses the backend has saved (live mode) so you can reopen, download or delete them; saved results expire after the retention time shown there.',
+      ),
     ),
   );
 }

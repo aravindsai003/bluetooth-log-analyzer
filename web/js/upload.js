@@ -4,6 +4,7 @@
 import { analyze } from './api.js';
 import { COMMON_EXTENSIONS, getConfig } from './config.js';
 import { adoptResult, maxUploadBytes } from './state.js';
+import { displayName } from './safe.js';
 import { appendNodes, button, clear, describeError, formatBytes, h, originBadge, stateBox } from './ui.js';
 
 /**
@@ -124,7 +125,7 @@ export function renderUpload(container) {
       h(
         'div',
         { class: 'file-info', id: 'file-info' },
-        h('span', { class: 'file-name', text: local.file.name }),
+        h('span', { class: 'file-name', title: displayName(local.file.name), text: displayName(local.file.name) }),
         h('span', { class: 'muted', text: formatBytes(local.file.size) }),
       ),
     );
@@ -176,6 +177,21 @@ export function renderUpload(container) {
     );
   }
 
+  const redactNote = h('div', { id: 'redact-note' });
+  const paintRedactNote = () => {
+    clear(redactNote);
+    redactNote.append(
+      local.redact
+        ? h('p', { class: 'muted small', id: 'redact-help', text: 'MAC addresses are shown as <MAC> in the results and the report. The uploaded file name is always masked.' })
+        : h(
+            'p',
+            { class: 'notice notice-privacy', id: 'redact-warning', role: 'alert' },
+            h('strong', { text: 'Masking is off. ' }),
+            'The results and the report will contain real MAC addresses, and the backend will save them that way until you delete the analysis (History). Do not share them.',
+          ),
+    );
+  };
+  paintRedactNote();
   const canStart = local.phase === 'ready' || (local.phase === 'error' && local.validation?.ok);
   panel.append(
     h(
@@ -194,11 +210,15 @@ export function renderUpload(container) {
             disabled: busy,
             onChange: (event) => {
               local.redact = event.target.checked;
+              paintRedactNote(); // swap the help text for the warning, keeping focus on the checkbox
             },
           }),
           ' Mask MAC addresses (default: on)',
         ),
-        h('p', { class: 'muted small', id: 'redact-help', text: 'Unchecked, the results and the report contain real MAC addresses; do not share them. The uploaded file name is always masked.' }),
+        redactNote,
+        mode === 'live'
+          ? h('p', { class: 'muted small', id: 'storage-note', text: 'The backend saves the analysis result and its report so you can reopen it from History; it does not keep the uploaded log file itself.' })
+          : null,
       ),
       button('Analyse log', { kind: 'primary', id: 'analyze-btn', disabled: !canStart || busy, onClick: startAnalysis }),
     ),

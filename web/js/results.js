@@ -2,7 +2,7 @@
 
 import { categoriesIn, categoryLabel, filterEntries, SEVERITIES, sortEntries, truncationSummary } from './model.js';
 import { state } from './state.js';
-import { appendNodes, clear, describeError, h, originBadge, redactionBadge, severityBadge, stateBox, truncationNotice, warningsBox } from './ui.js';
+import { appendNodes, clear, describeError, h, originBadge, redactionBadge, severityBadge, stateBox, truncationNotice, unmaskedNotice, warningsBox } from './ui.js';
 
 const PAGE = 200;
 
@@ -53,6 +53,7 @@ export function renderResults(container) {
       redactionBadge(view),
     ),
     truncationNotice(view, truncationSummary(view)),
+    unmaskedNotice(view),
     warningsBox(view),
   );
 

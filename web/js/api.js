@@ -5,16 +5,17 @@
 // never present mock data as a real result.
 
 import { getConfig, TIMEOUTS_MS } from './config.js';
+import { messageText, safeDownloadName } from './safe.js';
 
 export class ApiError extends Error {
   /**
    * @param {'network'|'timeout'|'http'|'invalid_response'|'bad_request'} kind
    * @param {string} message  shown to the user (the backend's error.message when there is one)
-   * @param {{status?: number|null, code?: string|null, details?: object|null, detail?: string|null, url?: string|null}} extra
+   * @param {{status?: number|null, code?: string|null, details?: object|null, detail?: string|null, url?: string|null, retryAfter?: number|null}} extra
    *   `code` and `details` come from the backend's error envelope
    *   {"error": {"code", "message", "details"}}; `detail` is free text for diagnostics.
    */
-  constructor(kind, message, { status = null, code = null, details = null, detail = null, url = null } = {}) {
+  constructor(kind, message, { status = null, code = null, details = null, detail = null, url = null, retryAfter = null } = {}) {
     super(message);
     this.name = 'ApiError';
     this.kind = kind;
@@ -23,6 +24,7 @@ export class ApiError extends Error {
     this.details = details;
     this.detail = detail;
     this.url = url;
+    this.retryAfter = retryAfter; // seconds, from a Retry-After header the page was allowed to read
   }
 }
 
@@ -40,21 +42,26 @@ function joinUrl(base, path) {
 }
 
 async function request(path, { method = 'GET', body, timeoutMs, expect = 'json', notFoundMeansExpired = false } = {}) {
-  const { apiBase } = getConfig();
+  const { apiBase, apiIssue } = getConfig();
+  // Never send anything (a log upload least of all) to an address that was not approved.
+  if (apiIssue) throw new ApiError('bad_request', apiIssue.message, { code: 'api_address_blocked' });
   const url = joinUrl(apiBase, path);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   let response;
   try {
-    response = await fetch(url, { method, body, signal: controller.signal });
+    // no-store: results hold log content, which the browser should not cache on disk.
+    // redirect: 'error': an API that redirects could move an upload to another origin.
+    // no-referrer: the page address is not passed on to the API server.
+    response = await fetch(url, { method, body, signal: controller.signal, cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' });
   } catch (error) {
     if (error && error.name === 'AbortError') {
       throw new ApiError('timeout', `The backend did not answer within ${Math.round(timeoutMs / 1000)} seconds.`, { url });
     }
     throw new ApiError(
       'network',
-      'Could not reach the backend. Check that it is running, the API base URL is right, and CORS allows this page.',
+      'Could not reach the backend. Check that it is running, the API base URL is right, and that the backend allows this page (BTLA_CORS_ORIGINS) and this server name (BTLA_ALLOWED_HOSTS).',
       { url, detail: String(error && error.message ? error.message : error) },
     );
   } finally {
@@ -86,19 +93,24 @@ async function request(path, { method = 'GET', body, timeoutMs, expect = 'json',
  * body is {"error": {"code", "message", "details"}}; anything else (a proxy's
  * HTML page, say) falls back to the HTTP status line.
  */
+/** Retry-After as whole seconds (1 to 60), or null. A date, junk or a header hidden by CORS gives null. */
+export function retryAfterSeconds(response) {
+  const raw = response?.headers?.get?.('retry-after');
+  if (typeof raw !== 'string' || !/^\d{1,4}$/.test(raw.trim())) return null;
+  return Math.min(60, Math.max(1, Number(raw.trim())));
+}
+
 async function httpError(response, url, notFoundMeansExpired) {
-  const statusLine = `Backend returned HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`;
+  const statusLine = `Backend returned HTTP ${response.status}${response.statusText ? ` ${messageText(response.statusText, 60)}` : ''}`;
   let code = null;
   let details = null;
   let message = null;
-  let rawText = '';
   try {
-    rawText = await response.text();
-    const parsed = JSON.parse(rawText);
+    const parsed = JSON.parse(await response.text());
     const envelope = parsed && typeof parsed === 'object' ? parsed.error : null;
     if (envelope && typeof envelope === 'object') {
       code = typeof envelope.code === 'string' ? envelope.code : null;
-      message = typeof envelope.message === 'string' && envelope.message ? envelope.message : null;
+      message = typeof envelope.message === 'string' && envelope.message ? messageText(envelope.message) || null : null;
       details = envelope.details && typeof envelope.details === 'object' ? envelope.details : {};
     }
   } catch {
@@ -106,8 +118,9 @@ async function httpError(response, url, notFoundMeansExpired) {
   }
 
   if (code === 'not_found' && notFoundMeansExpired) message = EXPIRED_MESSAGE;
-  if (!message) message = rawText && !rawText.trimStart().startsWith('<') ? `${statusLine}: ${rawText.slice(0, 200)}` : statusLine;
-  return new ApiError('http', message, { status: response.status, code, details, url });
+  // A body that is not the documented error envelope is never echoed (it could contain anything).
+  if (!message) message = statusLine;
+  return new ApiError('http', message, { status: response.status, code, details, url, retryAfter: retryAfterSeconds(response) });
 }
 
 function sleep(ms) {
@@ -408,8 +421,8 @@ export function filenameFromDisposition(header) {
   const quoted = /filename="([^"]+)"/i.exec(header);
   const bare = /filename=([^;\s]+)/i.exec(header);
   const name = (quoted && quoted[1]) || (bare && bare[1]) || null;
-  // Only a plain file name is acceptable: no path parts.
-  return name && /^[A-Za-z0-9._-]{1,100}$/.test(name) ? name : null;
+  // Only a plain file name is acceptable: no path parts, no hidden or odd names.
+  return safeDownloadName(name);
 }
 
 /**
@@ -436,5 +449,5 @@ export async function getReport(analysisId, { reportUrl = null, fallbackFilename
     filename = filenameFromDisposition(res.headers.get('content-disposition'));
   }
   if (!text || !text.trim()) throw new ApiError('invalid_response', 'The report is empty.');
-  return { origin: mode, text, filename: filename || (/^[A-Za-z0-9._-]{1,100}$/.test(fallbackFilename || '') ? fallbackFilename : null) };
+  return { origin: mode, text, filename: filename || safeDownloadName(fallbackFilename) };
 }

@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-globalThis.location = { search: '?mode=live&api=http://backend.test:9000' };
+globalThis.location = { search: '?mode=live&api=http://127.0.0.1:9000' };
 const { listResults, deleteResult, historyProblems, ApiError, HISTORY_PAGE_SIZE, HISTORY_UNAVAILABLE_MESSAGE, ALREADY_GONE_MESSAGE } = await import('../../js/api.js');
 const { historyRow, pageInfo, durationText } = await import('../../js/model.js');
 const { describeError } = await import('../../js/ui.js');
@@ -34,7 +34,7 @@ test('listResults: requests limit and offset (defaults 50 and 0) and returns the
   const urls = [];
   stubFetch(async (url, init) => { urls.push([url, init.method]); return json(200, page([item(), item(ID2)])); });
   const res = await listResults();
-  assert.deepEqual(urls[0], ['http://backend.test:9000/api/results?limit=50&offset=0', 'GET']);
+  assert.deepEqual(urls[0], ['http://127.0.0.1:9000/api/results?limit=50&offset=0', 'GET']);
   assert.equal(HISTORY_PAGE_SIZE, 50);
   assert.equal(res.origin, 'live');
   assert.equal(res.items.length, 2);
@@ -42,7 +42,7 @@ test('listResults: requests limit and offset (defaults 50 and 0) and returns the
 
   stubFetch(async (url) => { urls.push(url); return json(200, page([item()], { total: 120, limit: 10, offset: 30 })); });
   const second = await listResults({ limit: 10, offset: 30 });
-  assert.equal(urls.at(-1), 'http://backend.test:9000/api/results?limit=10&offset=30');
+  assert.equal(urls.at(-1), 'http://127.0.0.1:9000/api/results?limit=10&offset=30');
   assert.deepEqual([second.total, second.limit, second.offset], [120, 10, 30]);
 });
 
@@ -111,7 +111,7 @@ test('deleteResult: DELETE /api/results/{id}; HTTP 204 is the only success', asy
   stubFetch(async (url, init) => { seen = [url, init.method, init.body]; return new Response(null, { status: 204 }); });
   const res = await deleteResult(ID);
   assert.deepEqual(res, { origin: 'live', simulated: false });
-  assert.deepEqual(seen, [`http://backend.test:9000/api/results/${ID}`, 'DELETE', undefined]);
+  assert.deepEqual(seen, [`http://127.0.0.1:9000/api/results/${ID}`, 'DELETE', undefined]);
 
   stubFetch(async () => json(200, { deleted: true }));
   await assert.rejects(deleteResult(ID), (e) => e.kind === 'invalid_response' && /204/.test(e.message));

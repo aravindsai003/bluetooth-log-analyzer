@@ -48,17 +48,30 @@ export async function refreshLimits() {
   }
 }
 
-function remember(id, mode) {
+// Only the id of the last analysis is kept, and only for this browser tab
+// (sessionStorage: gone when the tab closes). An older version kept it in
+// localStorage, which outlives the tab, so that copy is removed.
+function clearLegacyLast() {
   try {
-    globalThis.localStorage?.setItem(LAST_KEY, JSON.stringify({ id, mode }));
+    globalThis.localStorage?.removeItem(LAST_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+function remember(id, mode) {
+  clearLegacyLast();
+  try {
+    globalThis.sessionStorage?.setItem(LAST_KEY, JSON.stringify({ id, mode }));
   } catch {
     /* not persisted */
   }
 }
 
 function recall() {
+  clearLegacyLast();
   try {
-    const parsed = JSON.parse(globalThis.localStorage?.getItem(LAST_KEY) || 'null');
+    const parsed = JSON.parse(globalThis.sessionStorage?.getItem(LAST_KEY) || 'null');
     return parsed && typeof parsed.id === 'string' ? parsed : null;
   } catch {
     return null;
@@ -66,8 +79,9 @@ function recall() {
 }
 
 export function forgetLast() {
+  clearLegacyLast();
   try {
-    globalThis.localStorage?.removeItem(LAST_KEY);
+    globalThis.sessionStorage?.removeItem(LAST_KEY);
   } catch {
     /* ignore */
   }

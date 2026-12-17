@@ -1,6 +1,8 @@
 // Small DOM helpers shared by all views. Everything goes through textContent /
 // text nodes, never innerHTML, so log messages can never inject markup.
 
+import { isSafeDownloadName, messageText } from './safe.js';
+
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
   for (const [key, value] of Object.entries(attrs || {})) {
@@ -81,6 +83,9 @@ const CODE_TITLES = {
   unsupported_file_content: 'Not a plain-text log',
   not_found: 'Analysis not found',
   history_unavailable: 'History is not available', // set by the frontend when GET /api/results does not exist
+  forbidden: 'Request refused by the backend',
+  busy: 'The backend is busy',
+  request_timeout: 'The upload timed out',
   method_not_allowed: 'Request not allowed',
   internal_error: 'The backend hit an internal error',
 };
@@ -93,11 +98,51 @@ export function describeError(error) {
     if (error.code === 'file_too_large' && Number.isFinite(error.details?.max_bytes)) {
       detail = `The backend accepts files up to ${formatBytes(error.details.max_bytes)}.`;
     }
+    if (error.code === 'file_too_large' && Number.isFinite(error.details?.max_lines)) {
+      detail = `The backend accepts logs of up to ${error.details.max_lines.toLocaleString('en-US')} lines.`;
+    }
+    if (error.code === 'request_timeout') {
+      // 408 (contract section 5): details.reason is 'idle' (no data arrived) or 'total' (the whole upload took too long);
+      // details.timeout_seconds is the limit that was exceeded. Fixed texts; only a number from the response is shown.
+      const secs = Number.isFinite(error.details?.timeout_seconds) && error.details.timeout_seconds > 0 ? Math.round(error.details.timeout_seconds) : null;
+      const after = ' The log was not analysed or stored. Your file is still selected: check the connection and try again.';
+      detail =
+        error.details?.reason === 'idle'
+          ? `No data reached the backend for ${secs ? `${secs} seconds` : 'a while'}, so the upload was cancelled.${after}`
+          : error.details?.reason === 'total'
+            ? `Sending the file took longer than ${secs ? `${secs} seconds` : 'the backend allows'}, so the upload was cancelled. A faster connection or a smaller log helps.${after}`
+            : `The upload was too slow and the backend cancelled it.${after}`;
+    }
+    if (error.code === 'busy') {
+      // 503 busy: nothing was read or stored; the same upload can simply be sent again.
+      // Retry-After is used when the browser may read it (same origin), else the backend's usual 2 s.
+      const wait = Number.isFinite(error.retryAfter) ? error.retryAfter : 2;
+      const limit = Number.isFinite(error.details?.max_concurrent_uploads) ? ` (the backend handles ${error.details.max_concurrent_uploads} at a time)` : '';
+      detail = `Other uploads are being handled${limit}. Your file is still selected and nothing was stored. Try again in about ${wait} second${wait === 1 ? '' : 's'}.`;
+    }
+    if (error.code === 'forbidden') {
+      // details.reason is 'host' or 'origin' (contract section 5). Fixed texts; nothing from the response is echoed.
+      detail =
+        error.details?.reason === 'host'
+          ? 'The backend does not answer to this server name. Open the app through localhost, or add the name to BTLA_ALLOWED_HOSTS on the backend.'
+          : error.details?.reason === 'origin'
+            ? 'The backend does not accept uploads or deletes from this page. Add the page address to BTLA_CORS_ORIGINS on the backend.'
+            : 'The backend refused this request.';
+    }
     if (!detail && error.status && error.kind === 'http') detail = `HTTP ${error.status}${error.code ? ` · ${error.code}` : ''}`;
-    if (!detail && error.url && error.kind !== 'http') detail = error.url;
+    // Only the server's address, never the full path: result URLs contain the analysis id.
+    if (!detail && error.url && error.kind !== 'http') detail = originOnly(error.url);
     return { title, text: error.message, detail };
   }
   return { title: 'Something went wrong', text: String((error && error.message) || error) };
+}
+
+function originOnly(url) {
+  try {
+    return new URL(url, globalThis.location?.href).origin;
+  } catch {
+    return undefined;
+  }
 }
 
 function errorTitle(kind) {
@@ -114,12 +159,14 @@ function errorTitle(kind) {
 
 /** Notes from result.warnings[] (truncated_lines, unrecognised_lines, invalid_utf8, ...). null when none. */
 export function warningsBox(view) {
-  if (!view.warnings.length) return null;
+  // 'unredacted' (MACs not masked) is shown by unmaskedNotice(), so it is not listed twice.
+  const notes = view.warnings.filter((w) => !(w.code === 'unredacted' && view.redacted === false));
+  if (!notes.length) return null;
   return h(
     'div',
     { class: 'notice notice-warn', id: 'upload-warnings', role: 'note' },
-    h('strong', { text: view.warnings.length === 1 ? 'Note about this upload' : 'Notes about this upload' }),
-    h('ul', {}, view.warnings.map((w) => h('li', { dataset: { code: w.code }, text: w.message }))),
+    h('strong', { text: notes.length === 1 ? 'Note about this upload' : 'Notes about this upload' }),
+    h('ul', {}, notes.map((w) => h('li', { dataset: { code: w.code }, text: w.message }))),
   );
 }
 
@@ -143,7 +190,29 @@ export function redactionBadge(view) {
     : h('span', { class: 'badge redact-off', title: 'This result contains real MAC addresses. Treat it as sensitive.', text: 'MACs NOT masked' });
 }
 
+/**
+ * Shown when MAC addresses were NOT masked in this result (the upload asked for
+ * redact=false). null when masked or unknown. Contract section 8: such an
+ * analysis is stored by the backend with raw MAC addresses too.
+ */
+export function unmaskedNotice(view) {
+  if (view.redacted !== false) return null;
+  const backend = view.warnings.find((w) => w.code === 'unredacted' && typeof w.message === 'string' && w.message);
+  return h(
+    'div',
+    { class: 'notice notice-privacy', id: 'unmasked-notice', role: 'note' },
+    h('strong', { text: backend ? 'Masking was off. ' : 'MAC addresses are NOT masked in this analysis. ' }),
+    // The backend's own wording when it sent the 'unredacted' warning (contract section 4), else ours.
+    backend
+      ? messageText(backend.message)
+      : 'The entries, findings and report show real device addresses, and the backend keeps this analysis with those addresses until it is deleted or expires. Do not share it.',
+    ' You can delete it from History.',
+  );
+}
+
 export function downloadText(filename, text, type = 'text/plain') {
+  // Last line of defence: only plain names reach the browser as a download name.
+  if (!isSafeDownloadName(filename)) filename = 'bluetooth-download.txt';
   const blob = new Blob([text], { type: `${type};charset=utf-8` });
   const url = URL.createObjectURL(blob);
   const link = h('a', { href: url, download: filename });

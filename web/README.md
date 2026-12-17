@@ -37,7 +37,7 @@ containing `large` selects a truncated sample with upload warnings, `json` the
 journal JSON sample, `dmesg` the dmesg sample, anything else the journal sample.
 
 Switching modes: Settings (top right), or `?mode=live&api=<base url>` (URL
-parameters override saved settings). Leave the base URL empty when the backend
+parameters override saved settings, but a link can only name a local address; see Security and privacy). Leave the base URL empty when the backend
 serves `web/` itself.
 
 ## What the frontend does with the contract
@@ -59,16 +59,73 @@ All API text is rendered with `textContent`, never as HTML. The file extension i
 only a hint: an unusual one never blocks an upload, because the backend checks
 the file content.
 
+## Security and privacy (frontend)
+
+What the page does, and what it cannot do. Backend facts are those of
+`docs/api-contract.md` section 8; nothing here adds a guarantee to the backend.
+
+- **Untrusted text is always text.** Log messages, finding titles, warnings, file names and the
+  report are put on the page with `textContent` / text nodes (`h()` in `js/ui.js`); there is no
+  `innerHTML` anywhere in `js/`. File names are also cleaned for display (`js/safe.js`: control,
+  zero-width and direction-switching characters removed, length bounded). Log text itself is shown
+  as received; CSS `unicode-bidi: isolate` keeps any direction characters in it inside their cell.
+- **Content-Security-Policy** (meta tag in `index.html`): scripts and styles only from this origin, no
+  inline script, no plugins, no form posts, no `<base>`. `connect-src` allows this origin,
+  `localhost` / `127.0.0.1` on any port, and `https:` (see next point). IPv6 `[::1]` is not allowed;
+  use `localhost`. If the page is served with its own CSP header, the stricter of the two applies.
+- **Where uploads go** (`parseApiBase` in `js/config.js`): empty (this origin), `localhost` and
+  `127.x.x.x` are used as they are. Plain `http://` to any other host is refused. An `https://` server
+  that is not this computer is used only after you approve that exact origin in Settings; a link
+  (`?api=`) can never add one. Credentials, query strings and fragments in the address are refused.
+  When the address is not usable the header says "API address blocked" and **nothing is sent**; the
+  page never falls back to another address. Requests use `cache: no-store`, `redirect: error` (an API
+  that redirects cannot move an upload elsewhere) and no `Referer`.
+- **Download names.** A report or JSON is saved only under a plain name (`A-Z a-z 0-9 . _ -`, starts
+  with a letter or digit, at most 100 characters, no `..`). Anything else the backend sends falls
+  back to `bluetooth-report-<first 8 id characters>.md`. The name shown equals the name saved.
+- **Browser storage.** `localStorage` holds only settings: mode, API address and the approved remote
+  origin (`bla.*`). The id of the last analysis is kept in `sessionStorage` (this tab only, gone when
+  it closes; an id kept in `localStorage` by an older version is removed). Results, log text and file
+  names are never stored in the browser, never put in the page URL, and never written to the console.
+  Error messages show the server's address, not result paths or ids, and a response body that is not
+  the documented error envelope is not echoed.
+- **Privacy indicators.** LIVE and MOCK badges follow the real mode; a non-local server shows
+  REMOTE API. Turning MAC masking off shows a warning before the upload; an unmasked result carries a
+  notice on Dashboard, Log entries, Diagnostics and Reports. History (live) says that analyses are
+  saved by the backend, not by the browser, that Delete removes the analysis, findings and report for
+  good, that version 1.0 has no sign-in (anyone who can reach the backend can list, open and delete),
+  and that unmasked analyses are saved with real MAC addresses.
+
+Not covered by the frontend: transport security of an `http://localhost` backend, authentication,
+encryption at rest, and who else can reach the backend. These belong to the backend and its host.
+
+### If the backend refuses or cannot be reached
+
+The backend (Phase 3) checks the `Host` and `Origin` of requests. The page shows the backend's own
+message plus a hint; these are the causes:
+
+| What you see | Cause | Fix (on the backend) |
+|---|---|---|
+| "Request refused by the backend" + `BTLA_ALLOWED_HOSTS` hint (HTTP 403, `reason: host`) | the page or API was opened under a name the backend does not answer to | open it through `localhost` / `127.0.0.1`, or list the name in `BTLA_ALLOWED_HOSTS` |
+| "Request refused by the backend" + `BTLA_CORS_ORIGINS` hint (HTTP 403, `reason: origin`) | an upload or delete came from a page whose origin is not listed | list the page address in `BTLA_CORS_ORIGINS` (the e2e runner sets `http://127.0.0.1:8765`) |
+| "Backend unreachable" although it is running, with a CORS error in the browser console | the **origin** refusal from a page whose origin is not listed: the backend deliberately sends no CORS headers to an unlisted origin, so the browser hides the answer and the page can only point at `BTLA_CORS_ORIGINS`. (A **host** refusal is readable when the page's origin is listed.) | add the page address to `BTLA_CORS_ORIGINS` |
+| "File too large" + "up to N lines" (HTTP 413, `max_lines`) | more lines than the backend accepts (default 200,000); the byte limit is checked in the page first, the line limit only by the backend | split the log |
+| "The backend is busy" (HTTP 503, `busy`, `Retry-After`) | as many uploads as `BTLA_MAX_CONCURRENT_UPLOADS` (default 4) are being handled; the refused one was not read or stored | wait a few seconds and press **Try again**: the file stays selected. The page shows the backend's `Retry-After` (exposed to cross-origin pages since backend 62b76d2); if the header is missing or invalid it says 2 seconds |
+| "The upload timed out" (HTTP 408, `request_timeout`, `reason` idle or total) | no data reached the backend for 30 s (`BTLA_UPLOAD_IDLE_TIMEOUT_SECONDS`), or the whole upload took over 300 s (`BTLA_UPLOAD_TOTAL_TIMEOUT_SECONDS`); nothing was analysed or stored | check the connection and press **Try again**: the file stays selected. The page never retries by itself |
+| red "NOT ENCRYPTED" banner | the page and backend are served over plain `http` from another computer (`python -m src.web --allow-remote`) | use `localhost`, or put https in front; the backend has no login either |
+
 ## Structure
 
 ```
 web/
   index.html            app shell
-  css/style.css         dark theme (tokens in :root)
+  css/style.css         the one stylesheet today: dark theme, colour/size tokens in :root, all components,
+                        the phone layout (max-width 860px / 700px) and the Phase 3 notices. No light theme yet.
   js/
     app.js              router, nav, header, settings dialog  (new section = one ROUTES entry)
     api.js              the ONLY module that talks to the backend / fixtures
     config.js           mode, base URL, fallback limit, timeouts
+    safe.js             display cleaning for file names and messages; download-name rules
     history.js          History page: list, open, download report, delete, paging
     model.js            pure logic: normalise, filter, sort, chart data (no DOM)
     state.js            limits, current analysis, filters
@@ -104,6 +161,8 @@ python3 web/tests/e2e/run_e2e.py --skip-mock --live-url http://127.0.0.1:8000
 |---|---|---|
 | `tests/unit/model.test.mjs` | recorded fixtures | normalising, truncation summary, filtering, sorting, timeline, chart data |
 | `tests/unit/api.test.mjs` | stubbed `fetch` with the contract's response shapes | multipart request, every documented error code, expiry mapping, Content-Disposition file name, size limit from health, timeout |
+| `tests/unit/security.test.mjs` | stubbed `fetch` and storage | API address policy (local, remote, http, credentials, links, approval), requests refused when blocked, request options, file-name display and download-name rules, Content-Disposition, no echo of raw error bodies, session-only last id |
+| e2e `[SECURITY [simulated]]` | a **faked** backend serving HTML/script payloads, hostile names, a redirect and foreign origins | nothing executes and no element is created from hostile content, safe download names, storage/URL/console hygiene, redaction warning and unmasked notices, history privacy statements, blocked and approved API origins, CSP. Proves the page only |
 | e2e `[MOCK]` | recorded fixtures, no backend | page load, navigation, validation, drag and drop, loading and error states, filters, charts, truncation notice, warnings, downloads, responsive layout |
 | `tests/unit/history.test.mjs` | stubbed `fetch` with the agreed list/delete shapes | list and delete calls: paging parameters, empty list, malformed bodies, 204/404/405/500, network errors, id validation; row and paging helpers |
 | `tests/unit/history-mock.test.mjs` | recorded fixtures, `fetch` limited to local files | mock list built from the recordings, paging, simulated delete (nothing leaves the machine) |
@@ -117,13 +176,30 @@ health with other limits, and failures the real backend does not produce on
 demand (500, malformed JSON). They are labelled `[simulated]` or listed under
 "Simulated".
 
+## CSS architecture
+
+**Today:** one file, `css/style.css`, linked from `index.html`. It holds the dark theme (colour,
+spacing and font tokens as custom properties on `:root`), every component, the responsive rules
+(the sidebar becomes a drawer under the top bar below 860px; History rows become labelled cards
+below 700px) and the Phase 3 notices. There is no light theme and no user-selectable theme yet.
+Because of the Content-Security-Policy (`style-src 'self'`) styles live in `.css` files, never in
+`style=""` attributes or `<style>` blocks.
+
+**Planned (not integrated, needs ORACLE's approval):** ATLAS's UI foundation splits this into
+`css/tokens.css` (design tokens, dark and light), `css/a11y.css` (focus, contrast, reduced motion),
+`css/fonts.css` (self-hosted fonts) next to the existing `style.css`, plus `js/theme.js` and
+`js/theme-init.js` for a saved `dark` / `light` / `system` preference (`bla.theme`, event
+`bla:themechange`). Until that bundle is merged, this file describes the code as it is.
+
 ## Known limitations
 
+- Security: see "Security and privacy". Markup in log text is shown literally; log text with direction characters is isolated per cell but not rewritten. The File object of the last upload stays in memory until another file is chosen or the tab is closed.
+
 - Upload progress is a spinner (`fetch` has no upload progress events).
-- Analysis is synchronous; a very large log may hit the 120 s client timeout (`js/config.js`).
+- Analysis is synchronous; a very large log may hit the 330 s client timeout (`js/config.js`; kept above the backend's 300 s upload limit so its 408 arrives first).
 - Entries are capped by the backend (default 2,000, errors first); the table shows up to 200 rows at a time with "show more".
 - The timeline needs absolute ISO-8601 timestamps; dmesg uptime and syslog-style stamps are not plotted.
-- History shows only what the backend still holds. How long that is depends on the backend: `GET /api/health` reports `result_ttl_seconds` (1 hour for a plain `uvicorn` run, 30 days when saved results are on, as with `python -m src.web`), and the page shows it. "Latest analysis" on reload is still remembered by id in this browser.
+- History shows only what the backend still holds. How long that is depends on the backend: `GET /api/health` reports `result_ttl_seconds` (1 hour for a plain `uvicorn` run, 30 days when saved results are on, as with `python -m src.web`), and the page shows it. "Latest analysis" on reload is remembered by id for the current tab only (`sessionStorage`).
 - History mock mode lists the bundled samples only; their `expires_at` is empty because the recordings have none, and a mock "delete" only hides a sample until the page is reloaded.
 - Deleting from History needs the backend's CORS settings to allow `DELETE` when the app is served from another origin (not needed with `python -m src.web`, which serves both from one origin).
 - No authentication (none in the backend v1.0 either).
