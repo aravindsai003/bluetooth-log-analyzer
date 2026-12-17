@@ -492,6 +492,9 @@ def test_redact_false_changes_nothing_else():
     masked = _analyze(_sample("dmesg_sample.log"), analysis_id="a" * 32).result
     raw = _analyze(_sample("dmesg_sample.log"), analysis_id="a" * 32, redact=False).result
 
+    notes = [w for w in raw["warnings"] if w["code"] == "unredacted"]
+    assert len(notes) == 1 and "NOT masked" in notes[0]["message"]  # the risk is stated
+    raw["warnings"] = [w for w in raw["warnings"] if w["code"] != "unredacted"]
     assert {**raw, "redacted": True} == masked  # the sample has no addresses
 
 

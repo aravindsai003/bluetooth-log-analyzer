@@ -1,5 +1,6 @@
 """Map failures to the API's error envelope (pure functions, no framework)."""
 
+import os
 from typing import Any, Dict, Iterable, Tuple
 
 from src.contract import (
@@ -68,3 +69,26 @@ def internal_error_response() -> Response:
     return ERROR_STATUS[CODE_INTERNAL_ERROR], error_body(
         CODE_INTERNAL_ERROR, MESSAGE_INTERNAL_ERROR
     )
+
+
+def describe_failure(exc: BaseException) -> str:
+    """A one-line description of an unexpected failure that is safe to log.
+
+    It names the exception type (and the types it was raised from) and the
+    place in the code where it happened, but **never the exception's message or
+    arguments**: those can quote part of the uploaded log (Bluetooth addresses,
+    device names), a file name or a database path.
+    """
+    kinds = []
+    current: Any = exc
+    while current is not None and len(kinds) < 4:
+        kinds.append(type(current).__name__)
+        current = current.__cause__ or current.__context__
+    last = exc.__traceback__
+    while last is not None and last.tb_next is not None:
+        last = last.tb_next
+    where = ""
+    if last is not None:
+        code = last.tb_frame.f_code
+        where = f" at {os.path.basename(code.co_filename)}:{last.tb_lineno} in {code.co_name}"
+    return " <- ".join(kinds) + where
