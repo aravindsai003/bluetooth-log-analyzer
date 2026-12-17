@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>BTLA UI kit (design preview)</title>
+  <script src="../../js/theme-init.js"></script>
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="kit.css">
+</head>
+<body>
+  <div class="kit-bar">
+    <strong>BTLA UI kit</strong>
+    <span class="kit-note">Design preview. Not part of the application: nothing here is functional or real data.</span>
+    <div id="theme-slot"></div>
+  </div>
+
+  <main class="kit">
+    <h1>Design foundation</h1>
+    <p class="muted">Every token and reusable component in the active theme. Switch System / Light / Dark above; the choice is saved like it will be in Settings.</p>
+
+    <h2>Colour tokens</h2>
+    <div class="kit-grid" id="swatches"></div>
+
+    <h2>Typography</h2>
+    <h1>Heading 1: Bluetooth diagnostics</h1>
+    <h2>Heading 2: Latest analysis</h2>
+    <h3>Heading 3: Connection failures</h3>
+    <p>Body text in Inter at 15px. <span class="muted">Muted text.</span> <a href="#kit">A link</a>. Counts use tabular figures: <span class="num-demo">0123456789</span>.</p>
+    <p class="mono">Mono: Dec 09 06:43:05 bluetoothd[812]: connect error: Connection refused (111)</p>
+
+    <h2>Spacing, radius</h2>
+    <div class="kit-space" id="spacing"></div>
+    <div class="kit-radius" id="radii"></div>
+
+    <h2>Buttons</h2>
+    <div class="kit-row">
+      <button class="btn btn-primary" type="button">Primary</button>
+      <button class="btn" type="button">Secondary</button>
+      <button class="btn btn-danger" type="button">Danger</button>
+      <button class="btn btn-danger-outline" type="button">Danger outline</button>
+      <button class="btn" type="button" disabled>Disabled</button>
+      <button class="btn btn-primary btn-sm" type="button">Small</button>
+    </div>
+
+    <h2>Form fields</h2>
+    <div class="kit-preview">
+      <div class="field"><label class="field-label" for="k-email">Email</label><input class="input" id="k-email" type="email" autocomplete="off" placeholder="you@example.com"><p class="field-help">Help text sits under the field.</p></div>
+      <div class="field has-error"><label class="field-label" for="k-bad">Field with an error</label><input class="input" id="k-bad" type="text" aria-invalid="true" aria-describedby="k-bad-msg" value="not valid"><p class="field-error" id="k-bad-msg" role="alert">This value is not accepted.</p></div>
+      <div class="field"><label class="field-label" for="k-pw">Password</label><div class="input-group"><input class="input" id="k-pw" type="password" autocomplete="off" value="placeholder"><button class="btn" type="button" id="k-pw-toggle">Show</button></div></div>
+      <div class="field"><span class="field-label" id="k-otp-label">One-time code</span><div class="otp" role="group" aria-labelledby="k-otp-label" id="otp"></div></div>
+      <label class="check"><input type="checkbox" checked> A checkbox</label>
+    </div>
+
+    <h2>Badges, notices, states</h2>
+    <div class="kit-row"><span class="badge sev-error">ERROR</span><span class="badge sev-warning">WARNING</span><span class="badge sev-info">INFO</span><span class="badge origin-live">LIVE</span><span class="badge origin-mock">MOCK DATA</span><span class="badge redact-on">MACs masked</span><span class="badge redact-off">MACs NOT masked</span></div>
+    <div class="notice">Informational notice.</div>
+    <div class="notice notice-warn">Warning notice.</div>
+    <div class="notice notice-error">Error notice.</div>
+    <div class="notice notice-success">Success notice.</div>
+    <div class="state-box state-empty"><h3>Nothing here yet</h3><p class="muted">Empty state.</p></div>
+    <div class="state-box state-error" role="alert"><h3>Something went wrong</h3><p class="muted">Error state.</p></div>
+    <div class="state-box state-success"><h3>Done</h3><p class="muted">Success state.</p></div>
+    <div class="state-box state-loading"><div class="spinner" aria-hidden="true"></div><h3>Loading</h3></div>
+    <div class="kit-row"><span class="skeleton" id="sk1"></span></div>
+
+    <h2>Cards and table</h2>
+    <div class="stat-grid">
+      <div class="stat-card tone-error"><div class="stat-value">0</div><div class="stat-label">Errors</div></div>
+      <div class="stat-card tone-warning"><div class="stat-value">0</div><div class="stat-label">Warnings</div></div>
+      <div class="stat-card tone-info"><div class="stat-value">0</div><div class="stat-label">Info events</div></div>
+      <div class="stat-card tone-issue"><div class="stat-value">0</div><div class="stat-label">Detected issues</div></div>
+    </div>
+    <div class="table-wrap"><table class="table"><thead><tr><th scope="col">#</th><th scope="col">Severity</th><th scope="col">Message</th></tr></thead><tbody>
+      <tr class="row-error"><td>1</td><td><span class="badge sev-error">ERROR</span></td><td class="msg">Sample row: error gutter on the left</td></tr>
+      <tr class="row-warning"><td>2</td><td><span class="badge sev-warning">WARNING</span></td><td class="msg">Sample row: warning gutter</td></tr>
+      <tr><td>3</td><td><span class="badge sev-info">INFO</span></td><td class="msg">Sample row: no gutter</td></tr></tbody></table></div>
+
+    <h2>Dialog and toast</h2>
+    <div class="kit-row"><button class="btn" type="button" id="open-dialog">Open dialog</button></div>
+    <div class="toast"><span class="toast-title">Saved</span><span class="muted">Toast pattern.</span></div>
+    <dialog id="kit-dialog"><h2>Dialog</h2><p class="muted">Radius, shadow, padding and backdrop come from tokens.</p><div class="kit-row"><button class="btn btn-primary" type="button" id="close-dialog">Close</button></div></dialog>
+
+    <h2>Authentication layout (preview only)</h2>
+    <p class="kit-note">Layout and states only. No sign-in, registration, code-verification or password-reset behaviour exists in this product yet, and none is implied here.</p>
+    <div class="kit-auth"><div class="auth-card">
+      <div class="auth-brand"><span class="brand-mark"></span>Bluetooth Log Analyzer</div>
+      <h3 class="auth-title">Sign in</h3><p class="auth-sub">Layout preview</p>
+      <div class="field"><label class="field-label" for="a-email">Email</label><input class="input" id="a-email" type="email" autocomplete="off"></div>
+      <div class="field"><label class="field-label" for="a-pw">Password</label><input class="input" id="a-pw" type="password" autocomplete="off"></div>
+      <button class="btn btn-primary" type="button">Sign in</button>
+      <div class="auth-links"><a href="#kit">Forgot password?</a><a href="#kit">Email me a code</a></div>
+    </div></div>
+
+    <h2>Admin area layout (preview only)</h2>
+    <p class="kit-note">Visual foundation only. There is no admin backend; values are shown as an em dash on purpose, never as invented metrics.</p>
+    <div class="panel"><div class="panel-head"><h3>Overview <span class="admin-tag">Admin</span></h3></div>
+      <div class="stat-grid">
+        <div class="stat-card"><div class="stat-value">&mdash;</div><div class="stat-label">Users</div><div class="stat-hint">no data source yet</div></div>
+        <div class="stat-card"><div class="stat-value">&mdash;</div><div class="stat-label">Analyses</div><div class="stat-hint">no data source yet</div></div>
+        <div class="stat-card"><div class="stat-value">&mdash;</div><div class="stat-label">Active today</div><div class="stat-hint">no data source yet</div></div>
+      </div>
+      <div class="state-box state-empty"><h3>Not available on this backend</h3><p class="muted">This is the pattern every admin screen uses until its data exists.</p></div>
+    </div>
+  </main>
+  <script type="module" src="kit.js"></script>
+</body>
+</html>

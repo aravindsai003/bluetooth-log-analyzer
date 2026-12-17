@@ -1,0 +1,16 @@
+/* UI kit page only (css/kit/index.html).  Not loaded by the application. */
+.kit { max-width: 1100px; margin: 0 auto; padding: 1.5rem 1.25rem 4rem; }
+.kit h2 { margin-top: 2.5rem; padding-bottom: .4rem; border-bottom: 1px solid var(--border); }
+.kit-bar { position: sticky; top: 0; z-index: var(--z-topbar); display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; padding: .6rem 1.25rem; background: var(--surface); border-bottom: 1px solid var(--border); }
+.kit-row { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; margin: .75rem 0; }
+.kit-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: .6rem; }
+.sw { border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: var(--surface); font-size: .75rem; }
+.sw-chip { height: 44px; }
+.sw-name { padding: .35rem .5rem; font-family: var(--font-mono); color: var(--text-dim); }
+.kit-preview { border: 1px dashed var(--border-strong); border-radius: var(--radius-xl); padding: 1.25rem; margin: 1rem 0; }
+.kit-note { color: var(--text-dim); font-size: .85rem; }
+.kit-auth { display: grid; place-items: center; padding: 1.5rem 0; background: var(--bg); border-radius: var(--radius-lg); }
+.kit-space { display: flex; gap: .75rem; align-items: flex-end; }
+.kit-space span { display: block; background: var(--accent); border-radius: var(--radius-sm); width: 28px; }
+.kit-radius { display: flex; gap: .75rem; flex-wrap: wrap; }
+.kit-radius span { display: grid; place-items: center; width: 84px; height: 56px; border: 1px solid var(--border-strong); background: var(--surface-2); font-size: .72rem; color: var(--text-dim); }
