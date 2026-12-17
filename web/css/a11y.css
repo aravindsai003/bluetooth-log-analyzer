@@ -18,6 +18,19 @@
   outline-offset: 2px;
 }
 
+/* 2.3.3 / user preference: no decorative motion. (style.css already slows the spinner and removes the drawer slide;
+   this makes every remaining transition instantaneous.  Chart.js animates on its own: see INTEGRATION.md.) */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: .001ms !important; scroll-behavior: auto !important; }
+}
+
+/* Touch screens: comfortable tap targets (the desktop sizes are unchanged). */
+@media (pointer: coarse) {
+  .btn, .input { min-height: 40px; }
+  .chip { min-height: 36px; }
+  .nav-link { padding-block: .7rem; }
+}
+
 /* Windows High Contrast / forced colours: tinted backgrounds are discarded there, so make sure state is still
    visible through borders and outlines. */
 @media (forced-colors: active) {
