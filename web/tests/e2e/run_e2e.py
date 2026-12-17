@@ -333,6 +333,43 @@ def cells(row):
     return [t.strip() for t in row.locator("td").all_inner_texts()]
 
 
+def run_history_focus(browser):
+    """Keyboard focus survives History redraws: delete confirm, cancel, delete, refresh (mock mode, automated checks)."""
+    S = "MOCK/history-focus"
+    ctx = browser.new_context(viewport={"width": 1200, "height": 800})
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(f"{APP}/?mode=mock#/history")
+    pg.wait_for_selector("#history-table")
+    cur = "() => { const e = document.activeElement; return e ? (e.id || e.dataset.action || e.tagName) : ''; }"
+    first = pg.locator("#history-table tbody tr").first
+    first.locator('[data-action="delete"]').focus()
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector('[data-action="cancel-delete"]')
+    check(S, "Delete moves focus to Cancel (the safe choice) in the same row", pg.evaluate(cur) == "cancel-delete", pg.evaluate(cur))
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector('#history-table [data-action="delete"]')
+    check(S, "Cancel returns focus to that row's Delete button", pg.evaluate(cur) == "delete", pg.evaluate(cur))
+
+    rows_before = pg.locator("#history-table tbody tr").count()
+    first.locator('[data-action="delete"]').click()
+    pg.locator('[data-action="confirm-delete"]').click()
+    pg.wait_for_selector("#history-notice")
+    pg.wait_for_function("() => document.activeElement && document.activeElement.id === 'history-notice'")
+    check(S, "after deleting, focus lands on the result message (the row is gone)", pg.evaluate(cur) == "history-notice", pg.evaluate(cur))
+    check(S, "the list has one row fewer", pg.locator("#history-table tbody tr").count() == rows_before - 1)
+
+    pg.focus("#history-refresh")
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector("#history-table")
+    pg.wait_for_function("() => document.activeElement && document.activeElement.id === 'history-refresh'")
+    check(S, "Refresh keeps focus on the Refresh button", pg.evaluate(cur) == "history-refresh", pg.evaluate(cur))
+    check(S, "no page errors", not errors, "; ".join(errors))
+    ctx.close()
+
+
 def run_results_focus(browser):
     """Keyboard focus is kept when the Log entries view redraws (mock mode, automated checks)."""
     S = "MOCK/focus"
@@ -1945,6 +1982,7 @@ def main():
                 run_mobile_nav(browser)
                 run_a11y_nav(browser)
                 run_results_focus(browser)
+                run_history_focus(browser)
 
             run_security(browser, tmp)  # faked backend only: needs no real one
 
