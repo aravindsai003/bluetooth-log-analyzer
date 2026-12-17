@@ -13,13 +13,14 @@ result and report exist afterwards.
 """
 
 import re
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from src.analyzer import analyze_entries
-from src.config import Settings
+from src.config import DEFAULT_MAX_LINES, Settings
 from src.detectors import Finding, Rule
 from src.parser import LogEntry, Severity, parse_lines
 from src.privacy import redact_macs
@@ -35,6 +36,9 @@ MAX_REPLACEMENT_RATIO = 0.10
 
 _ID_RE = re.compile(r"^[0-9a-f]{32}\Z")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+# Unicode categories removed from file names: control, format (bidi overrides, zero-width),
+# line and paragraph separators, and lone surrogates (which cannot be stored as UTF-8).
+_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp", "Cs"})
 
 # Machine-readable error codes (the web layer maps them to HTTP statuses).
 CODE_EMPTY_FILE = "empty_file"
@@ -82,14 +86,19 @@ def new_analysis_id() -> str:
 def sanitize_filename(raw: Optional[str]) -> str:
     """Make an uploaded file name safe to show and store.
 
-    Keeps only the last path component, removes control characters, masks MAC
-    addresses, and limits the length. Falls back to a fixed name if nothing
-    usable is left.
+    Keeps only the last path component, removes control characters (including
+    Unicode ones: line separators and the invisible "right-to-left override"
+    that can make a name look like another one), masks MAC addresses, and limits
+    the length. Falls back to a fixed name if nothing usable is left, or if the
+    name is only dots.
     """
     name = (raw or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(ch for ch in name if unicodedata.category(ch) not in _UNSAFE_CATEGORIES)
     name = _CONTROL_CHARS_RE.sub("", name).strip()
     name = redact_macs(name)[:MAX_FILENAME_LENGTH].strip()
-    return name or DEFAULT_FILENAME
+    if not name.strip("."):
+        return DEFAULT_FILENAME
+    return name
 
 
 def _decode(data: bytes, settings: Settings) -> str:
@@ -117,12 +126,27 @@ def _decode(data: bytes, settings: Settings) -> str:
     return text.lstrip("﻿")
 
 
-def _split_lines(text: str, max_line_length: int) -> "tuple[List[str], int]":
+def _split_lines(
+    text: str, max_line_length: int, max_lines: int = DEFAULT_MAX_LINES
+) -> "tuple[List[str], int]":
     """Split text into lines, truncating over-long ones.
 
     Returns the lines and how many were truncated.
+
+    Raises:
+        UploadError: ``file_too_large`` if the text has more than ``max_lines``
+            lines. The check comes before the split, so a file made of millions
+            of tiny lines costs almost nothing to refuse.
     """
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    line_count = text.count("\n") + (0 if text.endswith("\n") else 1)
+    if line_count > max_lines:
+        raise UploadError(
+            CODE_FILE_TOO_LARGE,
+            f"The file has more than {max_lines} lines.",
+            {"max_lines": max_lines},
+        )
+    lines = text.split("\n")
     truncated = 0
     for index, line in enumerate(lines):
         if len(line) > max_line_length:
@@ -206,7 +230,11 @@ def _entries_list(
 
 
 def _warnings(
-    truncated: int, unrecognised: int, had_replacements: bool, settings: Settings
+    truncated: int,
+    unrecognised: int,
+    had_replacements: bool,
+    settings: Settings,
+    redact: bool = True,
 ) -> List[Dict[str, Any]]:
     """Notes about the upload that did not stop the analysis."""
     warnings: List[Dict[str, Any]] = []
@@ -228,6 +256,13 @@ def _warnings(
         warnings.append({
             "code": "invalid_utf8",
             "message": "Some bytes were not valid UTF-8 and were replaced.",
+            "count": None,
+        })
+    if not redact:
+        warnings.append({
+            "code": "unredacted",
+            "message": "MAC addresses are NOT masked in this result, its report and the saved "
+                       "history entry. Do not share them; delete the analysis when you are done.",
             "count": None,
         })
     return warnings
@@ -266,7 +301,7 @@ def analyze_upload(
     display_name = sanitize_filename(filename)
 
     decoded = _decode(data, settings)
-    lines, truncated = _split_lines(decoded, settings.max_line_length)
+    lines, truncated = _split_lines(decoded, settings.max_line_length, settings.max_lines)
     entries = list(parse_lines(lines))
     if not entries:
         raise UploadError(CODE_EMPTY_FILE, "The file contains no log lines.")
@@ -309,7 +344,7 @@ def analyze_upload(
         ],
         "findings": [_finding_dict(f, text) for f in analysis.findings],
         "first_errors": [_entry_dict(e, text) for e in errors],
-        "warnings": _warnings(truncated, unrecognised, "�" in decoded, settings),
+        "warnings": _warnings(truncated, unrecognised, "�" in decoded, settings, redact),
         "entries": entry_rows,
         "entries_total": entries_total,
         "entries_truncated": entries_truncated,
