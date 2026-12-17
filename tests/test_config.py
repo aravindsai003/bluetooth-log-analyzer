@@ -64,8 +64,14 @@ def test_blank_values_fall_back_to_defaults():
     assert settings == Settings()
 
 
-def test_star_allows_every_origin():
-    assert Settings.from_env({"BTLA_CORS_ORIGINS": "*"}).cors_origins == ("*",)
+def test_star_origin_needs_an_explicit_second_opt_in():
+    with pytest.raises(ConfigError, match="BTLA_ALLOW_ANY_ORIGIN"):
+        Settings.from_env({"BTLA_CORS_ORIGINS": "*"})
+    with pytest.raises(ConfigError):
+        Settings.from_env({"BTLA_CORS_ORIGINS": "http://a.example, *", "BTLA_ALLOW_ANY_ORIGIN": "no"})
+
+    allowed = Settings.from_env({"BTLA_CORS_ORIGINS": "*", "BTLA_ALLOW_ANY_ORIGIN": "yes"})
+    assert allowed.cors_origins == ("*",)
 
 
 @pytest.mark.parametrize(

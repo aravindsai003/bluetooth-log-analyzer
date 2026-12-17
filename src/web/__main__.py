@@ -10,16 +10,47 @@ one process, one port and one origin (no CORS setup):
 """
 
 import argparse
+import dataclasses
+import ipaddress
 import os
 import sys
 from pathlib import Path
 from typing import List, Mapping, Optional, Sequence
 
-from src.config import DEFAULT_DB_PATH, Settings
+from src.config import DEFAULT_ALLOWED_HOSTS, DEFAULT_DB_PATH, Settings
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
-_LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+
+
+def is_loopback_host(host: str) -> bool:
+    """True if ``host`` can only be reached from this computer (``localhost`` or a loopback address)."""
+    if host.strip().lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip().strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def allow_remote_settings(
+    settings: Settings, host: str, env: Optional[Mapping[str, str]] = None
+) -> Settings:
+    """Settings for a server that was deliberately opened to the network.
+
+    The ``Host`` check (see :mod:`src.web.guard`) would otherwise refuse every
+    request that does not say ``localhost``. Unless ``BTLA_ALLOWED_HOSTS`` is set,
+    the address the server listens on is allowed too; listening on every
+    interface (``0.0.0.0`` or ``::``) cannot know its own names, so any is allowed.
+    """
+    source = os.environ if env is None else env
+    if (source.get("BTLA_ALLOWED_HOSTS") or "").strip():
+        return settings
+    if host in ("0.0.0.0", "::", ""):
+        return dataclasses.replace(settings, allowed_hosts=("*",))
+    return dataclasses.replace(
+        settings, allowed_hosts=tuple(DEFAULT_ALLOWED_HOSTS) + (host.strip("[]").lower(),)
+    )
 
 
 def default_web_dir() -> Path:
@@ -48,6 +79,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help=f"address to listen on (default {DEFAULT_HOST}, this computer only)")
     parser.add_argument("--port", type=_port, default=DEFAULT_PORT,
                         help=f"port to listen on (default {DEFAULT_PORT})")
+    parser.add_argument("--allow-remote", action="store_true",
+                        help="allow --host to be an address other computers can reach. There is no "
+                        "login: anyone who can reach it can read and delete every saved analysis")
     parser.add_argument("--api-only", action="store_true",
                         help="do not serve the web app, only /api (like uvicorn src.web.main:app)")
     parser.add_argument("--in-memory", action="store_true",
@@ -108,7 +142,7 @@ def startup_lines(
         lines.append(f"API health check:       {base}/api/health")
     if storage:
         lines.append(storage)
-    if host not in _LOOPBACK:
+    if not is_loopback_host(host):
         lines.append(
             "WARNING: listening beyond this computer. There is no login, so anyone who "
             "can reach this address can upload logs and list, read and delete every saved analysis."
@@ -118,6 +152,15 @@ def startup_lines(
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+
+    if not is_loopback_host(args.host) and not args.allow_remote:
+        print(
+            f"error: refusing to listen on {args.host!r}, which other computers can reach. The "
+            "app has no login, so anyone who can reach it could read and delete every saved "
+            "analysis. Use the default (127.0.0.1), or add --allow-remote if you really mean it.",
+            file=sys.stderr,
+        )
+        return 2
 
     # Imported here so --help works even if the web dependencies are missing.
     try:
@@ -133,6 +176,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     try:
         settings = build_settings(args.in_memory)
+        if args.allow_remote:
+            settings = allow_remote_settings(settings, args.host)
         app = create_app(settings=settings, web_dir=None if args.api_only else default_web_dir())
     except (ConfigError, RuleConfigError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
