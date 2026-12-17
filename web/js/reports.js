@@ -152,7 +152,7 @@ async function loadReportText(host, view) {
         text,
         detail,
         actions: [
-          error.code === 'not_found' ? h('a', { class: 'btn btn-primary', href: '#/upload', text: 'Upload the log again' }) : button('Retry', { kind: 'primary', onClick: () => loadReportText(host, view) }),
+          error.code === 'not_found' ? h('a', { class: 'btn btn-primary', href: '#/upload', text: 'Upload the log again' }) : button('Retry', { kind: 'primary', id: 'report-retry', onClick: () => loadReportText(host, view).then(() => host.querySelector('#download-report, #report-retry')?.focus()) }),
           jsonDownload(view),
         ],
       }),

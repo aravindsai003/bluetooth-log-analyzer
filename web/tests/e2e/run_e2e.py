@@ -448,6 +448,18 @@ def run_a11y_nav(browser):
     pg.wait_for_timeout(200)
     check(S, "a hash change to the same route does not steal focus", pg.evaluate("() => document.activeElement.id") == "file-input")
 
+    pg.focus("#file-input")
+    pg.set_input_files("#file-input", files=[{"name": "f.log", "mimeType": "text/plain", "buffer": b"Bluetooth: hci0: x\n"}])
+    pg.wait_for_selector("#file-info")
+    check(S, "choosing a file keeps focus on the file input (the view redraws)", pg.evaluate("() => document.activeElement.id") == "file-input", pg.evaluate("() => document.activeElement.id"))
+    pg.focus("#analyze-btn")
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector("#upload-success")
+    pg.wait_for_function("() => document.activeElement && document.activeElement.id === 'upload-success'")
+    check(S, "after the analysis, focus lands on the success message", pg.evaluate("() => document.activeElement.id") == "upload-success")
+    pg.keyboard.press("Tab")
+    check(S, "Tab from the success message reaches Open dashboard", pg.evaluate("() => document.activeElement.textContent") == "Open dashboard", pg.evaluate("() => document.activeElement.textContent"))
+
     pg.focus("#settings-btn")
     pg.keyboard.press("Enter")
     pg.wait_for_selector("dialog#settings[open]")
@@ -1246,9 +1258,11 @@ def run_history_ui_simulated(browser, api):
     c = cells(pg.locator('tr[data-id="%032x"]' % 7))
     check(S, "row shows file, entries, errors, warnings, findings and masking from the item", c[:7] == ["fake_007.log", c[1], "17", "2", "1", "3", "MACs NOT masked"] and "Expires" in c[1], str(c))
     pg.click("#history-next"); pg.wait_for_selector("tr[data-id='%032x']" % 51)
+    check(S, "Next keeps focus on the Next button after the page redraws", pg.evaluate("() => document.activeElement.id") == "history-next", pg.evaluate("() => document.activeElement.id"))
     check(S, "Next requests offset=50", log[-1] == ("GET", 50, 50) and pg.locator("#history-range").inner_text() == "Showing 51–100 of 120" and pg.locator("#history-page").inner_text() == "Page 2 of 3")
     pg.click("#history-next"); pg.wait_for_selector("tr[data-id='%032x']" % 101)
     check(S, "last page: 20 rows, Next disabled", pg.locator("#history-table tbody tr").count() == 20 and pg.locator("#history-next").is_disabled() and pg.locator("#history-range").inner_text() == "Showing 101–120 of 120")
+    check(S, "on the last page Next is disabled, so focus moves to Previous instead of being lost", pg.evaluate("() => document.activeElement.id") == "history-prev", pg.evaluate("() => document.activeElement.id"))
     pg.click("#history-prev"); pg.wait_for_selector("tr[data-id='%032x']" % 51)
     check(S, "Previous goes back one page", log[-1] == ("GET", 50, 50))
 
@@ -1310,6 +1324,7 @@ def run_history_ui_simulated(browser, api):
     fake["list_status"] = 200
     pg.click("#history-retry"); pg.wait_for_selector("#history-table")
     check(S, "Retry recovers", pg.locator("#history-table tbody tr").count() > 0)
+    check(S, "after Retry succeeds the Retry button is gone and focus moves to the page heading, not <body>", pg.evaluate("() => document.activeElement.tagName") == "H1", pg.evaluate("() => document.activeElement.tagName"))
     fake["list_status"] = 404
     pg.click("#history-refresh"); pg.wait_for_selector("#history .state-error")
     check(S, "backend without history (404 on the list): clear 'not available' message", "History is not available" in pg.locator("#history .state-error").inner_text() and "does not offer analysis history" in pg.locator("#history .state-error").inner_text())
@@ -1366,6 +1381,7 @@ def run_live_busy(browser, tmp):
         txt = pg.locator(".state-error").inner_text()
         check(S, "UI: 'The backend is busy', the backend's message, the limit and a retry time", "The backend is busy" in txt and "1 at a time" in txt and "in about" in txt and "seconds" in txt, txt.replace("\n", " | ")[:200])
         check(S, "UI: the file stays selected and the button works", "mine.log" in pg.locator("#file-info").inner_text() and pg.locator("#analyze-btn").is_enabled())
+        check(S, "UI: after the error, focus is on Try again", pg.evaluate("() => document.activeElement.id") == "retry-btn", pg.evaluate("() => document.activeElement.id"))
         ra = pg.evaluate("""async () => { const fd = new FormData(); fd.append('file', new File(['x'], 'x.log')); const r = await fetch('http://127.0.0.1:8011/api/analyze', {method: 'POST', body: fd}); return {status: r.status, retryAfter: r.headers.get('retry-after')}; }""")
         check(S, "a page on another origin can read Retry-After (exposed by CORS); the banner shows that value", ra["status"] == 503 and (ra["retryAfter"] or "").isdigit() and f"in about {ra['retryAfter']} second" in txt, str(ra) + " " + txt[:120])
         holder.close()
