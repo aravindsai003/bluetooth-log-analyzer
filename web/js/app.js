@@ -43,10 +43,20 @@ function renderNav() {
         'aria-current': route.id === active ? 'page' : null,
         dataset: { route: route.id },
         text: route.label,
-        onClick: () => document.body.classList.remove('nav-open'),
       }),
     );
   }
+}
+
+// After the user navigates, move focus to the new view's heading so keyboard users start at
+// the top of the page and screen readers announce where they are. Only on a real route change:
+// re-renders caused by state changes must not steal focus from what the user is doing.
+function focusView() {
+  const target = $('#main h1') ?? $('#main');
+  if (!target) return;
+  if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+  target.focus({ preventScroll: true });
+  window.scrollTo(0, 0);
 }
 
 function renderView() {
@@ -242,7 +252,14 @@ function setupMobileNav() {
 function boot() {
   $('#settings-btn').addEventListener('click', openSettings);
   setupMobileNav();
-  window.addEventListener('hashchange', renderView);
+  let shownRoute = currentRoute().id;
+  window.addEventListener('hashchange', () => {
+    renderView();
+    if (currentRoute().id !== shownRoute) {
+      shownRoute = currentRoute().id;
+      focusView();
+    }
+  });
   subscribe(() => {
     renderHeader();
     renderView();

@@ -333,6 +333,50 @@ def cells(row):
     return [t.strip() for t in row.locator("td").all_inner_texts()]
 
 
+def run_a11y_nav(browser):
+    """Focus management on navigation and the Settings dialog (mock mode; automated checks, not a screen-reader test)."""
+    S = "MOCK/a11y"
+    ctx = browser.new_context(viewport={"width": 1200, "height": 800})
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(f"{APP}/?mode=mock")
+    pg.wait_for_selector("html[data-ready=true]")
+    focused = "() => { const e = document.activeElement; return e ? e.tagName + ':' + (e.textContent || '').trim().slice(0, 40) : ''; }"
+
+    pg.click("[data-route=history]")
+    pg.wait_for_selector("[data-route=history].is-active")
+    pg.wait_for_function("() => document.activeElement && document.activeElement.tagName === 'H1'")
+    check(S, "choosing a section moves focus to that page's heading", pg.evaluate(focused) == "H1:Analysis history", pg.evaluate(focused))
+
+    pg.go_back()
+    pg.wait_for_function("() => location.hash !== '#/history'")
+    pg.wait_for_function("() => document.activeElement && document.activeElement.tagName === 'H1'")
+    check(S, "Back also lands on the heading of the page it returns to", pg.evaluate(focused).startswith("H1:"), pg.evaluate(focused))
+    check(S, "document.title follows the route", "Bluetooth Log Analyzer" in pg.title() and pg.title().split(" ·")[0] != "", pg.title())
+
+    pg.click("[data-route=upload]")
+    pg.wait_for_selector("#file-input", state="attached")
+    pg.focus("#file-input")
+    pg.evaluate("location.hash = '#/upload'")  # same route again: must not move focus
+    pg.wait_for_timeout(200)
+    check(S, "a hash change to the same route does not steal focus", pg.evaluate("() => document.activeElement.id") == "file-input")
+
+    pg.focus("#settings-btn")
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector("dialog#settings[open]")
+    check(S, "Settings opens as a modal dialog named by its heading",
+          pg.evaluate("() => { const d = document.getElementById('settings'); return d.getAttribute('aria-labelledby') === 'settings-title' && document.getElementById('settings-title').textContent === 'Settings' && d.matches(':modal'); }"))
+    check(S, "focus moves inside the dialog", pg.evaluate("() => document.getElementById('settings').contains(document.activeElement)"))
+    check(S, "every dialog control has a label", pg.evaluate("() => [...document.querySelectorAll('#settings input, #settings select')].every((c) => c.labels && c.labels.length > 0)"))
+    pg.keyboard.press("Escape")
+    pg.wait_for_function("() => !document.getElementById('settings').open")
+    check(S, "Escape closes the dialog and focus returns to the Settings button", pg.evaluate("() => document.activeElement.id") == "settings-btn", pg.evaluate("() => document.activeElement.id"))
+    check(S, "no page errors", not errors, "; ".join(errors))
+    ctx.close()
+
+
 def run_mobile_nav(browser):
     """Dashboard footnote and the phone navigation drawer (mock mode; no backend involved)."""
     S = "MOCK/nav"
@@ -1851,6 +1895,7 @@ def main():
                 run_mock(browser, tmp)
                 run_mock_history(browser, tmp)
                 run_mobile_nav(browser)
+                run_a11y_nav(browser)
 
             run_security(browser, tmp)  # faked backend only: needs no real one
 
