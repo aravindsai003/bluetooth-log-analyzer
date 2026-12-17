@@ -143,6 +143,7 @@ export function renderResults(container) {
       f.severities.clear();
       f.category = '';
       renderResults(container);
+      container.querySelector('#clear-filters')?.focus();
     },
   });
 
@@ -185,6 +186,7 @@ export function renderResults(container) {
           h('button', {
             type: 'button',
             class: 'th-btn',
+            dataset: { key },
             text: `${label}${active ? (f.sortDir === 'asc' ? ' ▲' : ' ▼') : ''}`,
             onClick: () => {
               if (f.sortKey === key) f.sortDir = f.sortDir === 'asc' ? 'desc' : 'asc';
@@ -193,6 +195,8 @@ export function renderResults(container) {
                 f.sortDir = 'asc';
               }
               renderResults(container);
+              // The view is rebuilt: put keyboard focus back on the header that was used.
+              container.querySelector(`.th-btn[data-key="${key}"]`)?.focus();
             },
           }),
         );
@@ -224,6 +228,10 @@ export function renderResults(container) {
           onClick: () => {
             shown += PAGE;
             drawTable();
+            // The clicked button was replaced: keep focus on the next "Show more", or on the table when all rows are shown.
+            const next = tableHost.querySelector('.show-more') ?? tableHost.querySelector('table');
+            if (next && !next.hasAttribute('tabindex') && next.tagName === 'TABLE') next.setAttribute('tabindex', '-1');
+            next?.focus();
           },
         }),
       );

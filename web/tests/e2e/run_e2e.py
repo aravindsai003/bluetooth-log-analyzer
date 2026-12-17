@@ -333,6 +333,54 @@ def cells(row):
     return [t.strip() for t in row.locator("td").all_inner_texts()]
 
 
+def run_results_focus(browser):
+    """Keyboard focus is kept when the Log entries view redraws (mock mode, automated checks)."""
+    S = "MOCK/focus"
+    ctx = browser.new_context(viewport={"width": 1200, "height": 800})
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+
+    def inflate(route):
+        # Test input only: repeat the recorded entries so the table has more than one page (200 rows).
+        response = route.fetch()
+        try:
+            data = response.json()
+        except Exception:
+            return route.fulfill(response=response)
+        if isinstance(data, dict) and isinstance(data.get("entries"), list) and data["entries"]:
+            data["entries"] = (data["entries"] * (450 // len(data["entries"]) + 1))[:450]
+            return route.fulfill(response=response, json=data)
+        return route.fulfill(response=response)
+
+    pg.route("**/mock/*.json", inflate)
+    pg.goto(f"{APP}/?mode=mock#/upload")
+    pg.wait_for_selector("html[data-ready=true]")
+    pg.set_input_files("#file-input", files=[{"name": "journal_json_sample.log", "mimeType": "text/plain", "buffer": b'{"MESSAGE":"x"}\n'}])
+    pg.click("#analyze-btn")
+    pg.wait_for_selector("#upload-success")
+    pg.evaluate("location.hash = '#/results'")
+    pg.wait_for_selector("#entries-table")
+    active = "() => { const e = document.activeElement; return e ? (e.id || e.className || e.tagName) + '|' + (e.dataset && e.dataset.key || '') : ''; }"
+
+    pg.locator("th .th-btn", has_text="Source").click()
+    pg.wait_for_selector('th[aria-sort="ascending"]')
+    check(S, "after sorting by a column header, focus is on that header", pg.evaluate("() => document.activeElement.classList.contains('th-btn') && document.activeElement.dataset.key") == "source", pg.evaluate(active))
+
+    pg.click("#clear-filters")
+    check(S, "after Clear filters, focus is on the Clear filters button", pg.evaluate("() => document.activeElement.id") == "clear-filters", pg.evaluate(active))
+
+    rows = lambda: pg.locator("#entries-table tbody tr").count()
+    check(S, "the inflated log starts with one page of 200 rows", rows() == 200, str(rows()))
+    pg.locator(".show-more").click()
+    check(S, "Show more adds rows and focus stays on the next Show more button", rows() == 400 and pg.evaluate("() => document.activeElement.classList.contains('show-more')"), f"{rows()} {pg.evaluate(active)}")
+    pg.locator(".show-more").click()
+    check(S, "when all rows are shown, focus moves to the table instead of being lost", rows() == 450 and pg.evaluate("() => document.activeElement.id") == "entries-table", f"{rows()} {pg.evaluate(active)}")
+    check(S, "no page errors", not errors, "; ".join(errors))
+    ctx.close()
+
+
 def run_a11y_nav(browser):
     """Focus management on navigation and the Settings dialog (mock mode; automated checks, not a screen-reader test)."""
     S = "MOCK/a11y"
@@ -1896,6 +1944,7 @@ def main():
                 run_mock_history(browser, tmp)
                 run_mobile_nav(browser)
                 run_a11y_nav(browser)
+                run_results_focus(browser)
 
             run_security(browser, tmp)  # faked backend only: needs no real one
 
