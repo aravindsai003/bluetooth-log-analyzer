@@ -20,6 +20,26 @@ Tables (version 1):
 ``findings``
     One row per detected failure, deleted together with its analysis
     (``ON DELETE CASCADE``; connections must enable ``foreign_keys``).
+
+Tables (version 2, accounts; see ``src/auth``):
+
+``users``
+    Accounts: a normalised email, a scrypt password hash, the role (``user`` or
+    ``admin``), and the counters behind account lockout. Passwords are never
+    stored, only their hashes.
+
+``sessions`` and ``password_resets``
+    Only the SHA-256 hash of each token is stored, never the token. Both are
+    deleted with their user.
+
+``usage_events``
+    One row per countable event (login, analysis created, ...) with a user ID and
+    an amount. No email address, IP address or file name is recorded.
+
+``analyses.owner_id`` (new column)
+    The user an analysis belongs to. ``NULL`` marks an analysis made before
+    accounts existed, or with accounts switched off; accounts never see those.
+    Deleting a user deletes their analyses.
 """
 
 import sqlite3
@@ -85,6 +105,54 @@ MIGRATIONS: Tuple[Migration, ...] = (
             )
             """,
             "CREATE INDEX idx_findings_rule ON findings (rule)",
+        ),
+    ),
+    Migration(
+        2,
+        "accounts, sessions, password resets, usage events and analysis ownership",
+        (
+            """
+            CREATE TABLE users (
+                user_id             TEXT PRIMARY KEY,
+                email               TEXT NOT NULL UNIQUE,
+                password_hash       TEXT NOT NULL,
+                role                TEXT NOT NULL CHECK (role IN ('user', 'admin')),
+                is_active           INTEGER NOT NULL DEFAULT 1,
+                created_at          TEXT NOT NULL,
+                password_changed_at TEXT NOT NULL,
+                last_login_at       TEXT,
+                failed_logins       INTEGER NOT NULL DEFAULT 0,
+                locked_until_ms     INTEGER NOT NULL DEFAULT 0
+            )
+            """,
+            """
+            CREATE TABLE sessions (
+                token_hash    TEXT PRIMARY KEY,
+                user_id       TEXT NOT NULL REFERENCES users (user_id) ON DELETE CASCADE,
+                created_at_ms INTEGER NOT NULL,
+                expires_at_ms INTEGER NOT NULL
+            )
+            """,
+            "CREATE INDEX idx_sessions_user ON sessions (user_id, created_at_ms)",
+            """
+            CREATE TABLE password_resets (
+                token_hash    TEXT PRIMARY KEY,
+                user_id       TEXT NOT NULL REFERENCES users (user_id) ON DELETE CASCADE,
+                expires_at_ms INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE usage_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                at_ms    INTEGER NOT NULL,
+                kind     TEXT NOT NULL,
+                user_id  TEXT,
+                amount   INTEGER NOT NULL DEFAULT 0
+            )
+            """,
+            "CREATE INDEX idx_usage_at ON usage_events (at_ms, kind)",
+            "ALTER TABLE analyses ADD COLUMN owner_id TEXT REFERENCES users (user_id) ON DELETE CASCADE",
+            "CREATE INDEX idx_analyses_owner ON analyses (owner_id, saved_at_ms DESC)",
         ),
     ),
 )

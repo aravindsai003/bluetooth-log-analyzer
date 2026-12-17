@@ -44,7 +44,8 @@ never a bigger one, so you can read the engine without knowing anything about th
 |---|---|---|---|
 | 1. Engine | `parser`, `reader`, `collector`, `detectors`, `stats`, `privacy`, `report`, `analyzer` (all in `src/`) | Turn log text into entries, findings, statistics and a report; the command line is `analyzer.py` | standard library |
 | 2. Service | `config`, `service`, `contract`, `store`, `file_store`, `storage/` | Settings, "uploaded bytes in, result out", the API's constants, and where results are kept (memory, files or SQLite) | standard library |
-| 3. Web | `src/web/app.py`, `site.py`, `__main__.py`, plus `errors.py`, `limits.py`, `admission.py`, `guard.py`, `main.py` | HTTP endpoints, serving the pages, size limit, upload admission, Host/Origin checks, error format | FastAPI, uvicorn |
+| 2b. Accounts | `src/auth/`, `src/storage/sqlite_users.py` | Optional users, roles, password hashing, sessions, reset codes, usage counts (see [Accounts](#accounts-optional)) | standard library |
+| 3. Web | `src/web/app.py`, `site.py`, `__main__.py`, plus `errors.py`, `limits.py`, `admission.py`, `guard.py`, `auth_gate.py`, `auth_routes.py`, `main.py` | HTTP endpoints, serving the pages, size limit, upload admission, Host/Origin checks, sign-in gate, error format | FastAPI, uvicorn |
 | 4. Front end | `web/` | The pages in the browser (written by PLANY) | a browser |
 
 Only `src/web/app.py`, `site.py` and `__main__.py` import a web framework directly.
@@ -67,6 +68,7 @@ Only `src/web/app.py`, `site.py` and `__main__.py` import a web framework direct
 | How many uploads run at once | `src/web/admission.py`, `src/config.py` (`BTLA_MAX_CONCURRENT_UPLOADS`) | `test_security.py`, `test_api.py` |
 | Which hosts and websites may call the API | `src/web/guard.py`, `src/config.py` (`BTLA_ALLOWED_HOSTS`, `BTLA_CORS_ORIGINS`) | `test_security.py`, `test_api.py` |
 | Where results are stored | `src/store.py` (memory, store choice), `src/file_store.py` (files), `src/storage/` (SQLite repository, migrations, shared types) | `test_store.py`, `test_file_store.py`, `test_sqlite_repository.py`, `test_storage_base.py` |
+| Accounts, sign-in, admin endpoints, per-user history | `src/auth/`, `src/storage/sqlite_users.py`, `src/web/auth_gate.py`, `src/web/auth_routes.py` | `test_auth_core.py`, `test_auth_api.py` |
 | The history list and delete endpoints | `src/web/app.py`, `src/contract.py` (pagination, list body) | `test_api.py`, `test_contract.py` |
 | Serving the pages, `python -m src.web` | `src/web/site.py`, `src/web/__main__.py` | `test_web_main.py`, `test_api.py` |
 | What the pages look like | `web/` (see [web/README.md](web/README.md)) | `web/tests/` |
@@ -290,6 +292,42 @@ variables. The full contract (response shapes, error codes, upload limits, CORS)
 in [docs/api-contract.md](docs/api-contract.md); it is versioned and will not change
 silently.
 
+## Accounts (optional)
+
+By default there are no accounts, exactly as before. For a shared machine you can turn
+on **sign-in, per-user history and an administrator role**:
+
+```bash
+export BTLA_AUTH_MODE=required            # needs the SQLite database (the default with python -m src.web)
+python -m src.auth create-admin           # asks for the email and password; never put a password on the command line
+python -m src.web
+```
+
+- Everyone signs in with `POST /api/auth/login` and sends `Authorization: Bearer <token>`.
+  Each analysis belongs to its uploader; other users (administrators included) get a
+  `404` for it. An unauthenticated upload is refused with `401` before its body is read.
+- Administrators are made only with the command above. They manage accounts and read
+  **counts-only** usage metrics (`/api/admin/users`, `/api/admin/metrics`); they cannot
+  read other users' analyses, and no endpoint, metric or log line ever contains a
+  password, token or reset code.
+- Passwords use scrypt, sessions are random 256-bit tokens stored only as hashes, every
+  sign-in failure looks the same, and accounts lock after repeated wrong passwords.
+- `BTLA_REGISTRATION=open` lets anyone create a plain `user` account; the default `closed`
+  leaves that to administrators.
+- Analyses saved before accounts were enabled belong to nobody and stay hidden;
+  `python -m src.auth adopt-old-analyses` assigns them to a user.
+
+**Implemented and tested:** everything above, plus the password-reset flow. **Not
+implemented / provider-dependent:** no email provider ships with the project, so
+password reset answers `501 email_not_configured` until you connect one; there is no
+email one-time-code second factor.
+
+**Honest limits:** no TLS, no rate limit beyond the lockout and upload limits, the
+database is not encrypted, and whoever controls the server can read the database. A
+database used with accounts cannot be opened by an older version of the program (back it
+up first). Do not expose this to the internet without TLS and a trusted reverse proxy.
+Endpoints and examples: [docs/api-contract.md](docs/api-contract.md), section 3.7.
+
 ## Web app
 
 The browser front end lives in `web/` (plain HTML, CSS and JavaScript, no build step;
@@ -368,8 +406,9 @@ permissions. CI also starts a real server and uploads a log to it.
 
 ## Security and privacy
 
-This is a tool for one person on their own computer. It has **no authentication,
-no authorization, no TLS and no rate limit**, and it is not a secure service to run on
+This is a tool for one person on their own computer. By default it has **no authentication,
+no authorization, no TLS and no rate limit**; the optional [accounts](#accounts-optional) add
+sign-in and per-user history but still no TLS, and it is not a secure service to run on
 a network or on the internet. What it does protect:
 
 | Risk | Protection |
@@ -392,7 +431,7 @@ a network or on the internet. What it does protect:
 
 ### What is not covered
 
-- **No login.** Anyone who can reach the API can list, read and delete every saved
+- **No login by default.** With `BTLA_AUTH_MODE=off`, anyone who can reach the API can list, read and delete every saved
   analysis. `--allow-remote` and `BTLA_ALLOWED_HOSTS` only switch the safeguards off for the
   address you name; they add nothing in their place. Do not use them without a gateway
   that authenticates users and terminates TLS.
@@ -442,7 +481,7 @@ are synthetic.
   BlueZ source. A driver or firmware that words a failure differently is not
   matched; the rules file (`BTLA_RULES_FILE`) lets you add or change rules without
   editing code.
-- The web app has no login. It listens on this computer only by default; do not
+- The web app has no login unless you turn accounts on. It listens on this computer only by default; do not
   expose it to a network you do not trust (see [Security and privacy](#security-and-privacy)).
   The history list shows every saved analysis to anyone who can reach the API. `python -m src.web` keeps results for 30 days (at most
   1,000) in SQLite; with `--in-memory` or plain `uvicorn` they last one hour and are lost
@@ -467,5 +506,7 @@ are synthetic.
 - [x] Web app (upload, results, diagnostics, statistics, reports)
 - [x] One-command run (`python -m src.web`) and optional saved results
 - [x] Persistent analysis history (SQLite): list, reload and delete saved analyses
+- [x] Accounts foundation: users, roles, admin API, per-user history, usage metrics (opt-in)
+- [ ] Email delivery for password reset, email one-time codes, TLS and rate limiting
 - [ ] Intelligent log classification
 - [ ] AI-assisted troubleshooting

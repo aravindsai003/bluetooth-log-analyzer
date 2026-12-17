@@ -103,8 +103,12 @@ class SqliteAnalysisRepository:
 
     # --- the repository interface --------------------------------------------
 
-    def save(self, record: AnalysisRecord) -> None:
+    def save(self, record: AnalysisRecord, owner_id: Optional[str] = None) -> None:
         """Store a record atomically, replacing any record with the same ID.
+
+        With ``owner_id`` the analysis belongs to that user: only that user's own record with the
+        same ID is replaced (never another user's), and the oldest-first eviction counts only that
+        user's analyses, so one user cannot push another user's history out.
 
         Raises:
             ValueError: If the record's ID is not a valid analysis ID.
@@ -129,20 +133,26 @@ class SqliteAnalysisRepository:
                 self._purge_expired(conn, now_ms)
                 newest = conn.execute("SELECT MAX(saved_at_ms) FROM analyses").fetchone()[0]
                 saved_ms = now_ms if newest is None or now_ms > newest else newest + 1
-                conn.execute("DELETE FROM analyses WHERE analysis_id = ?", (record.analysis_id,))
+                if owner_id is None:
+                    conn.execute("DELETE FROM analyses WHERE analysis_id = ?", (record.analysis_id,))
+                else:
+                    conn.execute(
+                        "DELETE FROM analyses WHERE analysis_id = ? AND owner_id = ?",
+                        (record.analysis_id, owner_id),
+                    )
                 conn.execute(
                     "INSERT INTO analyses (analysis_id, saved_at_ms, created_at, schema_version, "
                     "source_name, redacted, size_bytes, total_entries, error_count, warning_count, "
                     "info_count, finding_count, first_timestamp, last_timestamp, result_json, "
-                    "report_filename, report_markdown) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "report_filename, report_markdown, owner_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         record.analysis_id, saved_ms, record.created_at, facts.schema_version,
                         facts.source, 1 if facts.redacted else 0, facts.size_bytes,
                         facts.total_entries, facts.severity_counts["ERROR"],
                         facts.severity_counts["WARNING"], facts.severity_counts["INFO"],
                         facts.finding_count, facts.first_timestamp, facts.last_timestamp,
-                        result_json, record.report_filename, record.report_markdown,
+                        result_json, record.report_filename, record.report_markdown, owner_id,
                     ),
                 )
                 conn.executemany(
@@ -150,22 +160,30 @@ class SqliteAnalysisRepository:
                     "occurrences, advice, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     finding_rows,
                 )
-                self._evict_surplus(conn)
+                self._evict_surplus(conn, owner_id)
 
         self._run("save the analysis", work)
 
-    def get(self, analysis_id: str) -> Optional[AnalysisRecord]:
-        """Return the record, or None if it is unknown, expired, deleted or unreadable."""
+    def get(self, analysis_id: str, owner_id: Optional[str] = None) -> Optional[AnalysisRecord]:
+        """Return the record, or None if it is unknown, expired, deleted or unreadable.
+
+        With ``owner_id`` only that user's own analysis is returned: another user's analysis is
+        None, exactly like an unknown ID.
+        """
         if not is_valid_analysis_id(analysis_id):
             return None
         cutoff = self._cutoff_ms()
 
         def read(conn: sqlite3.Connection) -> Optional[sqlite3.Row]:
-            return conn.execute(
+            sql = (
                 "SELECT created_at, result_json, report_filename, report_markdown "
-                "FROM analyses WHERE analysis_id = ? AND saved_at_ms > ?",
-                (analysis_id, cutoff),
-            ).fetchone()
+                "FROM analyses WHERE analysis_id = ? AND saved_at_ms > ?"
+            )
+            args: tuple = (analysis_id, cutoff)
+            if owner_id is not None:
+                sql += " AND owner_id = ?"
+                args += (owner_id,)
+            return conn.execute(sql, args).fetchone()
 
         row = self._run("read the analysis", read)
         if row is None:
@@ -173,11 +191,13 @@ class SqliteAnalysisRepository:
         record = _record_from_row(analysis_id, row)
         if record is None:
             # A row that cannot be read back is useless; remove it so it stops failing.
-            self.delete(analysis_id)
+            self.delete(analysis_id, owner_id)
         return record
 
-    def list(self, limit: int, offset: int) -> ResultPage:
+    def list(self, limit: int, offset: int, owner_id: Optional[str] = None) -> ResultPage:
         """Return one page of summaries (newest first) and the total count.
+
+        With ``owner_id`` only that user's analyses are listed and counted.
 
         Raises:
             ValueError: If ``limit`` is below 1 or ``offset`` below 0.
@@ -188,16 +208,21 @@ class SqliteAnalysisRepository:
 
         def read(conn: sqlite3.Connection) -> ResultPage:
             conn.execute("BEGIN")  # one snapshot for the count and the rows
+            where = "saved_at_ms > ?"
+            scope: tuple = (cutoff,)
+            if owner_id is not None:
+                where += " AND owner_id = ?"
+                scope += (owner_id,)
             try:
                 total = conn.execute(
-                    "SELECT COUNT(*) FROM analyses WHERE saved_at_ms > ?", (cutoff,)
+                    f"SELECT COUNT(*) FROM analyses WHERE {where}", scope
                 ).fetchone()[0]
                 rows = conn.execute(
                     "SELECT analysis_id, saved_at_ms, created_at, source_name, redacted, "
                     "total_entries, error_count, warning_count, info_count, finding_count, "
-                    "report_filename FROM analyses WHERE saved_at_ms > ? "
+                    f"report_filename FROM analyses WHERE {where} "
                     "ORDER BY saved_at_ms DESC, analysis_id DESC LIMIT ? OFFSET ?",
-                    (cutoff, limit, offset),
+                    scope + (limit, offset),
                 ).fetchall()
             finally:
                 conn.execute("COMMIT")
@@ -219,8 +244,11 @@ class SqliteAnalysisRepository:
 
         return self._run("list the analyses", read)
 
-    def delete(self, analysis_id: str) -> bool:
+    def delete(self, analysis_id: str, owner_id: Optional[str] = None) -> bool:
         """Remove an analysis, its findings and its report.
+
+        With ``owner_id`` only that user's own analysis can be removed; another user's is
+        reported as not found.
 
         Returns:
             True if it existed and was removed; False if it was unknown,
@@ -232,7 +260,14 @@ class SqliteAnalysisRepository:
         def work(conn: sqlite3.Connection) -> bool:
             with self._write(conn):
                 self._purge_expired(conn, self._now_ms())  # an expired row counts as gone
-                cursor = conn.execute("DELETE FROM analyses WHERE analysis_id = ?", (analysis_id,))
+                if owner_id is None:
+                    cursor = conn.execute(
+                        "DELETE FROM analyses WHERE analysis_id = ?", (analysis_id,))
+                else:
+                    cursor = conn.execute(
+                        "DELETE FROM analyses WHERE analysis_id = ? AND owner_id = ?",
+                        (analysis_id, owner_id),
+                    )
                 return cursor.rowcount > 0
 
         return self._run("delete the analysis", work)
@@ -245,6 +280,20 @@ class SqliteAnalysisRepository:
                 "SELECT COUNT(*) FROM analyses WHERE saved_at_ms > ?", (cutoff,)
             ).fetchone()[0],
         )
+
+    # --- shared with the accounts repository (same file, same connection rules) ----------
+    def run(self, action: str, work: Callable[[sqlite3.Connection], Any]) -> Any:
+        """Run ``work`` on a fresh, correctly configured connection (see ``_run``)."""
+        return self._run(action, work)
+
+    @staticmethod
+    def write(conn: sqlite3.Connection):
+        """Context manager for one write transaction (see ``_write``)."""
+        return SqliteAnalysisRepository._write(conn)
+
+    @property
+    def clock(self) -> Callable[[], float]:
+        return self._clock
 
     # --- setup ---------------------------------------------------------------
 
@@ -323,14 +372,20 @@ class SqliteAnalysisRepository:
     def _purge_expired(self, conn: sqlite3.Connection, now_ms: int) -> None:
         conn.execute("DELETE FROM analyses WHERE saved_at_ms <= ?", (now_ms - self._ttl_ms,))
 
-    def _evict_surplus(self, conn: sqlite3.Connection) -> None:
-        total = conn.execute("SELECT COUNT(*) FROM analyses").fetchone()[0]
+    def _evict_surplus(self, conn: sqlite3.Connection, owner_id: Optional[str] = None) -> None:
+        """Drop the oldest rows beyond ``max_items`` (of one user's, when ``owner_id`` is given)."""
+        if owner_id is None:
+            where, scope = "1 = 1", ()
+        else:
+            where, scope = "owner_id = ?", (owner_id,)
+        total = conn.execute(f"SELECT COUNT(*) FROM analyses WHERE {where}", scope).fetchone()[0]
         surplus = total - self._max_items
         if surplus <= 0:
             return
         oldest: List[tuple] = conn.execute(
-            "SELECT analysis_id FROM analyses ORDER BY saved_at_ms ASC, analysis_id ASC LIMIT ?",
-            (surplus,),
+            f"SELECT analysis_id FROM analyses WHERE {where} "
+            "ORDER BY saved_at_ms ASC, analysis_id ASC LIMIT ?",
+            scope + (surplus,),
         ).fetchall()
         conn.executemany("DELETE FROM analyses WHERE analysis_id = ?", oldest)
 

@@ -15,12 +15,25 @@ block is introduced by an ``<!-- example:NAME -->`` comment).
 """
 
 import json
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict
 
+from src.auth.models import public_user
+from src.auth.service import AuthService
 from src.config import DB_DEFAULT_TTL_SECONDS, Settings
 from src.contract import (
+    CODE_CONFLICT,
+    CODE_EMAIL_NOT_CONFIGURED,
+    CODE_INVALID_CREDENTIALS,
+    CODE_INVALID_TOKEN,
+    CODE_UNAUTHORIZED,
+    MESSAGE_CONFLICT_EMAIL,
+    MESSAGE_EMAIL_NOT_CONFIGURED,
+    MESSAGE_INVALID_CREDENTIALS,
+    MESSAGE_INVALID_TOKEN,
+    MESSAGE_UNAUTHORIZED,
     CODE_BUSY,
     CODE_REQUEST_TIMEOUT,
     CODE_FORBIDDEN,
@@ -45,6 +58,8 @@ from src.contract import (
 from src.detectors import DEFAULT_RULES
 from src.service import UploadError, analyze_upload
 from src.storage.base import ResultPage, listed_from_record
+from src.storage.sqlite_repository import SqliteAnalysisRepository
+from src.storage.sqlite_users import SqliteUserRepository
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC_PATH = ROOT / "docs" / "api-contract.md"
@@ -61,6 +76,67 @@ def _upload_error(data: bytes) -> dict:
     except UploadError as error:
         return error_body(error.code, error.message, error.details)
     raise AssertionError("the example upload was unexpectedly accepted")
+
+
+EXAMPLE_TOKEN = "q7Zk2mXv9RcLw3TnB8yHfJd5GaPs1UeOxN4iVhYt6Kc"  # illustrative: real ones differ
+EXAMPLE_ADMIN_ID = "aaaaaaaabbbbccccddddeeeeeeeeeeee"
+EXAMPLE_USER_ID = "11111111222233334444555555555555"
+
+
+def _auth_examples(record, earlier) -> Dict[str, dict]:
+    """Run the real account service on a throwaway database and quote what it produces.
+
+    User IDs and the session token are random in real life, so they are replaced by fixed,
+    obviously illustrative values; every other field is exactly what the service returns.
+    """
+    ticks = [EXAMPLE_TIME.timestamp()]
+
+    def clock() -> float:
+        ticks[0] += 1.0  # time moves on, so "newest first" has one possible order
+        return ticks[0]
+
+    with tempfile.TemporaryDirectory() as folder:
+        store = SqliteAnalysisRepository(Path(folder) / "docs.db", clock=clock)
+        service = AuthService(SqliteUserRepository(store), clock=clock, hash_cost=(1024, 8, 1))
+        admin = service.create_user("admin@example.com", "correct horse battery", role="admin")
+        alice = service.create_user("alice@example.com", "another long passphrase")
+        login = service.login("alice@example.com", "another long passphrase")
+        service.login("admin@example.com", "correct horse battery")
+        store.save(record, owner_id=alice.user_id)
+        store.save(earlier, owner_id=alice.user_id)
+        for _ in range(2):
+            service.record_usage("analysis_created", alice.user_id)
+        try:
+            service.login("alice@example.com", "wrong password here")
+        except Exception:  # the failed attempt is what the metrics should count
+            pass
+        rows, total = service.list_users(50, 0)
+        users = []
+        for user, stored in rows:
+            item = public_user(user)
+            item["analyses_stored"] = stored
+            item["locked"] = user.locked_until_ms > service.now_ms()
+            users.append(item)
+        metrics = service.metrics()
+        who = {"user_id": login.principal.user_id, "email": login.principal.email,
+               "role": login.principal.role}  # login and /me name the caller, nothing more
+
+    def fix(obj):
+        text = json.dumps(obj)
+        for real, fake in ((admin.user_id, EXAMPLE_ADMIN_ID), (alice.user_id, EXAMPLE_USER_ID),
+                           (login.token, EXAMPLE_TOKEN)):
+            text = text.replace(real, fake)
+        return json.loads(text)
+
+    return {
+        "auth-config": {"auth_mode": "required", "registration": "closed", "password_min_length": 10,
+                        "password_max_length": 128, "password_reset_available": False},
+        "login-response": fix({"token": login.token, "token_type": "Bearer",
+                               "expires_at": login.expires_at, "user": who}),
+        "me-response": fix({"user": who}),
+        "admin-users-response": fix({"items": users, "total": total, "limit": 50, "offset": 0}),
+        "admin-metrics-response": fix(metrics),
+    }
 
 
 def example_objects() -> Dict[str, dict]:
@@ -88,7 +164,9 @@ def example_objects() -> Dict[str, dict]:
         ],
         total=2,
     )
+    auth_examples = _auth_examples(record, earlier)
     return {
+        **auth_examples,
         "health": health_body(settings, len(DEFAULT_RULES)),
         "analyze-response": record.result,
         "list-response": list_body(history, limit=50, offset=0),
@@ -107,6 +185,11 @@ def example_objects() -> Dict[str, dict]:
         "error-forbidden": error_body(CODE_FORBIDDEN, MESSAGE_FORBIDDEN_HOST, {"reason": "host"}),
         "error-internal": error_body(CODE_INTERNAL_ERROR, MESSAGE_INTERNAL_ERROR),
         "error-busy": error_body(CODE_BUSY, MESSAGE_BUSY, {"max_concurrent_uploads": 4}),
+        "error-unauthorized": error_body(CODE_UNAUTHORIZED, MESSAGE_UNAUTHORIZED),
+        "error-invalid-credentials": error_body(CODE_INVALID_CREDENTIALS, MESSAGE_INVALID_CREDENTIALS),
+        "error-conflict": error_body(CODE_CONFLICT, MESSAGE_CONFLICT_EMAIL, {"reason": "email_taken"}),
+        "error-invalid-token": error_body(CODE_INVALID_TOKEN, MESSAGE_INVALID_TOKEN),
+        "error-email-not-configured": error_body(CODE_EMAIL_NOT_CONFIGURED, MESSAGE_EMAIL_NOT_CONFIGURED),
         "error-request-timeout": error_body(
             CODE_REQUEST_TIMEOUT,
             MESSAGE_TIMEOUT_IDLE.format(seconds=30),
