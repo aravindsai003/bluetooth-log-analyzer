@@ -41,6 +41,17 @@ BTLA_ALLOW_ANY_ORIGIN    (none)      Set to ``yes`` to let BTLA_CORS_ORIGINS be 
 BTLA_ALLOWED_HOSTS       localhost   Comma-separated host names the API answers to
                                      (the HTTP ``Host`` header); ``*`` allows any.
                                      Blocks DNS-rebinding attacks on localhost
+BTLA_AUTH_MODE           off         ``off``: no accounts, exactly the behaviour of earlier
+                                     versions. ``required``: every API call except health and
+                                     login needs a session, and each user sees only their own
+                                     analyses. ``required`` needs a database (BTLA_DB_PATH)
+BTLA_REGISTRATION        closed      ``closed``: only an administrator creates accounts.
+                                     ``open``: anyone who can reach the API may register
+                                     (as a plain user; there is no rate limit)
+BTLA_SESSION_TTL_SECONDS 28800       How long a login session lasts (300 to 30 days)
+BTLA_RESET_TTL_SECONDS   1800        How long a password-reset code works (60 to 86400)
+BTLA_LOGIN_MAX_FAILURES  5           Wrong passwords before an account is locked (3 to 100)
+BTLA_LOGIN_LOCKOUT_SECONDS 900       How long a locked account refuses logins (60 to 86400)
 ======================== =========== ==========================================
 """
 
@@ -61,6 +72,8 @@ DB_DEFAULT_TTL_SECONDS = 30 * 24 * 3600
 MAX_TTL_SECONDS = 366 * 24 * 3600
 DEFAULT_MAX_LINES = 200_000
 DEFAULT_MAX_CONCURRENT_UPLOADS = 4
+AUTH_MODES = ("off", "required")
+REGISTRATION_MODES = ("closed", "open")
 DEFAULT_UPLOAD_IDLE_TIMEOUT_SECONDS = 30
 DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS = 300
 
@@ -106,6 +119,16 @@ class Settings:
     rules_file: Optional[str] = None
     cors_origins: Tuple[str, ...] = DEFAULT_CORS_ORIGINS
     allowed_hosts: Tuple[str, ...] = DEFAULT_ALLOWED_HOSTS
+    auth_mode: str = "off"
+    registration: str = "closed"
+    session_ttl_seconds: int = 8 * 3600
+    reset_ttl_seconds: int = 1800
+    login_max_failures: int = 5
+    login_lockout_seconds: int = 900
+
+    @property
+    def auth_required(self) -> bool:
+        return self.auth_mode == "required"
 
     @classmethod
     def from_env(
@@ -145,6 +168,15 @@ class Settings:
         db_path = (source.get("BTLA_DB_PATH") or "").strip() or None
         if db_path is None and store_dir is None:
             db_path = default_db_path
+        auth_mode = _choice_setting(source, "BTLA_AUTH_MODE", defaults.auth_mode, AUTH_MODES)
+        registration = _choice_setting(
+            source, "BTLA_REGISTRATION", defaults.registration, REGISTRATION_MODES)
+        if auth_mode == "required" and db_path is None:
+            raise ConfigError(
+                "BTLA_AUTH_MODE=required needs a database: set BTLA_DB_PATH (accounts and "
+                "per-user history are kept in SQLite; start with `python -m src.web`, which "
+                "uses a default database)"
+            )
         # A database is for history, so it keeps more, for longer, than memory does.
         max_items_default = DB_DEFAULT_MAX_ITEMS if db_path else defaults.store_max_items
         ttl_default = DB_DEFAULT_TTL_SECONDS if db_path else defaults.store_ttl_seconds
@@ -177,7 +209,34 @@ class Settings:
             rules_file=rules_file,
             cors_origins=origins,
             allowed_hosts=hosts,
+            auth_mode=auth_mode,
+            registration=registration,
+            session_ttl_seconds=_int_setting(
+                source, "BTLA_SESSION_TTL_SECONDS", defaults.session_ttl_seconds, 300, 30 * 86400
+            ),
+            reset_ttl_seconds=_int_setting(
+                source, "BTLA_RESET_TTL_SECONDS", defaults.reset_ttl_seconds, 60, 86400
+            ),
+            login_max_failures=_int_setting(
+                source, "BTLA_LOGIN_MAX_FAILURES", defaults.login_max_failures, 3, 100
+            ),
+            login_lockout_seconds=_int_setting(
+                source, "BTLA_LOGIN_LOCKOUT_SECONDS", defaults.login_lockout_seconds, 60, 86400
+            ),
         )
+
+
+def _choice_setting(
+    source: Mapping[str, str], name: str, default: str, allowed: Tuple[str, ...]
+) -> str:
+    """Read a setting that must be one of a few words (case-insensitive)."""
+    raw = source.get(name)
+    if raw is None or not raw.strip():
+        return default
+    value = raw.strip().lower()
+    if value not in allowed:
+        raise ConfigError(f"{name} must be one of {', '.join(allowed)}, got {raw.strip()!r}")
+    return value
 
 
 def _int_setting(

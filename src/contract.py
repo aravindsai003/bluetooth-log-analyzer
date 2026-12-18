@@ -27,6 +27,11 @@ CODE_INTERNAL_ERROR = "internal_error"
 CODE_FORBIDDEN = "forbidden"
 CODE_BUSY = "busy"
 CODE_REQUEST_TIMEOUT = "request_timeout"
+CODE_UNAUTHORIZED = "unauthorized"
+CODE_INVALID_CREDENTIALS = "invalid_credentials"
+CODE_CONFLICT = "conflict"
+CODE_INVALID_TOKEN = "invalid_token"
+CODE_EMAIL_NOT_CONFIGURED = "email_not_configured"
 
 # Error code -> HTTP status.
 ERROR_STATUS: Dict[str, int] = {
@@ -41,7 +46,26 @@ ERROR_STATUS: Dict[str, int] = {
     CODE_INTERNAL_ERROR: 500,
     CODE_BUSY: 503,
     CODE_REQUEST_TIMEOUT: 408,
+    CODE_UNAUTHORIZED: 401,
+    CODE_INVALID_CREDENTIALS: 401,
+    CODE_CONFLICT: 409,
+    CODE_INVALID_TOKEN: 400,
+    CODE_EMAIL_NOT_CONFIGURED: 501,
 }
+
+# Accounts (only mounted when BTLA_AUTH_MODE=required, except the public config endpoint).
+AUTH_CONFIG_PATH = "/api/auth/config"
+AUTH_LOGIN_PATH = "/api/auth/login"
+AUTH_LOGOUT_PATH = "/api/auth/logout"
+AUTH_ME_PATH = "/api/auth/me"
+AUTH_REGISTER_PATH = "/api/auth/register"
+AUTH_CHANGE_PASSWORD_PATH = "/api/auth/change-password"
+AUTH_RESET_REQUEST_PATH = "/api/auth/password-reset/request"
+AUTH_RESET_CONFIRM_PATH = "/api/auth/password-reset/confirm"
+ADMIN_USERS_PATH = "/api/admin/users"
+ADMIN_USER_PATH = "/api/admin/users/{user_id}"
+ADMIN_METRICS_PATH = "/api/admin/metrics"
+
 
 # Fixed messages for errors that do not come from the service layer.
 MESSAGE_MISSING_FILE = (
@@ -56,6 +80,15 @@ MESSAGE_INTERNAL_ERROR = "An unexpected error occurred. The analysis was not com
 # The two reasons an upload can time out; the number is the configured limit, never client input.
 MESSAGE_TIMEOUT_IDLE = "The upload was cancelled because no data arrived for {seconds} seconds."
 MESSAGE_TIMEOUT_TOTAL = "The upload was cancelled because it took longer than {seconds} seconds."
+MESSAGE_USER_NOT_FOUND = "No user with this ID exists."
+MESSAGE_UNAUTHORIZED = "Sign in to use this endpoint."
+MESSAGE_INVALID_CREDENTIALS = "The email or password is wrong."
+MESSAGE_CONFLICT_EMAIL = "An account with that email already exists."
+MESSAGE_CONFLICT_LAST_ADMIN = "This would leave the server without an active administrator."
+MESSAGE_INVALID_TOKEN = "The reset code is invalid or has expired."
+MESSAGE_EMAIL_NOT_CONFIGURED = "Password reset by email is not set up on this server."
+MESSAGE_FORBIDDEN_ADMIN = "This action needs an administrator account."
+MESSAGE_FORBIDDEN_REGISTRATION = "Registration is closed. Ask an administrator for an account."
 MESSAGE_BUSY = "The server is analysing other uploads right now. Please try again in a few seconds."
 # Fixed texts: they never repeat what the client sent (no header values are echoed back).
 MESSAGE_FORBIDDEN_HOST = (
@@ -70,6 +103,12 @@ MESSAGE_FORBIDDEN_ORIGIN = (
 ANALYZE_PATH = "/api/analyze"
 HEALTH_PATH = "/api/health"
 LIST_PATH = "/api/results"
+
+# Endpoints a client may call without a session when accounts are required.
+PUBLIC_PATHS = frozenset({
+    HEALTH_PATH, AUTH_CONFIG_PATH, AUTH_LOGIN_PATH, AUTH_REGISTER_PATH,
+    AUTH_RESET_REQUEST_PATH, AUTH_RESET_CONFIRM_PATH,
+})
 RESULT_PATH = "/api/results/{analysis_id}"
 REPORT_PATH = "/api/results/{analysis_id}/report"
 

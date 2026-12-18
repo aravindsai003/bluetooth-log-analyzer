@@ -6,6 +6,7 @@ This file only wires them to HTTP. The engine works without it.
 """
 
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Union
 
@@ -15,7 +16,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from src.config import Settings, load_configured_rules
+from src.auth.mailer import Mailer
+from src.auth.models import Principal
+from src.auth.service import (
+    EVENT_ANALYSIS_CREATED,
+    EVENT_ANALYSIS_DELETED,
+    AuthService,
+)
+from src.config import ConfigError, Settings, load_configured_rules
 from src.contract import (
     ANALYZE_PATH,
     API_VERSION,
@@ -26,6 +34,7 @@ from src.contract import (
     MULTIPART_OVERHEAD_BYTES,
     REPORT_PATH,
     RESULT_PATH,
+    PUBLIC_PATHS,
     PaginationError,
     error_body,
     health_body,
@@ -35,14 +44,24 @@ from src.contract import (
 )
 from src.detectors import DEFAULT_RULES, Rule
 from src.service import UploadError, analyze_upload, is_valid_analysis_id
+from src.storage.sqlite_repository import SqliteAnalysisRepository
+from src.storage.sqlite_users import SqliteUserRepository
 from src.store import ResultStore, create_store
 from src.web import errors
 from src.web.admission import UploadAdmissionMiddleware
+from src.web.auth_gate import AuthGateMiddleware
+from src.web.auth_routes import register_auth_routes
 from src.web.guard import CORS_EXPOSE_HEADERS, RequestGuardMiddleware
 from src.web.limits import BodySizeLimitMiddleware
 from src.web.site import SiteMiddleware
 
 logger = logging.getLogger("btla.web")
+
+
+def _send_in_background(job) -> None:
+    """Run a mail-sending job on its own thread, so a slow mail server cannot make the answer to
+    a password-reset request depend on whether the address exists."""
+    threading.Thread(target=job, name="btla-mail", daemon=True).start()
 
 # Sent with every JSON response: results hold diagnostic data, so no caching.
 _JSON_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
@@ -81,6 +100,8 @@ def create_app(
     store: Optional[ResultStore] = None,
     rules: Optional[Sequence[Rule]] = None,
     web_dir: Optional[Union[str, Path]] = None,
+    mailer: Optional[Mailer] = None,
+    auth_service: Optional[AuthService] = None,
 ) -> FastAPI:
     """Build the application.
 
@@ -93,12 +114,17 @@ def create_app(
         web_dir: A folder with a built web app (an ``index.html``). When given,
             the same server also serves it at ``/``, so site and API share one
             origin. ``/api/...`` always wins. Default: API only.
+        mailer: Delivers password-reset emails (see ``src.auth.mailer``). Without one the
+            reset endpoints answer ``501 email_not_configured``. Only used when accounts are on.
+        auth_service: A ready-made accounts service (tests); by default one is built on the
+            store's database when ``settings.auth_mode`` is ``required``.
 
     Raises:
         src.config.ConfigError: If an environment setting is invalid.
         src.detectors.RuleConfigError: If the rules file is invalid. The app
             refuses to start rather than silently analysing with other rules.
         ValueError: If ``web_dir`` is not a folder containing ``index.html``.
+        src.config.ConfigError: Also if accounts are required but the store is not a SQLite database.
     """
     if web_dir is not None:
         web_dir = Path(web_dir)
@@ -111,6 +137,35 @@ def create_app(
     rule_count = len(rules) if rules is not None else len(DEFAULT_RULES)
     if store is None:
         store = create_store(settings)
+    auth: Optional[AuthService] = None
+    if settings.auth_required:
+        if not isinstance(store, SqliteAnalysisRepository):
+            raise ConfigError(
+                "BTLA_AUTH_MODE=required needs the SQLite store (BTLA_DB_PATH): accounts and "
+                "per-user history are kept there"
+            )
+        auth = auth_service or AuthService(
+            SqliteUserRepository(store),
+            session_ttl_seconds=settings.session_ttl_seconds,
+            reset_ttl_seconds=settings.reset_ttl_seconds,
+            max_failures=settings.login_max_failures,
+            lockout_seconds=settings.login_lockout_seconds,
+            mailer=mailer,
+            dispatch=_send_in_background,
+        )
+
+    def owner_of(request: Request) -> Optional[str]:
+        """The user whose analyses this request may touch; None only when accounts are off."""
+        if auth is None:
+            return None
+        principal: Optional[Principal] = getattr(request.state, "principal", None)
+        if principal is None:  # cannot happen behind the gate: refuse rather than show everything
+            raise StarletteHTTPException(status_code=401)
+        return principal.user_id
+
+    def scoped(owner: Optional[str]) -> Dict[str, str]:
+        """Keyword arguments that restrict a store call to one user (none when accounts are off)."""
+        return {} if owner is None else {"owner_id": owner}
     _keep_uploads_in_memory(settings.max_upload_bytes + MULTIPART_OVERHEAD_BYTES)
 
     app = FastAPI(
@@ -144,7 +199,10 @@ def create_app(
         return _json(200, health_body(settings, rule_count))
 
     @app.post(ANALYZE_PATH, status_code=201)
-    def analyze(file: UploadFile = File(...), redact: Optional[str] = Form(None)) -> JSONResponse:
+    def analyze(
+        request: Request, file: UploadFile = File(...), redact: Optional[str] = Form(None)
+    ) -> JSONResponse:
+        owner = owner_of(request)
         try:
             redact_flag = parse_redact(redact)
         except ValueError as exc:
@@ -160,7 +218,9 @@ def create_app(
             record = analyze_upload(
                 data, file.filename, settings=settings, rules=rules, redact=redact_flag
             )
-            store.save(record)
+            store.save(record, **scoped(owner))
+            if auth is not None:
+                auth.record_usage(EVENT_ANALYSIS_CREATED, owner, len(data))
         except UploadError as exc:
             return _error(errors.upload_error_response(exc))
         except Exception as exc:
@@ -173,8 +233,9 @@ def create_app(
 
     @app.get(LIST_PATH)
     def list_results(
-        limit: Optional[str] = Query(None), offset: Optional[str] = Query(None)
+        request: Request, limit: Optional[str] = Query(None), offset: Optional[str] = Query(None)
     ) -> JSONResponse:
+        owner = owner_of(request)
         try:
             limit_value, offset_value = parse_pagination(limit, offset)
         except PaginationError as exc:
@@ -183,16 +244,19 @@ def create_app(
                 error_body(CODE_INVALID_REQUEST, str(exc), {"field": exc.field}),
             ))
         try:
-            page = store.list(limit_value, offset_value)
+            page = store.list(limit_value, offset_value, **scoped(owner))
         except Exception as exc:
             logger.error("Result listing failed: %s", errors.describe_failure(exc))
             return _error(errors.internal_error_response())
         return _json(200, list_body(page, limit_value, offset_value))
 
     @app.get(RESULT_PATH)
-    def get_result(analysis_id: str) -> JSONResponse:
+    def get_result(request: Request, analysis_id: str) -> JSONResponse:
+        owner = owner_of(request)
         try:
-            record = store.get(analysis_id) if is_valid_analysis_id(analysis_id) else None
+            record = (
+                store.get(analysis_id, **scoped(owner)) if is_valid_analysis_id(analysis_id) else None
+            )
         except Exception as exc:
             logger.error("Result lookup failed: %s", errors.describe_failure(exc))
             return _error(errors.internal_error_response())
@@ -201,9 +265,12 @@ def create_app(
         return _json(200, record.result)
 
     @app.get(REPORT_PATH)
-    def get_report(analysis_id: str) -> Response:
+    def get_report(request: Request, analysis_id: str) -> Response:
+        owner = owner_of(request)
         try:
-            record = store.get(analysis_id) if is_valid_analysis_id(analysis_id) else None
+            record = (
+                store.get(analysis_id, **scoped(owner)) if is_valid_analysis_id(analysis_id) else None
+            )
         except Exception as exc:
             logger.error("Report lookup failed: %s", errors.describe_failure(exc))
             return _error(errors.internal_error_response())
@@ -220,15 +287,23 @@ def create_app(
         )
 
     @app.delete(RESULT_PATH, status_code=204, response_class=Response)
-    def delete_result(analysis_id: str) -> Response:
+    def delete_result(request: Request, analysis_id: str) -> Response:
+        owner = owner_of(request)
         try:
-            deleted = store.delete(analysis_id) if is_valid_analysis_id(analysis_id) else False
+            deleted = (
+                store.delete(analysis_id, **scoped(owner))
+                if is_valid_analysis_id(analysis_id) else False
+            )
+            if deleted and auth is not None:
+                auth.record_usage(EVENT_ANALYSIS_DELETED, owner)
         except Exception as exc:
             logger.error("Result deletion failed: %s", errors.describe_failure(exc))
             return _error(errors.internal_error_response())
         if not deleted:
             return _error(errors.not_found_response())
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    register_auth_routes(app, settings, auth)
 
     # --- middleware (the last one added is the outermost) --------------------
     # Size limit first, CORS outside it, so even a 413 carries CORS headers.
@@ -245,11 +320,18 @@ def create_app(
         idle_timeout=settings.upload_idle_timeout_seconds,
         total_timeout=settings.upload_total_timeout_seconds,
     )
+    # The account gate sits inside CORS (a 401 is readable by the browser) and outside admission
+    # and the size limiter: an unauthenticated upload is refused before any body is read.
+    if auth is not None:
+        app.add_middleware(
+            AuthGateMiddleware, authenticate=auth.authenticate, public_paths=PUBLIC_PATHS,
+            admin_prefix="/api/admin/",
+        )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
-        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Accept"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Accept", "Authorization"],
         expose_headers=list(CORS_EXPOSE_HEADERS),
         allow_credentials=False,
     )

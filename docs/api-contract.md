@@ -516,6 +516,213 @@ deleted (the same `404` in every case), so a second delete of the same ID is
 a `404`, not an error to worry about. Browsers need the backend to allow
 cross-origin `DELETE`, which it does (see [section 7](#7-cors)).
 
+### 3.7 Accounts, sessions and administrators (optional; off by default)
+
+Everything in this section applies **only when the operator sets
+`BTLA_AUTH_MODE=required`** (which needs the SQLite database). With the default
+`BTLA_AUTH_MODE=off` the API behaves exactly as sections 3.1 to 3.6 describe: no sign-in,
+and `/api/auth/me` and the other account endpoints answer `404 not_found`. A client
+should call `GET /api/auth/config` first and show a sign-in page only when
+`auth_mode` is `required`.
+
+**How a session works.** `POST /api/auth/login` returns a random token. Send it on
+every later request as `Authorization: Bearer <token>`. Tokens are **not** accepted in
+a URL, a cookie or a body, and the backend stores only a SHA-256 hash of each one. A
+token lasts `BTLA_SESSION_TTL_SECONDS` (default 8 hours), ends at logout, at a password
+change or reset (all other sessions), and when an administrator disables or deletes the
+account. Keep it in memory or `sessionStorage`; it is a credential, so never log it or
+put it in a URL.
+
+**Public endpoints** (no token): `GET /api/health`, `GET /api/auth/config`,
+`POST /api/auth/login`, `POST /api/auth/register`,
+`POST /api/auth/password-reset/request`, `POST /api/auth/password-reset/confirm`.
+**Every other `/api/` path needs a token**, including every endpoint of sections
+3.2 to 3.6. A request without a valid token gets `401 unauthorized` **before its body is
+read**, so an unauthenticated upload is never parsed or analysed.
+
+**Ownership.** Each analysis belongs to the account that uploaded it. `GET /api/results`
+lists only your own analyses, and reading, downloading the report of, or deleting
+someone else's analysis gives the same `404 not_found` as an unknown ID. **Administrators
+do not see other users' analyses either.** Analyses stored before accounts were enabled
+belong to nobody and are not visible to any account (the operator can assign them with
+`python -m src.auth adopt-old-analyses`).
+
+| Method and path | Who | Request body | Success |
+|---|---|---|---|
+| `GET /api/auth/config` | anyone | none | `200` (below) |
+| `POST /api/auth/login` | anyone | `{"email", "password"}` | `200` login response |
+| `POST /api/auth/register` | anyone, only if `BTLA_REGISTRATION=open` | `{"email", "password"}` | `201 {"user": {...}}` (role is always `user`) |
+| `POST /api/auth/logout` | signed in | none | `204` |
+| `GET /api/auth/me` | signed in | none | `200` |
+| `POST /api/auth/change-password` | signed in | `{"current_password", "new_password"}` | `204` |
+| `POST /api/auth/password-reset/request` | anyone | `{"email"}` | `202 {"status": "accepted"}`, the same for known and unknown emails |
+| `POST /api/auth/password-reset/confirm` | anyone | `{"token", "new_password"}` | `204` |
+| `GET /api/admin/users` | admin | query `limit` (1 to 200, default 50), `offset` | `200` users list |
+| `POST /api/admin/users` | admin | `{"email", "password", "role"?}` | `201 {"user": {...}}` |
+| `PATCH /api/admin/users/{user_id}` | admin | `{"role"?, "is_active"?}` | `200 {"user": {...}}` |
+| `DELETE /api/admin/users/{user_id}` | admin | none | `204`; also deletes that user's analyses |
+| `GET /api/admin/metrics` | admin | none | `200` metrics (below) |
+
+Request bodies are JSON; **unknown fields are refused** with `400 invalid_request`
+(so a client cannot sneak in `"role": "admin"` when registering). Emails are compared
+case-insensitively and lengths are capped (email 320, password 512 on login). The
+password policy (reported by `GET /api/auth/config`) is 10 to 128 characters, not a
+common password, and not containing the email's name; a refused password is
+`400 invalid_request` with `details.field` `password` or `new_password`. A wrong
+`current_password` is `400 invalid_request` with `details.field` `current_password`
+(not `401`, so a client does not mistake it for an expired session).
+
+**Sign-in failures are all the same.** An unknown email, a wrong password, a disabled
+account and a temporarily locked account (after `BTLA_LOGIN_MAX_FAILURES` wrong passwords,
+default 5, for `BTLA_LOGIN_LOCKOUT_SECONDS`, default 15 minutes) all give the one
+`401 invalid_credentials`, so the API does not reveal which emails exist or when an
+account is locked. Passwords are checked with scrypt (a deliberately slow hash) and are
+never returned, logged or stored in the clear.
+
+**Administrators.** The first one is created from the command line on the server
+(`python -m src.auth create-admin EMAIL`). After that, an administrator can **promote** an
+account to `admin` or create another administrator through the API (`role: "admin"` on
+`PATCH` or `POST /api/admin/users`); registration never creates one. Role and `is_active`
+changes take effect on the user's very next request, and every `/api/admin/` path answers a
+non-admin with `403 admin_required` **before its body is read**, however malformed it is. The API refuses, with `409 conflict` and
+`details.reason` `last_admin`, any change that would leave no active administrator.
+`403 forbidden` with `details.reason` `admin_required` is what a non-admin gets from any
+admin endpoint, and `registration_closed` is what registration gets while it is closed.
+
+`GET /api/auth/config` (always available, even with accounts off):
+
+<!-- example:auth-config -->
+```json
+{
+  "auth_mode": "required",
+  "registration": "closed",
+  "password_min_length": 10,
+  "password_max_length": 128,
+  "password_reset_available": false
+}
+```
+
+`POST /api/auth/login` response (the `token` here is an illustrative value; real ones
+are random):
+
+<!-- example:login-response -->
+```json
+{
+  "token": "q7Zk2mXv9RcLw3TnB8yHfJd5GaPs1UeOxN4iVhYt6Kc",
+  "token_type": "Bearer",
+  "expires_at": "2026-12-11T13:30:08Z",
+  "user": {
+    "user_id": "11111111222233334444555555555555",
+    "email": "alice@example.com",
+    "role": "user"
+  }
+}
+```
+
+`GET /api/auth/me`:
+
+<!-- example:me-response -->
+```json
+{
+  "user": {
+    "user_id": "11111111222233334444555555555555",
+    "email": "alice@example.com",
+    "role": "user"
+  }
+}
+```
+
+`GET /api/admin/users` (user IDs here are illustrative; `locked` says whether the account
+is in a login lockout now; never a password hash):
+
+<!-- example:admin-users-response -->
+```json
+{
+  "items": [
+    {
+      "user_id": "aaaaaaaabbbbccccddddeeeeeeeeeeee",
+      "email": "admin@example.com",
+      "role": "admin",
+      "is_active": true,
+      "created_at": "2026-12-11T05:30:04Z",
+      "last_login_at": "2026-12-11T05:30:12Z",
+      "analyses_stored": 0,
+      "locked": false
+    },
+    {
+      "user_id": "11111111222233334444555555555555",
+      "email": "alice@example.com",
+      "role": "user",
+      "is_active": true,
+      "created_at": "2026-12-11T05:30:06Z",
+      "last_login_at": "2026-12-11T05:30:09Z",
+      "analyses_stored": 2,
+      "locked": false
+    }
+  ],
+  "total": 2,
+  "limit": 50,
+  "offset": 0
+}
+```
+
+`GET /api/admin/metrics` returns **aggregate counts only**: no emails, no file names, no
+log content, no tokens, no passwords or reset codes. Analyses past their retention
+time are not counted (users can no longer fetch them), and every number in one response
+comes from a single database snapshot. `events_last_24h` and `events_last_7d` map an event kind (`login_ok`, `login_failed`, `user_created`,
+`analysis_created`, `analysis_deleted`, `password_changed`, `password_reset_requested`,
+`password_reset_done`) to a count and omit kinds with no events. Usage events older than
+90 days are deleted. The event counts are **best effort**: an event that cannot be written
+(or a process that stops between saving an analysis and counting it) is simply missing, so
+they are usage indicators, not an audit log. New event kinds can appear (compatible change).
+
+<!-- example:admin-metrics-response -->
+```json
+{
+  "users": {
+    "total": 2,
+    "active": 2,
+    "disabled": 0,
+    "admins": 1,
+    "locked": 0,
+    "logged_in_last_24h": 2
+  },
+  "sessions": {
+    "active": 2
+  },
+  "analyses": {
+    "stored": 2,
+    "stored_without_owner": 0,
+    "stored_bytes_analysed": 1858
+  },
+  "events_last_24h": {
+    "analysis_created": 2,
+    "login_failed": 1,
+    "login_ok": 2,
+    "user_created": 2
+  },
+  "events_last_7d": {
+    "analysis_created": 2,
+    "login_failed": 1,
+    "login_ok": 2,
+    "user_created": 2
+  },
+  "generated_at": "2026-12-11T05:30:23Z"
+}
+```
+
+**Password reset by email is provider-dependent.** The reset flow and the reset-code
+rules (single use, expires after `BTLA_RESET_TTL_SECONDS`, default 30 minutes, the newest
+three codes stay valid at once so overlapping requests do not cancel each other, using one
+ends the others, a rejected new password does not use the code up, and a successful reset
+ends all sessions) are implemented and tested; the email is sent in the background so the
+answer does not wait for the mail server (response time is still not guaranteed to be
+identical for known and unknown addresses), but **this project ships no email
+provider**. Until the operator connects one, `POST /api/auth/password-reset/request`
+answers `501 email_not_configured`, and `GET /api/auth/config` says
+`password_reset_available: false`; hide the "forgot password" link in that case. A
+one-time-code second factor (email OTP at sign-in) is **not implemented**.
+
 ## 4. The analysis result object
 
 Returned by `POST /api/analyze` and `GET /api/results/{analysis_id}`.
@@ -633,12 +840,17 @@ Every error uses this envelope and an appropriate HTTP status:
 | 400 | `missing_file` | No part named `file`, or it is not a file | `{}` |
 | 400 | `empty_file` | File is empty, whitespace only, or has no log lines | `{}` |
 | 400 | `invalid_request` | Malformed request (for example broken multipart), an invalid `redact` value, or a bad `limit` / `offset` | `{}`, or `field` naming the parameter |
-| 404 | `not_found` | Unknown ID, malformed ID, expired or deleted result, or unknown endpoint | `{}` |
-| 403 | `forbidden` | The request's `Host` is not allowed (DNS-rebinding protection), or a write comes from a web page whose origin is not allowed (section 7) | `reason`: `host` or `origin` |
+| 404 | `not_found` | Unknown ID, malformed ID, expired or deleted result (or **another user's** analysis, with accounts on), or unknown endpoint | `{}` |
+| 403 | `forbidden` | The request's `Host` is not allowed (DNS-rebinding protection), or a write comes from a web page whose origin is not allowed (section 7); with accounts on, also an admin endpoint used by a non-admin, or registration while it is closed | `reason`: `host`, `origin`, `admin_required` or `registration_closed` |
 | 405 | `method_not_allowed` | Wrong HTTP method for the endpoint | `{}` |
 | 413 | `file_too_large` | Upload exceeds the byte limit, or has more lines than the line limit | `max_bytes`, `received_bytes` (when known), or `max_lines` |
 | 415 | `unsupported_file_content` | File is binary or not UTF-8 text | `{}` |
-| 500 | `internal_error` | Unexpected backend failure (details are logged, not returned) | `{}` |
+| 401 | `unauthorized` | Accounts are on (section 3.7) and the request has no valid `Authorization: Bearer` token (missing, malformed, expired, logged out, or the account was disabled). Carries `WWW-Authenticate: Bearer` | `{}` |
+| 401 | `invalid_credentials` | `POST /api/auth/login` failed. The same answer for an unknown email, a wrong password, a disabled account and a locked account | `{}` |
+| 409 | `conflict` | The email is already registered, or the change would leave no active administrator | `reason`: `email_taken` or `last_admin` |
+| 400 | `invalid_token` | A password-reset code is wrong, already used or expired | `{}` |
+| 501 | `email_not_configured` | Password reset was requested but the operator has not connected an email provider | `{}` |
+| 500 | `internal_error` | Unexpected backend failure, including the session store being unreadable while accounts are on (details are logged, not returned) | `{}` |
 | 408 | `request_timeout` | `POST /api/analyze` only: the upload's body was too slow. Either no data arrived for `BTLA_UPLOAD_IDLE_TIMEOUT_SECONDS` (default 30), or receiving the whole body took longer than `BTLA_UPLOAD_TOTAL_TIMEOUT_SECONDS` (default 300). Nothing was analysed or stored; upload again, on a faster connection if it keeps happening | `reason` (`idle` or `total`), `timeout_seconds` (the limit that was exceeded) |
 | 503 | `busy` | `POST /api/analyze` only: as many uploads as `BTLA_MAX_CONCURRENT_UPLOADS` are already being handled. Nothing was read or stored; retry after the `Retry-After` header (seconds) | `max_concurrent_uploads` |
 
@@ -748,6 +960,63 @@ Examples:
 }
 ```
 
+<!-- example:error-unauthorized -->
+```json
+{
+  "error": {
+    "code": "unauthorized",
+    "message": "Sign in to use this endpoint.",
+    "details": {}
+  }
+}
+```
+
+<!-- example:error-invalid-credentials -->
+```json
+{
+  "error": {
+    "code": "invalid_credentials",
+    "message": "The email or password is wrong.",
+    "details": {}
+  }
+}
+```
+
+<!-- example:error-conflict -->
+```json
+{
+  "error": {
+    "code": "conflict",
+    "message": "An account with that email already exists.",
+    "details": {
+      "reason": "email_taken"
+    }
+  }
+}
+```
+
+<!-- example:error-invalid-token -->
+```json
+{
+  "error": {
+    "code": "invalid_token",
+    "message": "The reset code is invalid or has expired.",
+    "details": {}
+  }
+}
+```
+
+<!-- example:error-email-not-configured -->
+```json
+{
+  "error": {
+    "code": "email_not_configured",
+    "message": "Password reset by email is not set up on this server.",
+    "details": {}
+  }
+}
+```
+
 <!-- example:error-busy -->
 ```json
 {
@@ -813,9 +1082,9 @@ By default the backend allows these origins (local development):
 
 Any other origin must be configured by the operator with the environment
 variable `BTLA_CORS_ORIGINS` (comma-separated, no trailing slash). Allowed
-methods: `GET`, `POST`, `DELETE`, `OPTIONS`. The response headers `Location`,
+methods: `GET`, `POST`, `PATCH`, `DELETE`, `OPTIONS`; allowed request headers include `Authorization`. The response headers `Location`,
 `Content-Disposition` and `Retry-After` are exposed to browser scripts. Credentials
-(cookies) are not used.
+(cookies) are not used: the session token travels in the `Authorization` header, so a `401` is readable from a listed origin like any other answer.
 
 `BTLA_CORS_ORIGINS=*` is refused unless `BTLA_ALLOW_ANY_ORIGIN=yes` is also set:
 the API has no login, so a wildcard would let **any website the user visits** read
@@ -880,7 +1149,7 @@ embed the app in a frame.
   created readable by its owner only (mode 0600, in a folder created with mode
   0700, where the platform supports it). It is not encrypted: anyone who can read
   the owner's files can read it.
-- **No authentication in v1.0, and the history is global.** Before the history
+- **With `BTLA_AUTH_MODE=off` (the default) there is no authentication, and the history is global.** (Section 3.7 describes the optional accounts, which change this.) Before the history
   existed, a result could be read only by someone who knew its random 128-bit
   ID. `GET /api/results` now lists every stored analysis, so **anyone who can
   reach the API can see all of them, read any result or report, and delete any of
@@ -892,6 +1161,25 @@ embed the app in a frame.
   server is started, it answers only requests whose `Host` it allows (section 7).
   Running behind a gateway or on a network is **not a supported, protected
   configuration**: there is still no login, no rate limit and no TLS.
+- **With accounts on (`BTLA_AUTH_MODE=required`)** the history is per user and the API
+  needs a session token, but this is a **foundation, not a hardened internet service**:
+  there is still **no TLS** (a token sent over plain HTTP can be read by anyone on the
+  path), **no rate limit** beyond the per-account lockout and the upload limits, **no
+  CSRF/cookie protection because cookies are not used**, **no email provider**, **no
+  second factor**, and the SQLite file is **not encrypted**. An administrator cannot read
+  other users' analyses through the API, but whoever controls the server and its database
+  file can. Do not expose it to the internet without TLS and a reverse proxy you trust.
+  Accounts can only be turned on together with the SQLite database, and a database used
+  with accounts can no longer be opened by an older version of this program (back it up
+  first).
+- **Upgrading a database that accounts will use.** Stop **every** older copy of this program
+  that uses the file before the first start with accounts. An older process that stays running
+  does not know about `owner_id` and would keep serving the unscoped, ownerless history.
+  The new schema is forward-only; back the file up first.
+- **Retention is per user.** With accounts, the stored-analyses cap and lifetime
+  (`limits.max_stored_results`, `limits.result_ttl_seconds`) apply to **each user**, so the
+  database as a whole can hold up to users × that cap. Keep `BTLA_REGISTRATION=closed`
+  (the default) unless you accept that anyone can create accounts, each with its own allowance.
 - **What the server logs.** Failures are logged as the exception type and the
   place in the code, never the exception's message, so no log line, address or
   file name from an upload reaches the server's log. The raw upload is also kept
@@ -948,6 +1236,12 @@ Optional settings (environment variables):
 | `BTLA_CORS_ORIGINS` | localhost dev origins | Allowed browser origins (`*` needs `BTLA_ALLOW_ANY_ORIGIN`) |
 | `BTLA_ALLOW_ANY_ORIGIN` | none | Set to `yes` to allow `BTLA_CORS_ORIGINS=*` |
 | `BTLA_ALLOWED_HOSTS` | `localhost,127.0.0.1,::1` | Host names the API answers to (`*` for any) |
+| `BTLA_AUTH_MODE` | `off` | `required` turns on accounts and sign-in (needs `BTLA_DB_PATH`; see section 3.7) |
+| `BTLA_REGISTRATION` | `closed` | `open` lets anyone create a plain `user` account; `closed` leaves that to administrators |
+| `BTLA_SESSION_TTL_SECONDS` | `28800` | How long a sign-in lasts (300 to 30 days) |
+| `BTLA_RESET_TTL_SECONDS` | `1800` | How long a password-reset code is valid (60 to 86400) |
+| `BTLA_LOGIN_MAX_FAILURES` | `5` | Wrong passwords before an account is locked (3 to 100) |
+| `BTLA_LOGIN_LOCKOUT_SECONDS` | `900` | How long a locked account stays locked (60 to 86400) |
 
 ## 10. Change policy
 
@@ -969,6 +1263,7 @@ Optional settings (environment variables):
 | 1.0 | 2026-12-15 | **Security hardening, compatible for clients on this computer:** new error `403 forbidden` (`details.reason` `host` or `origin`) for a request whose `Host` is not allowed or a cross-site `POST`/`DELETE` from an unlisted origin (browser pages from the default CORS origins, and the app served by `python -m src.web`, are unaffected); `413 file_too_large` now also covers more than `BTLA_MAX_LINES` lines (`details.max_lines`); new `408 request_timeout` (`details.reason` `idle` or `total`, `details.timeout_seconds`) when an upload's body stalls for 30 s or takes over 300 s to arrive; new `503 busy` (`details.max_concurrent_uploads`, `Retry-After` header) when more than `BTLA_MAX_CONCURRENT_UPLOADS` uploads are in flight, so a client that uploads several logs at once must be ready to retry; new warning code `unredacted` when `redact=false`; MAC addresses in BlueZ's `dev_AA_BB_CC_DD_EE_FF` form are now masked; file names lose invisible and line-separator characters; `BTLA_CORS_ORIGINS=*` now needs `BTLA_ALLOW_ANY_ORIGIN=yes`; new settings `BTLA_ALLOWED_HOSTS`, `BTLA_MAX_LINES`, `BTLA_MAX_CONCURRENT_UPLOADS`, `BTLA_UPLOAD_IDLE_TIMEOUT_SECONDS`, `BTLA_UPLOAD_TOTAL_TIMEOUT_SECONDS`; `python -m src.web --host` refuses non-local addresses without `--allow-remote` |
 | 1.0 | 2026-12-15 | Compatible (new endpoints only; no existing request or response changed): `GET /api/results` lists stored analyses (`limit` 1 to 200, `offset`, newest first, `{items, total, limit, offset}`), and `DELETE /api/results/{analysis_id}` removes one (`204`, or `404 not_found`). `DELETE` is now allowed by CORS. Analyses can be kept in a SQLite database that survives restarts (`BTLA_DB_PATH`; `python -m src.web` uses one by default), which also changes the retention defaults when a database is used (30 days, 1000 analyses). `limits.result_ttl_seconds` and `limits.max_stored_results` keep their names and integer type and report the values in force. **Security note:** the list makes every stored analysis visible to anyone who can reach the API, where before only holders of an ID could read one; see section 8 |
 | 1.0 | 2026-12-16 | Compatible (additions only): `Retry-After` is now exposed to browser scripts (CORS `Access-Control-Expose-Headers`), so a page can read the `503 busy` retry delay; a `403 forbidden` for a wrong `Host` now carries the CORS headers when the request's `Origin` is a listed origin, so the page can read `details.reason` (it was unreadable before); unlisted origins still get none |
+| 1.0 | 2026-12-17 | Compatible, **off by default** (`BTLA_AUTH_MODE=off` changes nothing for existing clients): optional accounts (section 3.7). New endpoints under `/api/auth/` and `/api/admin/` (`GET /api/auth/config` is always available); with `BTLA_AUTH_MODE=required` every other `/api/` endpoint needs `Authorization: Bearer <token>`, and analyses and history become per user. New error codes `unauthorized` (401), `invalid_credentials` (401), `conflict` (409), `invalid_token` (400) and `email_not_configured` (501); `403 forbidden` gains `details.reason` values `admin_required` and `registration_closed`; CORS now allows `PATCH` and the `Authorization` header; new settings `BTLA_AUTH_MODE`, `BTLA_REGISTRATION`, `BTLA_SESSION_TTL_SECONDS`, `BTLA_RESET_TTL_SECONDS`, `BTLA_LOGIN_MAX_FAILURES`, `BTLA_LOGIN_LOCKOUT_SECONDS`. The database schema moves to version 2 (forward-only) |
 
 ## 11. Open items to confirm
 
