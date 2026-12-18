@@ -15,6 +15,7 @@ import { renderReports } from './reports.js';
 import { renderResults } from './results.js';
 import { accountsRequired, currentUser, endSession, getAuthSettings, onSessionChange, resetAuthSettings, setAuthSettings, updateUser } from './session.js';
 import { forgetLast, refreshLimits, resetFilters, restoreLast, state, subscribe } from './state.js';
+import { initTheme, onThemeChange } from './theme.js';
 import { renderUpload } from './upload.js';
 import { button, clear, describeError, h, originBadge, stateBox } from './ui.js';
 
@@ -324,6 +325,12 @@ function setupMobileNav() {
 // ---- Boot ---------------------------------------------------------------------
 
 function boot() {
+  initTheme();
+  // Charts paint colours into a <canvas> when they are drawn, so they must be redrawn on a theme change.
+  // Every other view is plain DOM styled by CSS variables and updates by itself.
+  onThemeChange(() => {
+    if (currentRoute().id === 'charts') renderView();
+  });
   $('#settings-btn').addEventListener('click', openSettings);
   setupMobileNav();
   onSessionChange((session, reason) => {

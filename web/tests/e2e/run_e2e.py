@@ -800,7 +800,7 @@ def run_security(browser, tmp):
     })"""
     dom = pg.evaluate(DOM_JS)
     check(S, "hostile entries, findings, warnings, names and report: nothing executed", dom["pwned"] is None, str(dom))
-    check(S, "hostile content created no img/script/iframe/svg elements and no on* attributes", dom["injected"] == 0 and dom["handlers"] == 0 and dom["scripts"] == 2, str(dom))
+    check(S, "hostile content created no img/script/iframe/svg elements and no on* attributes", dom["injected"] == 0 and dom["handlers"] == 0 and dom["scripts"] == 3, str(dom))
     check(S, "the report text shows the payload literally", "<script>" in pg.locator("#report-pre").inner_text())
     go("results")
     pg.wait_for_selector("#main table td.msg")

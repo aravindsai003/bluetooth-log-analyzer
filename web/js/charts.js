@@ -57,6 +57,12 @@ function applyTheme() {
   Chart.defaults.color = css.getPropertyValue('--text-dim').trim() || '#9aa4b2';
   Chart.defaults.borderColor = css.getPropertyValue('--border').trim() || '#2a3140';
   Chart.defaults.font.family = css.getPropertyValue('--font-ui').trim() || 'system-ui, sans-serif';
+  // Dataset colours come from the theme tokens too (the hex values above are only the fallback).
+  const token = (name, fallback) => css.getPropertyValue(name).trim() || fallback;
+  SEVERITY_COLORS.ERROR = token('--error', SEVERITY_COLORS.ERROR);
+  SEVERITY_COLORS.WARNING = token('--warning', SEVERITY_COLORS.WARNING);
+  SEVERITY_COLORS.INFO = token('--info', SEVERITY_COLORS.INFO);
+  for (let i = 0; i < CATEGORY_COLORS.length; i += 1) CATEGORY_COLORS[i] = token(`--chart-${i + 1}`, CATEGORY_COLORS[i]);
 }
 
 export function renderCharts(container) {
