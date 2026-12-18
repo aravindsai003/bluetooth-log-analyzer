@@ -1,0 +1,187 @@
+/* BTLA design tokens.  Owner: ATLAS (UI/UX).  Reference: css/README.md
+
+   Three groups:
+     1. Colour tokens, per theme.   :root is the DARK theme (the shipped baseline, values unchanged).
+                                    :root[data-theme="light"] overrides it.  Nothing else defines colour.
+     2. Theme-independent scales:   spacing, type, radius, motion, stacking, layout.
+     3. Typography stacks.
+
+   The theme is chosen by html[data-theme="dark"|"light"], set by js/theme.js (and js/theme-init.js
+   before first paint).  With no attribute (no JavaScript, or theme.js not wired up) the page is dark.
+   There is deliberately NO prefers-color-scheme media query here: "system" is resolved in JavaScript so
+   that there is exactly one code path that decides the theme.
+
+   Status tints (badge and notice backgrounds, borders) are not separate tokens per theme.  They are
+   derived where used:  color-mix(in srgb, var(--error) 15%, transparent)  so they follow the theme's
+   status colour.  The recipes: background 10-15%, border 35-55%, "selected" 20%. */
+
+/* ---------------------------------------------------------------- 1a. Dark theme (baseline) */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces: page -> raised panel -> control -> hovered/selected */
+  --bg: #0f131a;
+  --surface: #171c26;
+  --surface-2: #1e2531;
+  --surface-3: #262e3d;          /* new: hover/active fill one step above surface-2 */
+  --input-bg: var(--bg);
+
+  /* Lines */
+  --border: #2a3140;
+  --border-subtle: #212836;      /* new: hairlines inside tables and lists */
+  --border-strong: #3a4252;      /* new: emphasis, drag-over, selected outlines */
+  --border-control: #5f6b7c;     /* form-control borders: 3.4:1 on the input fill, 3.2:1 on --surface (WCAG 1.4.11) */
+
+  /* Text hierarchy */
+  --text: #e6e9ef;               /* primary */
+  --text-dim: #9aa4b2;           /* secondary / muted: AA on every surface */
+  --text-faint: #6f7a8a;         /* tertiary: decoration, placeholders, disabled.  NOT for essential text. */
+
+  /* Accent (primary action, links, focus, active navigation) */
+  --accent: #5b9cf5;
+  --accent-hover: #7ab0f8;       /* new */
+  --accent-contrast: #08111f;    /* text on --accent */
+  --accent-2: #8b6cf0;           /* second brand hue: logo gradient only */
+  --focus-ring: var(--accent);
+
+  /* Semantic colours (status).  Always pair with text or an icon; never colour alone. */
+  --error: #ef6b6b;
+  --warning: #f2b84b;
+  --info: #6aa9f4;
+  --ok: #4fd18b;
+  --issue: #b48ef5;              /* "detected issues" tone */
+  --on-error: #1a0d0d;           /* text on a solid --error fill */
+
+  /* Mock-data treatment (amber).  Must stay unmistakable in every theme. */
+  --mock-bg: #3a2f12;
+  --mock-border: #6b5420;
+  --mock-text: #f7dfa6;
+  --mock-link: #ffd77a;
+
+  /* Interaction and elevation */
+  --row-hover: rgba(255, 255, 255, .025);
+  --overlay: rgba(0, 0, 0, .6);
+  --shadow-sidebar: 0 0 40px rgba(0, 0, 0, .6);
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, .5);   /* new: menus, dialogs (not yet used) */
+
+  /* Chart palette (categorical).  Severity charts use --error / --warning / --info directly. */
+  --chart-1: #6aa9f4;
+  --chart-2: #b48ef5;
+  --chart-3: #4fd1b0;
+  --chart-4: #f2b84b;
+  --chart-5: #ef6b6b;
+  --chart-6: #8fd14f;
+  --chart-7: #f58ec5;
+  --chart-8: #9aa4b2;
+}
+
+/* ---------------------------------------------------------------- 1b. Light theme */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #f7f8fa;
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --surface-3: #e7ebf0;
+  --input-bg: #ffffff;
+
+  --border: #dde2e9;
+  --border-subtle: #eceff3;
+  --border-strong: #c3cbd6;
+  --border-control: #7d8796;     /* 3:1 on white and on --bg (WCAG 1.4.11) */
+
+  --text: #12161c;
+  --text-dim: #4a5565;
+  --text-faint: #7b8696;
+
+  --accent: #2457c5;
+  --accent-hover: #1b47a6;
+  --accent-contrast: #ffffff;
+  --accent-2: #6d4fd9;
+  --focus-ring: var(--accent);
+
+  --error: #b3261e;
+  --warning: #8a5300;
+  --info: #1b5fb8;
+  --ok: #127040;
+  --issue: #6a3dc4;
+  --on-error: #ffffff;
+
+  --mock-bg: #fff4d6;
+  --mock-border: #e0bb62;
+  --mock-text: #5c3f00;
+  --mock-link: #7a4f00;
+
+  --row-hover: rgba(15, 23, 42, .04);
+  --overlay: rgba(15, 23, 42, .45);
+  --shadow-sidebar: 0 0 40px rgba(15, 23, 42, .25);
+  --shadow-pop: 0 8px 24px rgba(16, 24, 40, .14);
+
+  --chart-1: #2f6fd1;
+  --chart-2: #7c4dd6;
+  --chart-3: #139b7c;
+  --chart-4: #b27400;
+  --chart-5: #c4342f;
+  --chart-6: #5d9a1e;
+  --chart-7: #c2417f;
+  --chart-8: #6b7684;
+}
+
+/* ---------------------------------------------------------------- 2. Scales (theme independent) */
+:root {
+  /* Spacing: 4px grid */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 48px;
+
+  /* Radius.  --radius is the long-standing name (panels, cards): kept, = --radius-lg. */
+  --radius-sm: 4px;
+  --radius-md: 6px;              /* controls */
+  --radius-lg: 8px;              /* cards, panels */
+  --radius-xl: 12px;             /* dialogs, dropzone, auth card */
+  --radius-full: 999px;          /* badges, chips */
+  --radius: var(--radius-lg);
+
+  --border-width: 1px;
+
+  /* Type scale (px).  Base stays 15px for now; the 14px base is a later, separate visual change. */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 15px;
+  --text-md: 16px;
+  --text-lg: 20px;
+  --text-xl: 24px;
+  --text-2xl: 28px;
+  --leading-tight: 1.25;
+  --leading-base: 1.5;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  /* Motion */
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --ease-standard: cubic-bezier(.2, 0, 0, 1);
+
+  /* Stacking */
+  --z-topbar: 10;
+  --z-sidebar: 30;
+  --z-toast: 60;
+  --z-skip: 100;
+
+  /* Layout */
+  --sidebar-w: 224px;
+}
+
+/* ---------------------------------------------------------------- 3. Typography stacks */
+:root {
+  /* "BTLA Inter" is the vendored Inter variable font (css/fonts.css).  If it is not loaded, or does not
+     cover a character, the browser uses the next family: the previous system stack, unchanged. */
+  --font-ui: "BTLA Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
