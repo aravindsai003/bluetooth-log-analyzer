@@ -53,6 +53,7 @@ from src.web.auth_gate import AuthGateMiddleware
 from src.web.auth_routes import register_auth_routes
 from src.web.guard import CORS_EXPOSE_HEADERS, RequestGuardMiddleware
 from src.web.limits import BodySizeLimitMiddleware
+from src.web.ratelimit import RateLimitMiddleware, SlidingWindowLimiter
 from src.web.site import SiteMiddleware
 
 logger = logging.getLogger("btla.web")
@@ -102,6 +103,7 @@ def create_app(
     web_dir: Optional[Union[str, Path]] = None,
     mailer: Optional[Mailer] = None,
     auth_service: Optional[AuthService] = None,
+    rate_limiter: Optional[SlidingWindowLimiter] = None,
 ) -> FastAPI:
     """Build the application.
 
@@ -109,6 +111,8 @@ def create_app(
         settings: Limits and options; defaults to the environment (``BTLA_*``).
         store: Where results are kept; defaults to the store the settings ask
             for (in memory, or files with ``BTLA_STORE_DIR``).
+        rate_limiter: Limits sign-in, registration and reset calls per client (accounts on only);
+            defaults to one built from the settings. Tests pass one with their own clock.
         rules: Detection rules; defaults to the rules file named in the
             settings, or the built-in rules.
         web_dir: A folder with a built web app (an ``index.html``). When given,
@@ -326,6 +330,13 @@ def create_app(
         app.add_middleware(
             AuthGateMiddleware, authenticate=auth.authenticate, public_paths=PUBLIC_PATHS,
             admin_prefix="/api/admin/",
+        )
+        # Outside the gate and inside CORS: a 429 is readable by the browser, and a limited
+        # sign-in or registration is refused before its body is read.
+        app.add_middleware(
+            RateLimitMiddleware,
+            limiter=rate_limiter or SlidingWindowLimiter(
+                settings.rate_limit_attempts, settings.rate_limit_window_seconds),
         )
     app.add_middleware(
         CORSMiddleware,

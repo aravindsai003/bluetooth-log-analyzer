@@ -47,11 +47,13 @@ BTLA_AUTH_MODE           off         ``off``: no accounts, exactly the behaviour
                                      analyses. ``required`` needs a database (BTLA_DB_PATH)
 BTLA_REGISTRATION        closed      ``closed``: only an administrator creates accounts.
                                      ``open``: anyone who can reach the API may register
-                                     (as a plain user; there is no rate limit)
+                                     (as a plain user; limited only by the per-address rate limit below)
 BTLA_SESSION_TTL_SECONDS 28800       How long a login session lasts (300 to 30 days)
 BTLA_RESET_TTL_SECONDS   1800        How long a password-reset code works (60 to 86400)
 BTLA_LOGIN_MAX_FAILURES  5           Wrong passwords before an account is locked (3 to 100)
 BTLA_LOGIN_LOCKOUT_SECONDS 900       How long a locked account refuses logins (60 to 86400)
+BTLA_RATE_LIMIT_ATTEMPTS   10        Sign-in / register / reset calls per client per window (1 to 10000)
+BTLA_RATE_LIMIT_WINDOW_SECONDS 60    The rate-limit window (1 to 3600)
 ======================== =========== ==========================================
 """
 
@@ -125,6 +127,8 @@ class Settings:
     reset_ttl_seconds: int = 1800
     login_max_failures: int = 5
     login_lockout_seconds: int = 900
+    rate_limit_attempts: int = 10
+    rate_limit_window_seconds: int = 60
 
     @property
     def auth_required(self) -> bool:
@@ -222,6 +226,12 @@ class Settings:
             ),
             login_lockout_seconds=_int_setting(
                 source, "BTLA_LOGIN_LOCKOUT_SECONDS", defaults.login_lockout_seconds, 60, 86400
+            ),
+            rate_limit_attempts=_int_setting(
+                source, "BTLA_RATE_LIMIT_ATTEMPTS", defaults.rate_limit_attempts, 1, 10000
+            ),
+            rate_limit_window_seconds=_int_setting(
+                source, "BTLA_RATE_LIMIT_WINDOW_SECONDS", defaults.rate_limit_window_seconds, 1, 3600
             ),
         )
 

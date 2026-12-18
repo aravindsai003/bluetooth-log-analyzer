@@ -185,7 +185,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     for line in startup_lines(args.host, args.port, args.api_only, describe_storage(settings)):
         print(line, file=sys.stderr if line.startswith("WARNING") else sys.stdout, flush=True)
-    uvicorn.run(app, host=args.host, port=args.port)
+    # proxy_headers=False: the rate limiter must see the real TCP peer. With uvicorn's default, a
+    # request from 127.0.0.1 could make it believe any client address via X-Forwarded-For.
+    uvicorn.run(app, host=args.host, port=args.port, proxy_headers=False)
     return 0
 
 

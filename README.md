@@ -312,7 +312,9 @@ python -m src.web
   read other users' analyses, and no endpoint, metric or log line ever contains a
   password, token or reset code.
 - Passwords use scrypt, sessions are random 256-bit tokens stored only as hashes, every
-  sign-in failure looks the same, and accounts lock after repeated wrong passwords.
+  sign-in failure looks the same, accounts lock after repeated wrong passwords, and
+  sign-in, registration and password-reset calls are rate limited per client address
+  (`BTLA_RATE_LIMIT_ATTEMPTS`, `BTLA_RATE_LIMIT_WINDOW_SECONDS`; `429` with `Retry-After`).
 - `BTLA_REGISTRATION=open` lets anyone create a plain `user` account; the default `closed`
   leaves that to administrators.
 - Analyses saved before accounts were enabled belong to nobody and stay hidden;
@@ -323,7 +325,7 @@ implemented / provider-dependent:** no email provider ships with the project, so
 password reset answers `501 email_not_configured` until you connect one; there is no
 email one-time-code second factor.
 
-**Honest limits:** retention applies per user (so total storage can reach users × the cap; keep registration closed), stop older copies of the program before upgrading a database to accounts, no TLS, no rate limit beyond the lockout and upload limits, the
+**Honest limits:** retention applies per user (so total storage can reach users × the cap; keep registration closed), stop older copies of the program before upgrading a database to accounts, no TLS, only a basic per-process rate limit on sign-in, registration and password reset (10 calls a minute per client address by default; `python -m src.web` ignores proxy headers, so behind a reverse proxy all clients share the proxy's address), the
 database is not encrypted, and whoever controls the server can read the database. A
 database used with accounts cannot be opened by an older version of the program (back it
 up first). Do not expose this to the internet without TLS and a trusted reverse proxy.
@@ -409,7 +411,7 @@ permissions. CI also starts a real server and uploads a log to it.
 
 This is a tool for one person on their own computer. By default it has **no authentication,
 no authorization, no TLS and no rate limit**; the optional [accounts](#accounts-optional) add
-sign-in and per-user history but still no TLS, and it is not a secure service to run on
+sign-in, per-user history and a basic rate limit but still no TLS, and it is not a secure service to run on
 a network or on the internet. What it does protect:
 
 | Risk | Protection |
@@ -508,6 +510,7 @@ are synthetic.
 - [x] One-command run (`python -m src.web`) and optional saved results
 - [x] Persistent analysis history (SQLite): list, reload and delete saved analyses
 - [x] Accounts foundation: users, roles, admin API, per-user history, usage metrics (opt-in)
-- [ ] Email delivery for password reset, email one-time codes, TLS and rate limiting
+- [x] Rate limiting of sign-in, registration and password reset (basic, in memory)
+- [ ] Email delivery for password reset, email one-time codes and TLS
 - [ ] Intelligent log classification
 - [ ] AI-assisted troubleshooting

@@ -572,6 +572,25 @@ common password, and not containing the email's name; a refused password is
 `current_password` is `400 invalid_request` with `details.field` `current_password`
 (not `401`, so a client does not mistake it for an expired session).
 
+**Rate limiting.** `POST /api/auth/login`, `POST /api/auth/register` and the two
+`POST /api/auth/password-reset/` endpoints are limited per client address: at most
+`BTLA_RATE_LIMIT_ATTEMPTS` calls (default 10) in any `BTLA_RATE_LIMIT_WINDOW_SECONDS`
+(default 60), counted separately for sign-in, registration and password reset (the two
+reset calls share one allowance). **Every call counts, successful or not.** The next call
+gets `429 rate_limited` with a `Retry-After` header (whole seconds, readable from a listed
+origin), and its body is never read. Other endpoints, `GET`s and the CORS preflight are not
+limited, and a signed-in user is never locked out of the app by it. This is a **basic
+safeguard, not a complete defence**: the counts live **in memory per server process** (a
+restart or several processes each start fresh); the client address is the **TCP peer**
+as the server reports it. `python -m src.web` starts uvicorn with proxy headers **off**, so
+`X-Forwarded-For` is ignored (anyone can forge it) and behind a reverse proxy all clients
+share the proxy's address and one allowance: limit at the proxy instead. If you start
+`uvicorn` yourself with `--proxy-headers` and `FORWARDED_ALLOW_IPS`, the limiter uses the
+address uvicorn reports, so list only proxies you control; and at most 10,000 client
+addresses and 200,000 recorded calls are remembered, so a flood of fresh addresses (or very
+large allowances) can make the limiter forget an older client's count. When a limit is hit the server logs one line per
+group per minute, naming the group only, never the address or any credential.
+
 **Sign-in failures are all the same.** An unknown email, a wrong password, a disabled
 account and a temporarily locked account (after `BTLA_LOGIN_MAX_FAILURES` wrong passwords,
 default 5, for `BTLA_LOGIN_LOCKOUT_SECONDS`, default 15 minutes) all give the one
@@ -850,6 +869,7 @@ Every error uses this envelope and an appropriate HTTP status:
 | 409 | `conflict` | The email is already registered, or the change would leave no active administrator | `reason`: `email_taken` or `last_admin` |
 | 400 | `invalid_token` | A password-reset code is wrong, already used or expired | `{}` |
 | 501 | `email_not_configured` | Password reset was requested but the operator has not connected an email provider | `{}` |
+| 429 | `rate_limited` | Too many sign-in, registration or password-reset calls from this client address in the current window (section 3.7). Carries `Retry-After` | `{}` |
 | 500 | `internal_error` | Unexpected backend failure, including the session store being unreadable while accounts are on (details are logged, not returned) | `{}` |
 | 408 | `request_timeout` | `POST /api/analyze` only: the upload's body was too slow. Either no data arrived for `BTLA_UPLOAD_IDLE_TIMEOUT_SECONDS` (default 30), or receiving the whole body took longer than `BTLA_UPLOAD_TOTAL_TIMEOUT_SECONDS` (default 300). Nothing was analysed or stored; upload again, on a faster connection if it keeps happening | `reason` (`idle` or `total`), `timeout_seconds` (the limit that was exceeded) |
 | 503 | `busy` | `POST /api/analyze` only: as many uploads as `BTLA_MAX_CONCURRENT_UPLOADS` are already being handled. Nothing was read or stored; retry after the `Retry-After` header (seconds) | `max_concurrent_uploads` |
@@ -1017,6 +1037,17 @@ Examples:
 }
 ```
 
+<!-- example:error-rate-limited -->
+```json
+{
+  "error": {
+    "code": "rate_limited",
+    "message": "Too many attempts. Please wait a moment and try again.",
+    "details": {}
+  }
+}
+```
+
 <!-- example:error-busy -->
 ```json
 {
@@ -1164,8 +1195,9 @@ embed the app in a frame.
 - **With accounts on (`BTLA_AUTH_MODE=required`)** the history is per user and the API
   needs a session token, but this is a **foundation, not a hardened internet service**:
   there is still **no TLS** (a token sent over plain HTTP can be read by anyone on the
-  path), **no rate limit** beyond the per-account lockout and the upload limits, **no
-  CSRF/cookie protection because cookies are not used**, **no email provider**, **no
+  path), only a **basic in-memory rate limit** on sign-in, registration and password reset (per
+  process, per client address, see section 3.7) besides the per-account lockout and the
+  upload limits, **no CSRF/cookie protection because cookies are not used**, **no email provider**, **no
   second factor**, and the SQLite file is **not encrypted**. An administrator cannot read
   other users' analyses through the API, but whoever controls the server and its database
   file can. Do not expose it to the internet without TLS and a reverse proxy you trust.
@@ -1242,6 +1274,8 @@ Optional settings (environment variables):
 | `BTLA_RESET_TTL_SECONDS` | `1800` | How long a password-reset code is valid (60 to 86400) |
 | `BTLA_LOGIN_MAX_FAILURES` | `5` | Wrong passwords before an account is locked (3 to 100) |
 | `BTLA_LOGIN_LOCKOUT_SECONDS` | `900` | How long a locked account stays locked (60 to 86400) |
+| `BTLA_RATE_LIMIT_ATTEMPTS` | `10` | Sign-in, registration and password-reset calls one client address may make per window, each group counted separately (1 to 10000); accounts on only |
+| `BTLA_RATE_LIMIT_WINDOW_SECONDS` | `60` | The length of that window (1 to 3600) |
 
 ## 10. Change policy
 
@@ -1264,6 +1298,7 @@ Optional settings (environment variables):
 | 1.0 | 2026-12-15 | Compatible (new endpoints only; no existing request or response changed): `GET /api/results` lists stored analyses (`limit` 1 to 200, `offset`, newest first, `{items, total, limit, offset}`), and `DELETE /api/results/{analysis_id}` removes one (`204`, or `404 not_found`). `DELETE` is now allowed by CORS. Analyses can be kept in a SQLite database that survives restarts (`BTLA_DB_PATH`; `python -m src.web` uses one by default), which also changes the retention defaults when a database is used (30 days, 1000 analyses). `limits.result_ttl_seconds` and `limits.max_stored_results` keep their names and integer type and report the values in force. **Security note:** the list makes every stored analysis visible to anyone who can reach the API, where before only holders of an ID could read one; see section 8 |
 | 1.0 | 2026-12-16 | Compatible (additions only): `Retry-After` is now exposed to browser scripts (CORS `Access-Control-Expose-Headers`), so a page can read the `503 busy` retry delay; a `403 forbidden` for a wrong `Host` now carries the CORS headers when the request's `Origin` is a listed origin, so the page can read `details.reason` (it was unreadable before); unlisted origins still get none |
 | 1.0 | 2026-12-17 | Compatible, **off by default** (`BTLA_AUTH_MODE=off` changes nothing for existing clients): optional accounts (section 3.7). New endpoints under `/api/auth/` and `/api/admin/` (`GET /api/auth/config` is always available); with `BTLA_AUTH_MODE=required` every other `/api/` endpoint needs `Authorization: Bearer <token>`, and analyses and history become per user. New error codes `unauthorized` (401), `invalid_credentials` (401), `conflict` (409), `invalid_token` (400) and `email_not_configured` (501); `403 forbidden` gains `details.reason` values `admin_required` and `registration_closed`; CORS now allows `PATCH` and the `Authorization` header; new settings `BTLA_AUTH_MODE`, `BTLA_REGISTRATION`, `BTLA_SESSION_TTL_SECONDS`, `BTLA_RESET_TTL_SECONDS`, `BTLA_LOGIN_MAX_FAILURES`, `BTLA_LOGIN_LOCKOUT_SECONDS`. The database schema moves to version 2 (forward-only) |
+| 1.0 | 2026-12-18 | Compatible, accounts only: sign-in, registration and password-reset calls are rate limited per client address (section 3.7). New error code `rate_limited` (429, with `Retry-After`); new settings `BTLA_RATE_LIMIT_ATTEMPTS` and `BTLA_RATE_LIMIT_WINDOW_SECONDS`. `GET /api/auth/config` and `/api/health` are unchanged |
 
 ## 11. Open items to confirm
 
