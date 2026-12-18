@@ -325,7 +325,7 @@ implemented / provider-dependent:** no email provider ships with the project, so
 password reset answers `501 email_not_configured` until you connect one; there is no
 email one-time-code second factor.
 
-**Honest limits:** retention applies per user (so total storage can reach users × the cap; keep registration closed), stop older copies of the program before upgrading a database to accounts, no TLS, only a basic per-process rate limit on sign-in, registration and password reset (10 calls a minute per client address by default; behind a reverse proxy all clients share the proxy's address), the
+**Honest limits:** retention applies per user (so total storage can reach users × the cap; keep registration closed), stop older copies of the program before upgrading a database to accounts, no TLS, only a basic per-process rate limit on sign-in, registration and password reset (10 calls a minute per client address by default; `python -m src.web` ignores proxy headers, so behind a reverse proxy all clients share the proxy's address), the
 database is not encrypted, and whoever controls the server can read the database. A
 database used with accounts cannot be opened by an older version of the program (back it
 up first). Do not expose this to the internet without TLS and a trusted reverse proxy.

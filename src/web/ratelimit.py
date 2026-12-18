@@ -17,9 +17,10 @@ Honest limits, also documented in the API contract:
 * **The client address is the TCP peer.** ``X-Forwarded-For`` is deliberately *not* trusted
   (anyone can send it). Behind a reverse proxy every client therefore shares the proxy's
   address and one limit; the proxy should do the limiting, or the operator should accept that.
-* **Bounded memory.** At most ``max_keys`` clients are remembered; beyond that the least
-  recently seen one is forgotten, so a flood of new addresses cannot exhaust memory but can
-  make the limiter forget an older client's count.
+* **Bounded memory.** At most ``max_keys`` clients and ``max_events`` recorded calls (in
+  total, across clients) are kept; beyond either, the least recently seen clients are
+  forgotten, so neither a flood of new addresses nor a large allowance can exhaust memory,
+  but either can make the limiter forget an older client's count.
 
 Plain ASGI with no framework dependency, like :mod:`src.web.limits`.
 """
@@ -46,6 +47,7 @@ from src.contract import (
 logger = logging.getLogger("btla.web")
 
 DEFAULT_MAX_KEYS = 10_000
+DEFAULT_MAX_EVENTS = 200_000  # call timestamps kept in total, whatever the allowance
 LOG_EVERY_SECONDS = 60.0
 
 # Which calls are limited, and which share one allowance (the two reset calls do).
@@ -66,34 +68,52 @@ class SlidingWindowLimiter:
         window_seconds: float,
         max_keys: int = DEFAULT_MAX_KEYS,
         clock: Callable[[], float] = time.monotonic,
+        max_events: int = DEFAULT_MAX_EVENTS,
     ) -> None:
-        if attempts < 1 or window_seconds <= 0 or max_keys < 1:
-            raise ValueError("attempts, window_seconds and max_keys must be positive")
+        if attempts < 1 or window_seconds <= 0 or max_keys < 1 or max_events < attempts:
+            raise ValueError(
+                "attempts, window_seconds and max_keys must be positive, and max_events at "
+                "least attempts")
         self._attempts = attempts
         self._window = float(window_seconds)
         self._max_keys = max_keys
+        self._max_events = max_events
+        self._total = 0  # call timestamps held across all keys
         self._clock = clock
         self._events: "OrderedDict[Hashable, Deque[float]]" = OrderedDict()
         self._lock = threading.Lock()
 
     def check(self, key: Hashable) -> float:
         """Count one event for ``key``. Returns 0.0 if allowed, else the seconds to wait."""
-        now = self._clock()
         with self._lock:
+            # Read the clock inside the lock, so timestamps are appended in time order even when
+            # several threads call at once (the expiry loop below relies on that order).
+            now = self._clock()
             events = self._events.get(key)
             if events is None:
                 events = deque()
                 self._events[key] = events
-                while len(self._events) > self._max_keys:
-                    self._events.popitem(last=False)  # forget the least recently seen client
             else:
                 self._events.move_to_end(key)
             while events and events[0] <= now - self._window:
                 events.popleft()
+                self._total -= 1
             if len(events) >= self._attempts:
+                self._forget_surplus(key)
                 return max(events[0] + self._window - now, 0.001)
             events.append(now)
+            self._total += 1
+            self._forget_surplus(key)
             return 0.0
+
+    def _forget_surplus(self, keep: Hashable) -> None:
+        """Drop the least recently seen clients while over a memory bound (never ``keep``)."""
+        while len(self._events) > 1 and (
+                len(self._events) > self._max_keys or self._total > self._max_events):
+            oldest = next(iter(self._events))
+            if oldest == keep:
+                break
+            self._total -= len(self._events.pop(oldest))
 
     def tracked_keys(self) -> int:
         with self._lock:
@@ -105,6 +125,7 @@ class RateLimitMiddleware:
         self.app = app
         self._limiter = limiter
         self._last_logged: Dict[str, float] = {}
+        self._log_lock = threading.Lock()
 
     async def __call__(self, scope: Dict[str, Any], receive: Callable, send: Callable) -> None:
         if scope.get("type") != "http" or scope.get("method") != "POST":
@@ -138,6 +159,9 @@ class RateLimitMiddleware:
     def _log(self, group: str) -> None:
         """One line per group per minute, naming the group only (never the client address)."""
         now = time.monotonic()
-        if now - self._last_logged.get(group, -LOG_EVERY_SECONDS) >= LOG_EVERY_SECONDS:
-            self._last_logged[group] = now
+        with self._log_lock:
+            due = now - self._last_logged.get(group, -LOG_EVERY_SECONDS) >= LOG_EVERY_SECONDS
+            if due:
+                self._last_logged[group] = now
+        if due:
             logger.warning("Rate limit reached for %s requests; further calls are refused", group)

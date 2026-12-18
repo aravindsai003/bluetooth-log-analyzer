@@ -63,14 +63,14 @@ def test_the_window_slides_and_keys_are_independent():
 def test_a_refused_call_does_not_extend_the_wait():
     clock = Clock()
     limiter = SlidingWindowLimiter(1, 60, clock=clock)
-    limiter.check("a")
-    for _ in range(100):  # hammering while limited must not push the release time out
+    limiter.check("a")  # allowed at t=0
+    for _ in range(100):  # hammering for 10 s while limited must not push the release time out
         assert limiter.check("a") > 0
         clock.advance(0.1)
 
-    clock.advance(60)
+    clock.advance(50.5)  # t = 60.5: the allowed call left the window at t = 60
 
-    assert limiter.check("a") == 0.0
+    assert limiter.check("a") == 0.0  # if refusals had counted, the window would run to about t = 70
 
 
 def test_memory_is_bounded_by_forgetting_the_least_recently_seen_client():
@@ -80,6 +80,36 @@ def test_memory_is_bounded_by_forgetting_the_least_recently_seen_client():
         limiter.check(("login", f"10.0.{number // 256}.{number % 256}"))
 
     assert limiter.tracked_keys() == 100
+
+
+def test_the_total_number_of_remembered_calls_is_bounded_whatever_the_allowance():
+    limiter = SlidingWindowLimiter(1000, 60, max_keys=10_000, max_events=5_000, clock=Clock())
+
+    for client in range(50):  # 50 clients each using their full allowance of 1000 calls
+        for _ in range(1000):
+            limiter.check(("login", f"10.0.0.{client}"))
+
+    assert limiter._total <= 5_000
+    assert limiter._total == sum(len(v) for v in limiter._events.values())  # the count stays honest
+
+
+def test_timestamps_stay_in_time_order_when_threads_call_at_once():
+    import itertools
+    import threading
+
+    counter = itertools.count()
+    limiter = SlidingWindowLimiter(100_000, 1e9, clock=lambda: float(next(counter)))
+
+    def hammer():
+        for _ in range(500):
+            limiter.check("a")
+
+    threads = [threading.Thread(target=hammer) for _ in range(8)]
+    [th.start() for th in threads]
+    [th.join() for th in threads]
+
+    stamps = list(limiter._events["a"])
+    assert stamps == sorted(stamps) and len(stamps) == 4000
 
 
 @pytest.mark.parametrize("args", [(0, 60), (5, 0), (5, -1)])
@@ -119,9 +149,10 @@ def bad_login(client):
 
 
 def test_the_call_after_the_allowance_is_refused_with_429_and_retry_after(tmp_path):
-    _, _, client, _ = build(tmp_path, attempts=3)
+    _, _, client, clock = build(tmp_path, attempts=3)
 
     statuses = [bad_login(client).status_code for _ in range(3)]
+    clock.advance(10)
     refused = bad_login(client)
 
     assert statuses == [401, 401, 401]
@@ -129,7 +160,7 @@ def test_the_call_after_the_allowance_is_refused_with_429_and_retry_after(tmp_pa
     assert refused.json() == {"error": {
         "code": "rate_limited", "message": "Too many attempts. Please wait a moment and try again.",
         "details": {}}}
-    assert int(refused.headers["retry-after"]) >= 1
+    assert refused.headers["retry-after"] == "50"  # the window is 60 s and 10 s have passed
     assert "no-store" in refused.headers["cache-control"]
 
 

@@ -47,7 +47,7 @@ BTLA_AUTH_MODE           off         ``off``: no accounts, exactly the behaviour
                                      analyses. ``required`` needs a database (BTLA_DB_PATH)
 BTLA_REGISTRATION        closed      ``closed``: only an administrator creates accounts.
                                      ``open``: anyone who can reach the API may register
-                                     (as a plain user; there is no rate limit)
+                                     (as a plain user; limited only by the per-address rate limit below)
 BTLA_SESSION_TTL_SECONDS 28800       How long a login session lasts (300 to 30 days)
 BTLA_RESET_TTL_SECONDS   1800        How long a password-reset code works (60 to 86400)
 BTLA_LOGIN_MAX_FAILURES  5           Wrong passwords before an account is locked (3 to 100)

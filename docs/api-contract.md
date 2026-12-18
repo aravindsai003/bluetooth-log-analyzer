@@ -581,11 +581,14 @@ gets `429 rate_limited` with a `Retry-After` header (whole seconds, readable fro
 origin), and its body is never read. Other endpoints, `GET`s and the CORS preflight are not
 limited, and a signed-in user is never locked out of the app by it. This is a **basic
 safeguard, not a complete defence**: the counts live **in memory per server process** (a
-restart or several processes each start fresh); the client address is the **TCP peer**,
-and `X-Forwarded-For` is **deliberately ignored** because anyone can forge it, so behind a
-reverse proxy all clients share the proxy's address and one allowance (limit at the proxy
-instead); and at most 10,000 client addresses are remembered, so a flood of fresh addresses
-can make the limiter forget an older one. When a limit is hit the server logs one line per
+restart or several processes each start fresh); the client address is the **TCP peer**
+as the server reports it. `python -m src.web` starts uvicorn with proxy headers **off**, so
+`X-Forwarded-For` is ignored (anyone can forge it) and behind a reverse proxy all clients
+share the proxy's address and one allowance: limit at the proxy instead. If you start
+`uvicorn` yourself with `--proxy-headers` and `FORWARDED_ALLOW_IPS`, the limiter uses the
+address uvicorn reports, so list only proxies you control; and at most 10,000 client
+addresses and 200,000 recorded calls are remembered, so a flood of fresh addresses (or very
+large allowances) can make the limiter forget an older client's count. When a limit is hit the server logs one line per
 group per minute, naming the group only, never the address or any credential.
 
 **Sign-in failures are all the same.** An unknown email, a wrong password, a disabled
