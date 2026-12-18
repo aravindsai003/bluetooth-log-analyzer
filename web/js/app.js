@@ -16,6 +16,7 @@ import { renderResults } from './results.js';
 import { accountsRequired, currentUser, endSession, getAuthSettings, onSessionChange, resetAuthSettings, setAuthSettings, updateUser } from './session.js';
 import { forgetLast, refreshLimits, resetFilters, restoreLast, state, subscribe } from './state.js';
 import { initTheme, onThemeChange } from './theme.js';
+import { themeControl } from './components/theme-control.js';
 import { renderUpload } from './upload.js';
 import { button, clear, describeError, h, originBadge, stateBox } from './ui.js';
 
@@ -224,6 +225,9 @@ function openSettings() {
     value: cfg.rawApiBase,
   });
   const result = h('p', { id: 'cfg-result', class: 'small', role: 'status' });
+  // Theme choice: applies at once and is not part of Save. Release its subscription when the dialog closes.
+  const theme = themeControl();
+  dialog.addEventListener('close', theme.destroy, { once: true });
   // Shown only while the typed address is a server other than this computer.
   const approveBox = h('input', { type: 'checkbox', id: 'cfg-approve', checked: parseApiBase(cfg.rawApiBase, location.origin).origin === approvedRemoteOrigin() });
   const approveRow = h('label', { class: 'check notice notice-privacy', id: 'cfg-approve-row', hidden: true }, approveBox, h('span', { id: 'cfg-approve-text' }));
@@ -273,6 +277,7 @@ function openSettings() {
 
   body.append(
     overridden ? h('p', { class: 'notice', text: 'The page URL contains ?mode= or ?api=, which overrides these settings until you remove it.' }) : null,
+    theme.element,
     h('label', { for: 'cfg-mode', text: 'Data source' }),
     mode,
     h('label', { for: 'cfg-base', text: 'API base URL' }),
