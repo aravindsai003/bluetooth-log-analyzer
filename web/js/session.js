@@ -75,6 +75,16 @@ export function startSession({ token, expiresAt, user }, apiOrigin) {
   emit('signed-in');
 }
 
+/** Replace the stored user (the backend is the authority on the role). Returns true when something changed. */
+export function updateUser(user) {
+  restore();
+  if (!session || !validUser(user)) return false;
+  const changed = session.user.role !== user.role || session.user.email !== user.email || session.user.userId !== user.userId;
+  session = { ...session, user: { userId: user.userId, email: user.email, role: user.role } };
+  persist();
+  return changed;
+}
+
 /** reason: 'signed-out' | 'expired' | 'settings'. Safe to call when already signed out. */
 export function endSession(reason = 'signed-out') {
   restore();

@@ -165,7 +165,7 @@ export function renderRegister(container) {
     onSubmit: async (v) => {
       await register(v.email.trim(), v.password);
       clear(container);
-      appendNodes(container, h('h1', { class: 'view-title', text: 'Create an account' }), h('div', { class: 'state-box state-success', id: 'register-success', role: 'status', tabindex: '-1' }, h('h3', { text: 'Account created' }), h('p', { text: 'You can sign in now.' }), h('div', { class: 'state-actions' }, h('a', { class: 'btn btn-primary', href: '#/login', text: 'Sign in' }))));
+      appendNodes(container, h('h1', { class: 'view-title', text: 'Create an account' }), h('div', { class: 'state-box state-success', id: 'register-success', role: 'status', tabindex: '-1' }, h('h3', { 'aria-level': '2', text: 'Account created' }), h('p', { text: 'You can sign in now.' }), h('div', { class: 'state-actions' }, h('a', { class: 'btn btn-primary', href: '#/login', text: 'Sign in' }))));
       container.querySelector('#register-success').focus();
     },
   });
@@ -198,7 +198,7 @@ export function renderReset(container) {
       onSubmit: async (v) => {
         await confirmPasswordReset(v.token.trim(), v.password);
         clear(host);
-        appendNodes(host, h('div', { class: 'state-box state-success', id: 'reset-success', role: 'status', tabindex: '-1' }, h('h3', { text: 'Password changed' }), h('p', { text: 'Sign in with your new password.' }), h('div', { class: 'state-actions' }, h('a', { class: 'btn btn-primary', href: '#/login', text: 'Sign in' }))));
+        appendNodes(host, h('div', { class: 'state-box state-success', id: 'reset-success', role: 'status', tabindex: '-1' }, h('h3', { 'aria-level': '2', text: 'Password changed' }), h('p', { text: 'Sign in with your new password.' }), h('div', { class: 'state-actions' }, h('a', { class: 'btn btn-primary', href: '#/login', text: 'Sign in' }))));
         host.querySelector('#reset-success').focus();
       },
     }));

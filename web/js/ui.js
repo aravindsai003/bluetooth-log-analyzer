@@ -49,7 +49,7 @@ export function stateBox({ kind = 'empty', title, text, detail, actions = [] }) 
     'div',
     { class: `state-box state-${kind}`, role: kind === 'error' ? 'alert' : 'status' },
     kind === 'loading' ? h('div', { class: 'spinner', 'aria-hidden': 'true' }) : null,
-    title ? h('h3', { text: title }) : null,
+    title ? h('h3', { 'aria-level': '2', text: title }) : null,
     text ? h('p', { text }) : null,
     detail ? h('p', { class: 'state-detail', text: detail }) : null,
     actions.length ? h('div', { class: 'state-actions' }, actions) : null,

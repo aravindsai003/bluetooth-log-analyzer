@@ -4,7 +4,7 @@
 // add one entry to ROUTES below. Nothing else needs to change.
 
 import { renderAdmin } from './admin.js';
-import { getAuthConfig } from './api.js';
+import { getAuthConfig, me } from './api.js';
 import { renderAccount, renderLogin, renderRegister, renderReset, setSignInNotice, signOut } from './auth.js';
 import { destroyCharts, renderCharts } from './charts.js';
 import { approvedRemoteOrigin, getConfig, parseApiBase, setConfig } from './config.js';
@@ -13,7 +13,7 @@ import { renderDiagnostics } from './diagnostics.js';
 import { renderHistory } from './history.js';
 import { renderReports } from './reports.js';
 import { renderResults } from './results.js';
-import { currentUser, endSession, getAuthSettings, onSessionChange, resetAuthSettings, setAuthSettings } from './session.js';
+import { currentUser, endSession, getAuthSettings, onSessionChange, resetAuthSettings, setAuthSettings, updateUser } from './session.js';
 import { forgetLast, refreshLimits, resetFilters, restoreLast, state, subscribe } from './state.js';
 import { renderUpload } from './upload.js';
 import { button, clear, describeError, h, originBadge, stateBox } from './ui.js';
@@ -170,6 +170,15 @@ async function loadAuthSettings() {
     resetAuthSettings(); // unknown: behave as without accounts; the analyzer pages show their own errors
   }
   if (!accountsRequired()) endSession('settings'); // a stored sign-in means nothing without accounts
+  else if (currentUser()) {
+    // A stored sign-in may be stale: ask the backend who this is now (its role may have changed).
+    // A 401 ends the session inside request(); any other failure keeps what we have.
+    try {
+      updateUser(await me());
+    } catch {
+      /* keep the stored user; the next call will say if the token is no good */
+    }
+  }
   authReady = true;
 }
 
