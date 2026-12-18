@@ -137,9 +137,12 @@ test('the light theme overrides every colour token the dark theme defines', () =
 test('every var(--token) used by the stylesheets is defined in tokens.css', () => {
   const defined = new Set(base.keys());
   const undefinedRefs = [];
-  for (const file of ['style.css', 'a11y.css', 'fonts.css']) {
-    for (const m of stripComments(read(file)).matchAll(/var\(\s*(--[\w-]+)\s*(,[^)]*)?\)/g)) {
-      if (!defined.has(m[1]) && !m[2]) undefinedRefs.push(`${file}: ${m[1]}`);
+  for (const file of ['style.css', 'a11y.css', 'fonts.css', 'icons.css', 'components.css', 'kit/kit.css']) {
+    const css = stripComments(read(file));
+    // A file may also declare private custom properties for itself (icons.css sets --icon per selector).
+    const local = new Set([...css.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
+    for (const m of css.matchAll(/var\(\s*(--[\w-]+)\s*(,[^)]*)?\)/g)) {
+      if (!defined.has(m[1]) && !local.has(m[1]) && !m[2]) undefinedRefs.push(`${file}: ${m[1]}`);
     }
   }
   assert.deepEqual([...new Set(undefinedRefs)], []);

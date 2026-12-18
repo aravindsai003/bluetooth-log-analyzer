@@ -1,0 +1,60 @@
+/* BTLA components.  Owner: ATLAS.  Reference: css/README.md and css/kit/index.html (live examples in all themes)
+
+   Presentational building blocks for the Settings control, the future sign-in pages and the future admin area.
+   Nothing in the current pages uses them yet, so importing this file changes no existing screen.  Colour, spacing and
+   radius come from tokens only.  Imported by style.css. */
+
+/* ---- Form field: label, control, help, error ------------------------------------------------ */
+.field { display: grid; gap: .35rem; margin: 0 0 1rem; }
+.field-label { font-size: .85rem; font-weight: 500; color: var(--text); }
+.field-help { margin: 0; font-size: .8rem; color: var(--text-dim); }
+.field-error { margin: 0; font-size: .8rem; color: var(--error); }
+/* An error is never colour alone: the message text is always present and the field carries aria-invalid. */
+.field.has-error .input, .input[aria-invalid="true"] { border-color: var(--error); }
+.field-error::before { content: "Error: "; font-weight: 600; }
+
+/* Password (or any input) with a trailing button, e.g. "Show" */
+.input-group { display: flex; align-items: stretch; }
+.input-group .input { flex: 1; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.input-group .btn { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; }
+
+/* ---- Segmented choice (native radios; used by the theme control) ---------------------------- */
+.segmented { display: inline-flex; border: 1px solid var(--border-control); border-radius: var(--radius-md); overflow: hidden; background: var(--input-bg); }
+.segmented-option { position: relative; margin: 0; cursor: pointer; }
+.segmented-option + .segmented-option { border-left: 1px solid var(--border-control); }
+.segmented-option input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.segmented-option span { display: block; padding: .4rem .95rem; color: var(--text-dim); transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard); }
+.segmented-option:hover span { background: var(--surface-3); color: var(--text); }
+.segmented-option input:checked + span { background: var(--accent); color: var(--accent-contrast); font-weight: 600; }
+/* The visible "box" is the span: focus is drawn on it, not on the invisible input. */
+.segmented-option input:focus-visible + span { outline: 2px solid var(--focus-ring); outline-offset: -3px; }
+/* Selected is also shown by a check mark, not by colour alone. */
+.segmented-option input:checked + span::before { content: "\2713\00a0"; content: "\2713\00a0" / ""; }
+dialog .segmented-option { margin: 0; }
+dialog label.segmented-option { display: block; color: inherit; font-size: inherit; }
+
+/* ---- One-time code: six single-character cells ------------------------------------------------ */
+.otp { display: flex; gap: .5rem; }
+.otp .input { width: 2.75rem; height: 3.25rem; padding: 0; text-align: center; font-family: var(--font-mono); font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+
+/* ---- Authentication shell (design foundation: no sign-in behaviour exists yet) ----------------- */
+body[data-shell="auth"] .sidebar, body[data-shell="auth"] .topbar { display: none; }
+.auth-shell { min-height: 100vh; display: grid; place-items: center; padding: 1.5rem; background: var(--bg); }
+.auth-card { width: min(400px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl); padding: 2rem 1.75rem; box-shadow: var(--shadow-pop); }
+.auth-brand { display: flex; align-items: center; gap: .65rem; justify-content: center; margin-bottom: 1.25rem; font-weight: 600; }
+.auth-title { font-size: 1.5rem; text-align: center; margin: 0 0 .35rem; }
+.auth-sub { text-align: center; color: var(--text-dim); margin: 0 0 1.5rem; }
+.auth-card .btn-primary, .auth-card .input { width: 100%; }
+.auth-card .btn { justify-content: center; }
+.auth-links { display: flex; justify-content: space-between; gap: 1rem; font-size: .85rem; margin-top: 1rem; }
+
+/* ---- Admin area tag (design foundation: no admin behaviour exists yet) ------------------------- */
+.admin-tag { display: inline-block; padding: .05rem .45rem; border-radius: var(--radius-sm); font-size: .68rem; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--accent-contrast); background: var(--accent); }
+
+/* ---- Loading skeleton and toast --------------------------------------------------------------- */
+.skeleton { display: block; height: 1em; border-radius: var(--radius-sm); background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2)); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; background: var(--surface-2); } }
+
+.toast { display: flex; gap: .75rem; align-items: center; padding: .65rem .9rem; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); z-index: var(--z-toast); }
+.toast-title { font-weight: 600; }
