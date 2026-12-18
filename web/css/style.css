@@ -85,6 +85,7 @@ main:focus { outline: none; }
 .upload-actions { justify-content: space-between; }
 
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .75rem; margin-bottom: 1rem; }
+@media (max-width: 480px) { .stat-grid > .stat-card:last-child:nth-child(odd) { grid-column: 1 / -1; } }
 .stat-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: .9rem 1rem; border-top: 2px solid var(--border); }
 .stat-card.tone-error { border-top-color: var(--error); }
 .stat-card.tone-warning { border-top-color: var(--warning); }
@@ -104,7 +105,7 @@ main:focus { outline: none; }
 .issue-title { font-weight: 550; }
 
 /* Badges */
-.badge { display: inline-block; padding: .1rem .5rem; border-radius: 999px; font-size: .72rem; font-weight: 650; letter-spacing: .03em; border: 1px solid transparent; }
+.badge { display: inline-block; padding: .1rem .5rem; border-radius: 999px; font-size: .75rem; font-weight: 650; letter-spacing: .03em; border: 1px solid transparent; white-space: nowrap; }
 .sev-error { background: color-mix(in srgb, var(--error) 15%, transparent); color: var(--error); border-color: color-mix(in srgb, var(--error) 40%, transparent); }
 .sev-warning { background: color-mix(in srgb, var(--warning) 15%, transparent); color: var(--warning); border-color: color-mix(in srgb, var(--warning) 40%, transparent); }
 .sev-info { background: color-mix(in srgb, var(--info) 15%, transparent); color: var(--info); border-color: color-mix(in srgb, var(--info) 40%, transparent); }
@@ -128,7 +129,8 @@ main:focus { outline: none; }
 .input { font: inherit; background: var(--input-bg); color: var(--text); border: 1px solid var(--border-control); border-radius: 6px; padding: .45rem .6rem; min-width: 0; }
 .input:disabled { opacity: .5; }
 .input:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
-.check { display: inline-flex; gap: .5rem; align-items: center; cursor: pointer; }
+.check { display: inline-flex; gap: .5rem; align-items: center; cursor: pointer; min-height: 24px; }
+.check input[type="checkbox"] { width: 1.15rem; height: 1.15rem; flex: none; accent-color: var(--accent); }
 
 /* Notices and states */
 .notice { background: color-mix(in srgb, var(--accent) 10%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); border-radius: var(--radius); padding: .6rem .85rem; margin-bottom: 1rem; font-size: .9rem; }
@@ -171,7 +173,7 @@ main:focus { outline: none; }
 /* Severity gutter on log rows. The badge in the row carries the severity as text; the gutter is a scanning aid. */
 .table tbody tr.row-error td:first-child { box-shadow: inset 3px 0 0 var(--error); }
 .table tbody tr.row-warning td:first-child { box-shadow: inset 3px 0 0 var(--warning); }
-.th-btn { font: inherit; background: none; border: 0; color: inherit; cursor: pointer; padding: 0; }
+.th-btn { font: inherit; background: none; border: 0; color: inherit; cursor: pointer; padding: .15rem 0; min-height: 24px; display: inline-flex; align-items: center; gap: .25rem; }
 .th-btn:hover { color: var(--text); }
 td.msg { overflow-wrap: anywhere; min-width: 16rem; font-family: var(--font-mono); font-size: .82rem; line-height: 1.5; }
 .show-more { margin: .75rem; }
@@ -243,6 +245,7 @@ dialog .input { width: 100%; }
 .history-file { min-width: 9rem; max-width: 22rem; overflow-wrap: anywhere; }
 .history-actions { min-width: 15rem; }
 .row-actions, .confirm-row { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+@media (min-width: 1100px) { .history-table .row-actions { flex-wrap: nowrap; } .history-table td.history-actions { white-space: nowrap; } }
 .confirm-text { font-size: .85rem; color: var(--text); }
 .pager { display: flex; gap: .75rem; align-items: center; justify-content: center; margin: 1rem 0; }
 
