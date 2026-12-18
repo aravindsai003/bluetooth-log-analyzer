@@ -17,24 +17,26 @@ MAX_SESSIONS_PER_USER = 10
 MAX_OUTSTANDING_RESETS = 3  # so overlapping requests cannot cancel each other's emailed code
 EVENT_RETENTION_DAYS = 90
 
-_USER_COLUMNS = (
-    "user_id, email, password_hash, role, is_active, created_at, password_changed_at, "
-    "last_login_at, failed_logins, locked_until_ms"
+# Fixed SQL texts, written out in full (nothing from a request is ever placed into them; values
+# are bound parameters). The column order must match ``_user`` below.
+_SQL_USER_BY_EMAIL = (
+    "SELECT user_id, email, password_hash, role, is_active, created_at, password_changed_at, "
+    "last_login_at, failed_logins, locked_until_ms FROM users WHERE email = ?"
 )
-
-
-_U_COLUMNS = ", ".join("u." + c.strip() for c in _USER_COLUMNS.split(","))
-
-# Fixed SQL texts (nothing from a request is ever placed into them; values are bound parameters).
-_SQL_USER_BY_EMAIL = f"SELECT {_USER_COLUMNS} FROM users WHERE email = ?"
-_SQL_USER_BY_ID = f"SELECT {_USER_COLUMNS} FROM users WHERE user_id = ?"
+_SQL_USER_BY_ID = (
+    "SELECT user_id, email, password_hash, role, is_active, created_at, password_changed_at, "
+    "last_login_at, failed_logins, locked_until_ms FROM users WHERE user_id = ?"
+)
 _SQL_LIST_USERS = (
-    "SELECT " + _U_COLUMNS + ", "
+    "SELECT u.user_id, u.email, u.password_hash, u.role, u.is_active, u.created_at, "
+    "u.password_changed_at, u.last_login_at, u.failed_logins, u.locked_until_ms, "
     "(SELECT COUNT(*) FROM analyses a WHERE a.owner_id = u.user_id AND a.saved_at_ms > ?) "
     "FROM users u ORDER BY u.created_at ASC, u.user_id ASC LIMIT ? OFFSET ?"
 )
 _SQL_USER_FOR_SESSION = (
-    "SELECT " + _U_COLUMNS + " FROM sessions s JOIN users u ON u.user_id = s.user_id "
+    "SELECT u.user_id, u.email, u.password_hash, u.role, u.is_active, u.created_at, "
+    "u.password_changed_at, u.last_login_at, u.failed_logins, u.locked_until_ms "
+    "FROM sessions s JOIN users u ON u.user_id = s.user_id "
     "WHERE s.token_hash = ? AND s.expires_at_ms > ? AND u.is_active = 1"
 )
 
