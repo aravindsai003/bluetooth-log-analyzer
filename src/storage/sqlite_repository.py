@@ -208,22 +208,13 @@ class SqliteAnalysisRepository:
 
         def read(conn: sqlite3.Connection) -> ResultPage:
             conn.execute("BEGIN")  # one snapshot for the count and the rows
-            where = "saved_at_ms > ?"
-            scope: tuple = (cutoff,)
-            if owner_id is not None:
-                where += " AND owner_id = ?"
-                scope += (owner_id,)
+            if owner_id is None:
+                count_sql, list_sql, scope = _SQL_COUNT_ALL, _SQL_LIST_ALL, (cutoff,)
+            else:
+                count_sql, list_sql, scope = _SQL_COUNT_OWNED, _SQL_LIST_OWNED, (cutoff, owner_id)
             try:
-                total = conn.execute(
-                    f"SELECT COUNT(*) FROM analyses WHERE {where}", scope
-                ).fetchone()[0]
-                rows = conn.execute(
-                    "SELECT analysis_id, saved_at_ms, created_at, source_name, redacted, "
-                    "total_entries, error_count, warning_count, info_count, finding_count, "
-                    f"report_filename FROM analyses WHERE {where} "
-                    "ORDER BY saved_at_ms DESC, analysis_id DESC LIMIT ? OFFSET ?",
-                    scope + (limit, offset),
-                ).fetchall()
+                total = conn.execute(count_sql, scope).fetchone()[0]
+                rows = conn.execute(list_sql, scope + (limit, offset)).fetchall()
             finally:
                 conn.execute("COMMIT")
             items = [
@@ -379,19 +370,40 @@ class SqliteAnalysisRepository:
     def _evict_surplus(self, conn: sqlite3.Connection, owner_id: Optional[str] = None) -> None:
         """Drop the oldest rows beyond ``max_items`` (of one user's, when ``owner_id`` is given)."""
         if owner_id is None:
-            where, scope = "1 = 1", ()
+            count_sql, oldest_sql, scope = _SQL_EVICT_COUNT_ALL, _SQL_EVICT_OLDEST_ALL, ()
         else:
-            where, scope = "owner_id = ?", (owner_id,)
-        total = conn.execute(f"SELECT COUNT(*) FROM analyses WHERE {where}", scope).fetchone()[0]
+            count_sql, oldest_sql, scope = (
+                _SQL_EVICT_COUNT_OWNED, _SQL_EVICT_OLDEST_OWNED, (owner_id,))
+        total = conn.execute(count_sql, scope).fetchone()[0]
         surplus = total - self._max_items
         if surplus <= 0:
             return
-        oldest: List[tuple] = conn.execute(
-            f"SELECT analysis_id FROM analyses WHERE {where} "
-            "ORDER BY saved_at_ms ASC, analysis_id ASC LIMIT ?",
-            scope + (surplus,),
-        ).fetchall()
+        oldest: List[tuple] = conn.execute(oldest_sql, scope + (surplus,)).fetchall()
         conn.executemany("DELETE FROM analyses WHERE analysis_id = ?", oldest)
+
+
+# Fixed SQL texts. Nothing from a request is ever placed into them: values travel only as bound
+# parameters, and the "which user's rows" choice is made by picking one of these constants.
+_LIST_COLUMNS = (
+    "analysis_id, saved_at_ms, created_at, source_name, redacted, total_entries, error_count, "
+    "warning_count, info_count, finding_count, report_filename"
+)
+_SQL_COUNT_ALL = "SELECT COUNT(*) FROM analyses WHERE saved_at_ms > ?"
+_SQL_COUNT_OWNED = "SELECT COUNT(*) FROM analyses WHERE saved_at_ms > ? AND owner_id = ?"
+_SQL_LIST_ALL = (
+    "SELECT " + _LIST_COLUMNS + " FROM analyses WHERE saved_at_ms > ? "
+    "ORDER BY saved_at_ms DESC, analysis_id DESC LIMIT ? OFFSET ?"
+)
+_SQL_LIST_OWNED = (
+    "SELECT " + _LIST_COLUMNS + " FROM analyses WHERE saved_at_ms > ? AND owner_id = ? "
+    "ORDER BY saved_at_ms DESC, analysis_id DESC LIMIT ? OFFSET ?"
+)
+_SQL_EVICT_COUNT_ALL = "SELECT COUNT(*) FROM analyses"
+_SQL_EVICT_COUNT_OWNED = "SELECT COUNT(*) FROM analyses WHERE owner_id = ?"
+_SQL_EVICT_OLDEST_ALL = "SELECT analysis_id FROM analyses ORDER BY saved_at_ms ASC, analysis_id ASC LIMIT ?"
+_SQL_EVICT_OLDEST_OWNED = (
+    "SELECT analysis_id FROM analyses WHERE owner_id = ? ORDER BY saved_at_ms ASC, analysis_id ASC LIMIT ?"
+)
 
 
 def _record_from_row(analysis_id: str, row: tuple) -> Optional[AnalysisRecord]:

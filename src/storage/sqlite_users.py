@@ -23,6 +23,22 @@ _USER_COLUMNS = (
 )
 
 
+_U_COLUMNS = ", ".join("u." + c.strip() for c in _USER_COLUMNS.split(","))
+
+# Fixed SQL texts (nothing from a request is ever placed into them; values are bound parameters).
+_SQL_USER_BY_EMAIL = f"SELECT {_USER_COLUMNS} FROM users WHERE email = ?"
+_SQL_USER_BY_ID = f"SELECT {_USER_COLUMNS} FROM users WHERE user_id = ?"
+_SQL_LIST_USERS = (
+    "SELECT " + _U_COLUMNS + ", "
+    "(SELECT COUNT(*) FROM analyses a WHERE a.owner_id = u.user_id AND a.saved_at_ms > ?) "
+    "FROM users u ORDER BY u.created_at ASC, u.user_id ASC LIMIT ? OFFSET ?"
+)
+_SQL_USER_FOR_SESSION = (
+    "SELECT " + _U_COLUMNS + " FROM sessions s JOIN users u ON u.user_id = s.user_id "
+    "WHERE s.token_hash = ? AND s.expires_at_ms > ? AND u.is_active = 1"
+)
+
+
 def _user(row: Optional[tuple]) -> Optional[User]:
     if row is None:
         return None
@@ -31,8 +47,7 @@ def _user(row: Optional[tuple]) -> Optional[User]:
 
 def _read_user(conn: sqlite3.Connection, user_id: str) -> User:
     """Read an account inside the caller's transaction (it must exist there)."""
-    user = _user(conn.execute(
-        f"SELECT {_USER_COLUMNS} FROM users WHERE user_id = ?", (user_id,)).fetchone())
+    user = _user(conn.execute(_SQL_USER_BY_ID, (user_id,)).fetchone())
     if user is None:
         raise UserNotFound("no such account")
     return user
@@ -58,12 +73,12 @@ class SqliteUserRepository:
         return self._db.run("create the account", work)
 
     def get_by_email(self, email: str) -> Optional[User]:
-        return self._db.run("read the account", lambda conn: _user(conn.execute(
-            f"SELECT {_USER_COLUMNS} FROM users WHERE email = ?", (email,)).fetchone()))
+        return self._db.run("read the account", lambda conn: _user(
+            conn.execute(_SQL_USER_BY_EMAIL, (email,)).fetchone()))
 
     def get_by_id(self, user_id: str) -> Optional[User]:
-        return self._db.run("read the account", lambda conn: _user(conn.execute(
-            f"SELECT {_USER_COLUMNS} FROM users WHERE user_id = ?", (user_id,)).fetchone()))
+        return self._db.run("read the account", lambda conn: _user(
+            conn.execute(_SQL_USER_BY_ID, (user_id,)).fetchone()))
 
     def list_users(self, limit: int, offset: int) -> Tuple[List[Tuple[User, int]], int]:
         """One page of accounts (oldest first) with how many analyses each has stored."""
@@ -73,13 +88,7 @@ class SqliteUserRepository:
             conn.execute("BEGIN")  # one snapshot for the total and the page
             try:
                 total = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-                rows = conn.execute(
-                    "SELECT " + ", ".join("u." + c.strip() for c in _USER_COLUMNS.split(",")) + ", "
-                    "(SELECT COUNT(*) FROM analyses a WHERE a.owner_id = u.user_id "
-                    "AND a.saved_at_ms > ?) "
-                    "FROM users u ORDER BY u.created_at ASC, u.user_id ASC LIMIT ? OFFSET ?",
-                    (cutoff, limit, offset),
-                ).fetchall()
+                rows = conn.execute(_SQL_LIST_USERS, (cutoff, limit, offset)).fetchall()
             finally:
                 conn.execute("COMMIT")
             return [(_user(r[:10]), r[10]) for r in rows], total
@@ -227,11 +236,8 @@ class SqliteUserRepository:
 
     def user_for_session(self, token_hash: str, now_ms: int) -> Optional[User]:
         """The active user a live session belongs to, or None (unknown, expired, user disabled)."""
-        return self._db.run("check the session", lambda conn: _user(conn.execute(
-            "SELECT " + ", ".join("u." + c.strip() for c in _USER_COLUMNS.split(",")) +
-            " FROM sessions s JOIN users u ON u.user_id = s.user_id "
-            "WHERE s.token_hash = ? AND s.expires_at_ms > ? AND u.is_active = 1",
-            (token_hash, now_ms)).fetchone()))
+        return self._db.run("check the session", lambda conn: _user(
+            conn.execute(_SQL_USER_FOR_SESSION, (token_hash, now_ms)).fetchone()))
 
     def delete_session(self, token_hash: str) -> None:
         self._db.run("end the session", lambda conn: conn.execute(
