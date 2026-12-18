@@ -172,7 +172,7 @@ export function renderUpload(container) {
       h(
         'div',
         { class: 'state-box state-success', role: 'status', id: 'upload-success', tabindex: '-1' },
-        h('h3', { text: 'Analysis complete' }),
+        h('h3', { 'aria-level': '2', text: 'Analysis complete' }),
         originBadge(local.origin),
         h(
           'div',

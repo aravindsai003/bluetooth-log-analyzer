@@ -203,3 +203,29 @@ Because of the Content-Security-Policy (`style-src 'self'`) styles live in `.css
 - History mock mode lists the bundled samples only; their `expires_at` is empty because the recordings have none, and a mock "delete" only hides a sample until the page is reloaded.
 - Deleting from History needs the backend's CORS settings to allow `DELETE` when the app is served from another origin (not needed with `python -m src.web`, which serves both from one origin).
 - No authentication (none in the backend v1.0 either).
+
+## Accounts (optional)
+
+Used only in **Live** mode, and only when the backend reports `auth_mode: "required"` in
+`GET /api/auth/config` (contract section 3.7, `BTLA_AUTH_MODE=required`). With accounts off (the
+default, or an older backend that answers 404) nothing changes. Mock mode never shows sign-in
+screens and nothing about accounts is simulated.
+
+| Page | Route | Who |
+|---|---|---|
+| Sign in | `#/login` | signed out |
+| Create account | `#/register` | signed out, only if the backend says `registration: "open"` |
+| Reset password | `#/reset` | signed out; shows a form only if `password_reset_available` is true (this project ships no email provider) |
+| Account (change password, sign out) | `#/account` | signed in |
+| Administration (usage counts, create/disable/promote/delete accounts) | `#/admin` | administrators |
+
+- The session token is kept in memory and `sessionStorage` (gone when the tab closes), never in
+  `localStorage`, a URL or a log, and is sent (`Authorization: Bearer`) only to the API origin that
+  issued it and never to the public endpoints. Changing the API address in Settings signs you out.
+- A `401 unauthorized` from any call ends the session and returns to the sign-in page with a notice.
+- Hiding a page is a convenience; the backend enforces roles (`403 forbidden`, `admin_required`).
+- `js/session.js` (session, settings), `js/auth.js` (screens), `js/admin.js`, account calls in `js/api.js`;
+  styles in `css/auth.css` (theme variables only).
+- Tests: `tests/unit/auth.test.mjs`; browser group `LIVE-AUTH` runs against a real backend started
+  with accounts on. Run it with `BTLA_AUTH_REPO=<checkout that has src/auth>`; without it the group
+  is reported as NOT RUN.

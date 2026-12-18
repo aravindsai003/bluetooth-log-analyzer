@@ -12,6 +12,7 @@
   <meta name="referrer" content="no-referrer">
   <title>Bluetooth Log Analyzer</title>
   <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/auth.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -28,12 +29,12 @@
 
     <div class="main-col">
       <header class="topbar">
-        <button type="button" class="btn btn-secondary menu-btn" id="menu-btn" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false">Menu</button>
+        <button type="button" class="btn btn-secondary menu-btn" id="menu-btn" aria-controls="sidebar" aria-expanded="false">Menu</button>
         <span id="current-label" class="current-label">No analysis loaded</span>
         <span id="status" class="status"></span>
         <button type="button" class="btn btn-secondary" id="settings-btn">Settings</button>
       </header>
-      <div id="mode-banner" class="mode-banner" role="note" hidden></div>
+      <div id="mode-banner" class="mode-banner" role="region" aria-label="Notices" hidden></div>
       <main id="main" tabindex="-1"></main>
     </div>
   </div>

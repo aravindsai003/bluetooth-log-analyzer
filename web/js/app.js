@@ -3,6 +3,9 @@
 // To add a dashboard section: create a module exporting render(container) and
 // add one entry to ROUTES below. Nothing else needs to change.
 
+import { renderAdmin } from './admin.js';
+import { getAuthConfig, me } from './api.js';
+import { renderAccount, renderLogin, renderRegister, renderReset, setSignInNotice, signOut } from './auth.js';
 import { destroyCharts, renderCharts } from './charts.js';
 import { approvedRemoteOrigin, getConfig, parseApiBase, setConfig } from './config.js';
 import { renderDashboard } from './dashboard.js';
@@ -10,32 +13,63 @@ import { renderDiagnostics } from './diagnostics.js';
 import { renderHistory } from './history.js';
 import { renderReports } from './reports.js';
 import { renderResults } from './results.js';
-import { refreshLimits, restoreLast, state, subscribe } from './state.js';
+import { currentUser, endSession, getAuthSettings, onSessionChange, resetAuthSettings, setAuthSettings, updateUser } from './session.js';
+import { forgetLast, refreshLimits, resetFilters, restoreLast, state, subscribe } from './state.js';
 import { renderUpload } from './upload.js';
-import { button, clear, describeError, h, originBadge } from './ui.js';
+import { button, clear, describeError, h, originBadge, stateBox } from './ui.js';
 
+// scope: 'data' = the analyzer pages, 'guest' = sign-in screens, 'user' = signed-in account page, 'admin' = administrators.
 const ROUTES = [
-  { id: 'dashboard', label: 'Dashboard', render: renderDashboard },
-  { id: 'upload', label: 'Upload log', render: renderUpload },
-  { id: 'history', label: 'History', render: renderHistory },
-  { id: 'results', label: 'Log entries', render: renderResults },
-  { id: 'diagnostics', label: 'Diagnostics', render: renderDiagnostics },
-  { id: 'charts', label: 'Statistics', render: renderCharts },
-  { id: 'reports', label: 'Reports', render: renderReports },
+  { id: 'dashboard', label: 'Dashboard', render: renderDashboard, scope: 'data' },
+  { id: 'upload', label: 'Upload log', render: renderUpload, scope: 'data' },
+  { id: 'history', label: 'History', render: renderHistory, scope: 'data' },
+  { id: 'results', label: 'Log entries', render: renderResults, scope: 'data' },
+  { id: 'diagnostics', label: 'Diagnostics', render: renderDiagnostics, scope: 'data' },
+  { id: 'charts', label: 'Statistics', render: renderCharts, scope: 'data' },
+  { id: 'reports', label: 'Reports', render: renderReports, scope: 'data' },
+  { id: 'login', label: 'Sign in', render: renderLogin, scope: 'guest' },
+  { id: 'register', label: 'Create account', render: renderRegister, scope: 'guest' },
+  { id: 'reset', label: 'Reset password', render: renderReset, scope: 'guest', hidden: true },
+  { id: 'account', label: 'Account', render: renderAccount, scope: 'user' },
+  { id: 'admin', label: 'Administration', render: renderAdmin, scope: 'admin' },
 ];
+
+// Accounts are used only in live mode when the backend says auth_mode is "required".
+let authReady = false; // false until GET /api/auth/config has been asked (or failed) for the current settings
+
+function accountsRequired() {
+  return getConfig().mode === 'live' && getAuthSettings().mode === 'required';
+}
+
+/** May the current visitor see this route? Without accounts only the analyzer pages exist. */
+function allowed(route) {
+  if (!accountsRequired()) return route.scope === 'data';
+  const user = currentUser();
+  if (!user) return route.scope === 'guest' && (route.id !== 'register' || getAuthSettings().registration === 'open');
+  return route.scope === 'data' || route.scope === 'user' || (route.scope === 'admin' && user.role === 'admin');
+}
+
+function homeRoute() {
+  return accountsRequired() && !currentUser() ? ROUTES.find((r) => r.id === 'login') : ROUTES[0];
+}
 
 const $ = (selector) => document.querySelector(selector);
 
 function currentRoute() {
   const id = location.hash.replace(/^#\/?/, '') || 'dashboard';
-  return ROUTES.find((r) => r.id === id) ?? ROUTES[0];
+  const wanted = ROUTES.find((r) => r.id === id);
+  if (wanted && (!authReady || allowed(wanted))) return wanted;
+  const fallback = homeRoute();
+  // Keep the address bar honest about what is shown, without adding a history entry.
+  if (authReady && location.hash !== `#/${fallback.id}`) history.replaceState(null, '', `#/${fallback.id}`);
+  return fallback;
 }
 
 function renderNav() {
   const nav = $('#nav');
   clear(nav);
   const active = currentRoute().id;
-  for (const route of ROUTES) {
+  for (const route of authReady ? ROUTES.filter((r) => allowed(r) && !r.hidden) : ROUTES.filter((r) => r.scope === 'data')) {
     nav.append(
       h('a', {
         href: `#/${route.id}`,
@@ -65,6 +99,12 @@ function renderView() {
   destroyCharts();
   renderNav();
   document.title = `${route.label} · Bluetooth Log Analyzer`;
+  if (!authReady && getConfig().mode === 'live') {
+    // Do not call the API before we know whether it wants a sign-in.
+    clear(main);
+    main.append(stateBox({ kind: 'loading', title: 'Checking the backend…' }));
+    return;
+  }
   route.render(main);
 }
 
@@ -111,19 +151,54 @@ function renderHeader(healthState = lastHealth) {
     banner.classList.remove('is-blocked');
   }
 
+  if (accountsRequired() && currentUser()) {
+    const user = currentUser();
+    status.append(
+      h('span', { class: 'user-chip', id: 'user-chip', title: user.email, text: user.email }),
+      h('button', { type: 'button', class: 'btn btn-secondary btn-sm', id: 'signout-header', text: 'Sign out', onClick: signOut }),
+    );
+  }
+
   const label = $('#current-label');
   label.textContent = state.current ? `Analysis: ${state.current.source}` : 'No analysis loaded';
+}
+
+async function loadAuthSettings() {
+  try {
+    setAuthSettings(await getAuthConfig());
+  } catch {
+    resetAuthSettings(); // unknown: behave as without accounts; the analyzer pages show their own errors
+  }
+  if (!accountsRequired()) endSession('settings'); // a stored sign-in means nothing without accounts
+  else if (currentUser()) {
+    // A stored sign-in may be stale: ask the backend who this is now (its role may have changed).
+    // A 401 ends the session inside request(); any other failure keeps what we have.
+    try {
+      updateUser(await me());
+    } catch {
+      /* keep the stored user; the next call will say if the token is no good */
+    }
+  }
+  authReady = true;
 }
 
 async function checkHealth() {
   if (getConfig().mode !== 'live') {
     await refreshLimits(); // mock mode reads the recorded health response
+    resetAuthSettings();
+    authReady = true;
     renderHeader('mock');
     return { ok: true };
   }
   renderHeader('checking');
   const outcome = await refreshLimits(); // GET /api/health: reachability and upload limits
+  if (outcome.ok) await loadAuthSettings();
+  else {
+    resetAuthSettings();
+    authReady = true;
+  }
   renderHeader(outcome.ok ? 'ok' : 'down');
+  renderView();
   return outcome;
 }
 
@@ -174,6 +249,8 @@ function openSettings() {
     }
     state.current = null;
     state.error = null;
+    endSession('settings'); // a sign-in belongs to one backend address
+    authReady = false;
     result.textContent = '';
     if (test) {
       result.textContent = 'Testing…';
@@ -252,6 +329,18 @@ function setupMobileNav() {
 function boot() {
   $('#settings-btn').addEventListener('click', openSettings);
   setupMobileNav();
+  onSessionChange((session, reason) => {
+    // Another person (or no one) is now using the page: nothing from the last session may stay on screen.
+    state.current = null;
+    state.error = null;
+    forgetLast();
+    resetFilters();
+    if (reason === 'expired') setSignInNotice('Your sign-in ended. Please sign in again.');
+    renderHeader();
+    if (reason === 'signed-in') return; // the sign-in form moves on to the dashboard itself
+    if (location.hash !== '#/login' && accountsRequired()) location.hash = '#/login';
+    else renderView();
+  });
   let shownRoute = currentRoute().id;
   window.addEventListener('hashchange', () => {
     renderView();
@@ -266,7 +355,10 @@ function boot() {
   });
 
   renderView();
-  checkHealth().then(() => restoreLast());
+  checkHealth().then(async () => {
+    if (!accountsRequired() || currentUser()) await restoreLast();
+    renderView();
+  });
   document.documentElement.dataset.ready = 'true';
 }
 
