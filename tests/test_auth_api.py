@@ -3,6 +3,7 @@ restart persistence, and that nothing secret ever appears in a response."""
 
 import dataclasses
 import json
+from pathlib import Path
 import sqlite3
 
 import pytest
@@ -555,3 +556,88 @@ def test_logs_never_contain_passwords_tokens_or_emails(env, caplog):
 
     for secret in (GOOD, "wrong password!", token, "alice@example.com"):
         assert secret not in caplog.text
+
+
+# --- review hardening ----------------------------------------------------------------------------
+
+def test_an_unauthenticated_upload_body_is_never_read(env):
+    """The gate must refuse before touching the request body, not merely before analysing it."""
+    import asyncio
+
+    app, _, _ = env
+    reads, sent = [], []
+
+    async def receive():
+        reads.append(1)
+        return {"type": "http.request", "body": b"x" * 100, "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+        "scheme": "http", "path": "/api/analyze", "raw_path": b"/api/analyze", "query_string": b"",
+        "headers": [(b"host", b"localhost"), (b"content-type", b"multipart/form-data; boundary=x"),
+                    (b"content-length", b"100")],
+        "client": ("127.0.0.1", 1), "server": ("localhost", 80),
+    }
+    asyncio.run(app(scope, receive, send))
+
+    assert sent[0]["status"] == 401
+    assert reads == []
+
+
+@pytest.mark.parametrize("method, path", [
+    ("POST", "/api/admin/users"), ("PATCH", "/api/admin/users/" + "0" * 32)])
+def test_a_non_admin_gets_403_even_with_a_malformed_admin_body(env, method, path):
+    _, _, client = env
+    token = login(client, "alice@example.com")
+
+    for kwargs in ({}, {"json": {"nonsense": 1}}, {"content": b"{not json", "headers": {
+            **auth(token), "Content-Type": "application/json"}}):
+        kwargs.setdefault("headers", auth(token))
+        response = client.request(method, path, **kwargs)
+        assert response.status_code == 403, kwargs
+        assert response.json()["error"]["details"] == {"reason": "admin_required"}
+
+
+def test_a_broken_session_store_is_a_server_error_not_a_401(env, monkeypatch):
+    app, service, _ = env
+    client = TestClient(app, base_url="http://localhost", raise_server_exceptions=False)
+    token = login(client, "alice@example.com")
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked: /secret/path")
+
+    monkeypatch.setattr(service._users, "user_for_session", broken)
+    response = client.get("/api/results", headers=auth(token))
+
+    assert response.status_code == 500 and error_code(response) == "internal_error"
+    assert "secret" not in response.text and "locked" not in response.text
+
+
+def test_unpaired_surrogates_in_json_are_a_client_error_not_a_crash(env):
+    app, _, _ = env
+    client = TestClient(app, base_url="http://localhost", raise_server_exceptions=False)
+    headers = {"Content-Type": "application/json"}
+
+    for body in (b'{"email": "alice@example.com", "password": "\\ud800abcdefghijkl"}',
+                 b'{"email": "a\\ud800@example.com", "password": "whatever long password"}'):
+        response = client.post("/api/auth/login", content=body, headers=headers)
+        assert response.status_code in (400, 401), response.text
+    token = login(client, "boss@example.com")
+    response = client.post("/api/admin/users", headers={**auth(token), **headers},
+                           content=b'{"email": "n@example.com", "password": "\\udc00abcdefghijkl"}')
+    assert response.status_code == 400 and error_code(response) == "invalid_request"
+
+
+def test_an_admin_can_promote_another_account_and_it_is_documented_that_way(env):
+    _, _, client = env
+    boss = login(client, "boss@example.com")
+    alice = client.get("/api/admin/users", headers=auth(boss)).json()["items"]
+    alice_id = next(u["user_id"] for u in alice if u["email"] == "alice@example.com")
+
+    response = client.patch(f"/api/admin/users/{alice_id}", headers=auth(boss), json={"role": "admin"})
+
+    assert response.status_code == 200 and response.json()["user"]["role"] == "admin"
+    assert "promote" in Path("docs/api-contract.md").read_text(encoding="utf-8").lower()

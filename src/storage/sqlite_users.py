@@ -10,10 +10,11 @@ permission rules.
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 
-from src.auth.models import EmailTaken, LastAdmin, ROLE_ADMIN, User, UserNotFound
+from src.auth.models import EmailTaken, LastAdmin, PasswordChanged, ROLE_ADMIN, User, UserNotFound
 from src.storage.sqlite_repository import SqliteAnalysisRepository
 
 MAX_SESSIONS_PER_USER = 10
+MAX_OUTSTANDING_RESETS = 3  # so overlapping requests cannot cancel each other's emailed code
 EVENT_RETENTION_DAYS = 90
 
 _USER_COLUMNS = (
@@ -28,13 +29,22 @@ def _user(row: Optional[tuple]) -> Optional[User]:
     return User(row[0], row[1], row[2], row[3], bool(row[4]), row[5], row[6], row[7], row[8], row[9])
 
 
+def _read_user(conn: sqlite3.Connection, user_id: str) -> User:
+    """Read an account inside the caller's transaction (it must exist there)."""
+    user = _user(conn.execute(
+        f"SELECT {_USER_COLUMNS} FROM users WHERE user_id = ?", (user_id,)).fetchone())
+    if user is None:
+        raise UserNotFound("no such account")
+    return user
+
+
 class SqliteUserRepository:
     def __init__(self, analyses: SqliteAnalysisRepository) -> None:
         self._db = analyses
 
     # --- accounts --------------------------------------------------------------------------
     def create_user(self, user_id: str, email: str, password_hash: str, role: str, now_iso: str) -> User:
-        def work(conn: sqlite3.Connection) -> None:
+        def work(conn: sqlite3.Connection) -> User:
             with self._db.write(conn):
                 try:
                     conn.execute(
@@ -44,10 +54,8 @@ class SqliteUserRepository:
                     )
                 except sqlite3.IntegrityError as exc:
                     raise EmailTaken("an account with that email already exists") from exc
-        self._db.run("create the account", work)
-        user = self.get_by_id(user_id)
-        assert user is not None
-        return user
+                return _read_user(conn, user_id)
+        return self._db.run("create the account", work)
 
     def get_by_email(self, email: str) -> Optional[User]:
         return self._db.run("read the account", lambda conn: _user(conn.execute(
@@ -59,14 +67,21 @@ class SqliteUserRepository:
 
     def list_users(self, limit: int, offset: int) -> Tuple[List[Tuple[User, int]], int]:
         """One page of accounts (oldest first) with how many analyses each has stored."""
+        cutoff = self._db.expiry_cutoff_ms()  # expired analyses are not served, so not counted
+
         def work(conn: sqlite3.Connection) -> Tuple[List[Tuple[User, int]], int]:
-            total = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-            rows = conn.execute(
-                "SELECT " + ", ".join("u." + c.strip() for c in _USER_COLUMNS.split(",")) + ", "
-                "(SELECT COUNT(*) FROM analyses a WHERE a.owner_id = u.user_id) "
-                "FROM users u ORDER BY u.created_at ASC, u.user_id ASC LIMIT ? OFFSET ?",
-                (limit, offset),
-            ).fetchall()
+            conn.execute("BEGIN")  # one snapshot for the total and the page
+            try:
+                total = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+                rows = conn.execute(
+                    "SELECT " + ", ".join("u." + c.strip() for c in _USER_COLUMNS.split(",")) + ", "
+                    "(SELECT COUNT(*) FROM analyses a WHERE a.owner_id = u.user_id "
+                    "AND a.saved_at_ms > ?) "
+                    "FROM users u ORDER BY u.created_at ASC, u.user_id ASC LIMIT ? OFFSET ?",
+                    (cutoff, limit, offset),
+                ).fetchall()
+            finally:
+                conn.execute("COMMIT")
             return [(_user(r[:10]), r[10]) for r in rows], total
         return self._db.run("list the accounts", work)
 
@@ -76,7 +91,7 @@ class SqliteUserRepository:
 
     def update_user(self, user_id: str, role: Optional[str], is_active: Optional[bool]) -> User:
         """Change the role and/or the active flag; refuses to remove the last active admin."""
-        def work(conn: sqlite3.Connection) -> None:
+        def work(conn: sqlite3.Connection) -> User:
             with self._db.write(conn):
                 if conn.execute("SELECT 1 FROM users WHERE user_id = ?", (user_id,)).fetchone() is None:
                     raise UserNotFound("no such account")
@@ -89,10 +104,8 @@ class SqliteUserRepository:
                     if not is_active:
                         conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
                 self._require_an_admin(conn, admins_before)
-        self._db.run("update the account", work)
-        user = self.get_by_id(user_id)
-        assert user is not None
-        return user
+                return _read_user(conn, user_id)
+        return self._db.run("update the account", work)
 
     def delete_user(self, user_id: str) -> None:
         """Delete an account with its sessions, reset tokens and analyses (cascade)."""
@@ -133,13 +146,26 @@ class SqliteUserRepository:
 
     # --- passwords and lockout ---------------------------------------------------------------
     def set_password(self, user_id: str, password_hash: str, now_iso: str, revoke_sessions: bool,
-                     keep_session_hash: Optional[str] = None) -> None:
+                     keep_session_hash: Optional[str] = None,
+                     expect_hash: Optional[str] = None) -> None:
+        """Replace the password hash. With ``expect_hash`` the change happens only if the stored
+        hash is still that one (so a slow request cannot overwrite a newer change or reset)."""
         def work(conn: sqlite3.Connection) -> None:
             with self._db.write(conn):
-                cursor = conn.execute(
-                    "UPDATE users SET password_hash = ?, password_changed_at = ?, failed_logins = 0, "
-                    "locked_until_ms = 0 WHERE user_id = ?", (password_hash, now_iso, user_id))
+                if expect_hash is None:
+                    cursor = conn.execute(
+                        "UPDATE users SET password_hash = ?, password_changed_at = ?, "
+                        "failed_logins = 0, locked_until_ms = 0 WHERE user_id = ?",
+                        (password_hash, now_iso, user_id))
+                else:
+                    cursor = conn.execute(
+                        "UPDATE users SET password_hash = ?, password_changed_at = ?, "
+                        "failed_logins = 0, locked_until_ms = 0 "
+                        "WHERE user_id = ? AND password_hash = ?",
+                        (password_hash, now_iso, user_id, expect_hash))
                 if cursor.rowcount == 0:
+                    if conn.execute("SELECT 1 FROM users WHERE user_id = ?", (user_id,)).fetchone():
+                        raise PasswordChanged("the password changed in the meantime")
                     raise UserNotFound("no such account")
                 conn.execute("DELETE FROM password_resets WHERE user_id = ?", (user_id,))
                 if revoke_sessions:
@@ -176,9 +202,17 @@ class SqliteUserRepository:
             (new_hash, user_id, old_hash)))
 
     # --- sessions --------------------------------------------------------------------------
-    def create_session(self, token_hash: str, user_id: str, now_ms: int, expires_ms: int) -> None:
-        def work(conn: sqlite3.Connection) -> None:
+    def create_session(self, token_hash: str, user_id: str, now_ms: int, expires_ms: int,
+                       expect_hash: Optional[str] = None) -> bool:
+        """Start a session. With ``expect_hash`` it is created only if the account is still active
+        and still has that password, so a credential that was just revoked cannot be used to
+        start one. Returns whether the session was created."""
+        def work(conn: sqlite3.Connection) -> bool:
             with self._db.write(conn):
+                if expect_hash is not None and conn.execute(
+                        "SELECT 1 FROM users WHERE user_id = ? AND is_active = 1 AND password_hash = ?",
+                        (user_id, expect_hash)).fetchone() is None:
+                    return False
                 conn.execute("DELETE FROM sessions WHERE expires_at_ms <= ?", (now_ms,))
                 conn.execute(
                     "INSERT INTO sessions (token_hash, user_id, created_at_ms, expires_at_ms) "
@@ -188,7 +222,8 @@ class SqliteUserRepository:
                     "SELECT token_hash FROM sessions WHERE user_id = ? "
                     "ORDER BY created_at_ms DESC, rowid DESC LIMIT ?)",
                     (user_id, user_id, MAX_SESSIONS_PER_USER))
-        self._db.run("start the session", work)
+                return True
+        return self._db.run("start the session", work)
 
     def user_for_session(self, token_hash: str, now_ms: int) -> Optional[User]:
         """The active user a live session belongs to, or None (unknown, expired, user disabled)."""
@@ -203,13 +238,26 @@ class SqliteUserRepository:
             "DELETE FROM sessions WHERE token_hash = ?", (token_hash,)))
 
     # --- password reset tokens ---------------------------------------------------------------
-    def create_reset(self, token_hash: str, user_id: str, expires_ms: int) -> None:
-        def work(conn: sqlite3.Connection) -> None:
+    def create_reset(self, token_hash: str, user_id: str, expires_ms: int,
+                     expect_hash: Optional[str] = None) -> bool:
+        """Store a reset token. The newest few stay valid at once, so two overlapping requests do
+        not cancel each other's emailed code. With ``expect_hash`` nothing is stored unless the
+        account is still active with that password. Returns whether a token was stored."""
+        def work(conn: sqlite3.Connection) -> bool:
             with self._db.write(conn):
-                conn.execute("DELETE FROM password_resets WHERE user_id = ?", (user_id,))
+                if expect_hash is not None and conn.execute(
+                        "SELECT 1 FROM users WHERE user_id = ? AND is_active = 1 AND password_hash = ?",
+                        (user_id, expect_hash)).fetchone() is None:
+                    return False
+                conn.execute(
+                    "DELETE FROM password_resets WHERE user_id = ? AND token_hash NOT IN ("
+                    "SELECT token_hash FROM password_resets WHERE user_id = ? "
+                    "ORDER BY rowid DESC LIMIT ?)",
+                    (user_id, user_id, MAX_OUTSTANDING_RESETS - 1))
                 conn.execute("INSERT INTO password_resets (token_hash, user_id, expires_at_ms) "
                              "VALUES (?, ?, ?)", (token_hash, user_id, expires_ms))
-        self._db.run("create the reset token", work)
+                return True
+        return self._db.run("create the reset token", work)
 
     def consume_reset(self, token_hash: str, now_ms: int) -> Optional[str]:
         """Use a reset token once: returns its user ID, or None if unknown, used or expired."""
@@ -224,6 +272,42 @@ class SqliteUserRepository:
                 return row[0]
         return self._db.run("use the reset token", work)
 
+    def peek_reset(self, token_hash: str, now_ms: int) -> Optional[str]:
+        """The user a live reset token belongs to, without using it up."""
+        return self._db.run("check the reset token", lambda conn: (lambda row: row[0] if row else None)(
+            conn.execute("SELECT user_id FROM password_resets WHERE token_hash = ? "
+                         "AND expires_at_ms > ?", (token_hash, now_ms)).fetchone()))
+
+    def consume_reset_and_set_password(self, token_hash: str, now_ms: int, password_hash: str,
+                                       now_iso: str) -> Optional[str]:
+        """Use a reset token and set the new password in ONE transaction: either both happen or
+        neither does. Ends every session of the account. Returns the user ID, or None if the
+        token is unknown, used or expired, or the account is disabled."""
+        def work(conn: sqlite3.Connection) -> Optional[str]:
+            with self._db.write(conn):
+                conn.execute("DELETE FROM password_resets WHERE expires_at_ms <= ?", (now_ms,))
+                row = conn.execute("SELECT user_id FROM password_resets WHERE token_hash = ?",
+                                   (token_hash,)).fetchone()
+                if row is None:
+                    return None
+                user_id = row[0]
+                conn.execute("DELETE FROM password_resets WHERE token_hash = ?", (token_hash,))
+                cursor = conn.execute(
+                    "UPDATE users SET password_hash = ?, password_changed_at = ?, failed_logins = 0, "
+                    "locked_until_ms = 0 WHERE user_id = ? AND is_active = 1",
+                    (password_hash, now_iso, user_id))
+                if cursor.rowcount == 0:
+                    return None
+                conn.execute("DELETE FROM password_resets WHERE user_id = ?", (user_id,))
+                conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+                return user_id
+        return self._db.run("reset the password", work)
+
+    def purge_old_events(self, now_ms: int) -> None:
+        """Delete usage events past the retention period (also when nothing new is recorded)."""
+        self._db.run("clean up old usage events", lambda conn: conn.execute(
+            "DELETE FROM usage_events WHERE at_ms <= ?", (now_ms - EVENT_RETENTION_DAYS * 86_400_000,)))
+
     # --- usage events and metrics ------------------------------------------------------------
     def record_event(self, kind: str, user_id: Optional[str], amount: int, now_ms: int) -> None:
         def work(conn: sqlite3.Connection) -> None:
@@ -237,8 +321,17 @@ class SqliteUserRepository:
     def metrics(self, now_ms: int) -> Dict[str, Any]:
         """Aggregate counts only: no emails, no hashes, no tokens, no file names."""
         day_ms = 86_400_000
+        cutoff = self._db.expiry_cutoff_ms()  # expired analyses are not served, so not counted
+        self.purge_old_events(now_ms)
 
         def work(conn: sqlite3.Connection) -> Dict[str, Any]:
+            conn.execute("BEGIN")  # every number below comes from one database snapshot
+            try:
+                return read_all(conn)
+            finally:
+                conn.execute("COMMIT")
+
+        def read_all(conn: sqlite3.Connection) -> Dict[str, Any]:
             def one(sql: str, *args: Any) -> int:
                 return conn.execute(sql, args).fetchone()[0] or 0
 
@@ -262,11 +355,14 @@ class SqliteUserRepository:
                 "sessions": {"active": one("SELECT COUNT(*) FROM sessions WHERE expires_at_ms > ?",
                                            now_ms)},
                 "analyses": {
-                    "stored": one("SELECT COUNT(*) FROM analyses WHERE owner_id IS NOT NULL"),
+                    "stored": one("SELECT COUNT(*) FROM analyses WHERE owner_id IS NOT NULL "
+                                  "AND saved_at_ms > ?", cutoff),
                     "stored_without_owner": one(
-                        "SELECT COUNT(*) FROM analyses WHERE owner_id IS NULL"),
+                        "SELECT COUNT(*) FROM analyses WHERE owner_id IS NULL AND saved_at_ms > ?",
+                        cutoff),
                     "stored_bytes_analysed": one(
-                        "SELECT SUM(size_bytes) FROM analyses WHERE owner_id IS NOT NULL"),
+                        "SELECT SUM(size_bytes) FROM analyses WHERE owner_id IS NOT NULL "
+                        "AND saved_at_ms > ?", cutoff),
                 },
                 "events_last_24h": events(now_ms - day_ms),
                 "events_last_7d": events(now_ms - 7 * day_ms),

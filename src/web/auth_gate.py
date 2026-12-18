@@ -15,10 +15,22 @@ effect on the very next request because nothing about the user is cached.
 
 import asyncio
 import json
+import logging
 from typing import Any, Callable, Dict, Iterable, Optional
 
 from src.auth.models import Principal
-from src.contract import CODE_UNAUTHORIZED, ERROR_STATUS, MESSAGE_UNAUTHORIZED, error_body
+from src.contract import (
+    CODE_FORBIDDEN,
+    CODE_INTERNAL_ERROR,
+    CODE_UNAUTHORIZED,
+    ERROR_STATUS,
+    MESSAGE_FORBIDDEN_ADMIN,
+    MESSAGE_INTERNAL_ERROR,
+    MESSAGE_UNAUTHORIZED,
+    error_body,
+)
+
+logger = logging.getLogger("btla.web")
 
 Scope = Dict[str, Any]
 
@@ -45,11 +57,13 @@ class AuthGateMiddleware:
         authenticate: Callable[[str], Optional[Principal]],
         public_paths: Iterable[str],
         prefix: str = "/api/",
+        admin_prefix: Optional[str] = None,
     ) -> None:
         self.app = app
         self._authenticate = authenticate
         self._public = frozenset(public_paths)
         self._prefix = prefix
+        self._admin_prefix = admin_prefix
 
     async def __call__(self, scope: Scope, receive: Callable, send: Callable) -> None:
         path = scope.get("path", "")
@@ -63,28 +77,43 @@ class AuthGateMiddleware:
             loop = asyncio.get_running_loop()
             try:
                 principal = await loop.run_in_executor(None, self._authenticate, token)
-            except Exception:  # noqa: BLE001 - a broken session store must not let anyone in
-                principal = None
+            except Exception as exc:  # noqa: BLE001 - fail closed, but say it is a server problem
+                logger.error("Could not check a session: %s", type(exc).__name__)
+                await self._respond(send, ERROR_STATUS[CODE_INTERNAL_ERROR],
+                                    error_body(CODE_INTERNAL_ERROR, MESSAGE_INTERNAL_ERROR))
+                return
         if principal is None:
             await self._refuse(send)
+            return
+        if (self._admin_prefix and path.startswith(self._admin_prefix) and not principal.is_admin):
+            # Before the body is read, so a non-admin always gets the same 403, however malformed
+            # the request.
+            await self._respond(send, ERROR_STATUS[CODE_FORBIDDEN], error_body(
+                CODE_FORBIDDEN, MESSAGE_FORBIDDEN_ADMIN, {"reason": "admin_required"}))
             return
         state = scope.setdefault("state", {})
         state["principal"] = principal
         state["token"] = token
         await self.app(scope, receive, send)
 
+    @classmethod
+    async def _refuse(cls, send: Callable) -> None:
+        await cls._respond(send, ERROR_STATUS[CODE_UNAUTHORIZED],
+                           error_body(CODE_UNAUTHORIZED, MESSAGE_UNAUTHORIZED),
+                           [(b"www-authenticate", b'Bearer realm="btla"')])
+
     @staticmethod
-    async def _refuse(send: Callable) -> None:
-        body = json.dumps(error_body(CODE_UNAUTHORIZED, MESSAGE_UNAUTHORIZED)).encode("utf-8")
+    async def _respond(send: Callable, status: int, content: dict,
+                       extra: Optional[list] = None) -> None:
+        body = json.dumps(content).encode("utf-8")
         await send({
             "type": "http.response.start",
-            "status": ERROR_STATUS[CODE_UNAUTHORIZED],
+            "status": status,
             "headers": [
                 (b"content-type", b"application/json"),
                 (b"content-length", str(len(body)).encode("ascii")),
-                (b"www-authenticate", b'Bearer realm="btla"'),
                 (b"cache-control", b"no-store"),
                 (b"x-content-type-options", b"nosniff"),
-            ],
+            ] + (extra or []),
         })
         await send({"type": "http.response.body", "body": body})

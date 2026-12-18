@@ -6,6 +6,7 @@ This file only wires them to HTTP. The engine works without it.
 """
 
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Union
 
@@ -55,6 +56,12 @@ from src.web.limits import BodySizeLimitMiddleware
 from src.web.site import SiteMiddleware
 
 logger = logging.getLogger("btla.web")
+
+
+def _send_in_background(job) -> None:
+    """Run a mail-sending job on its own thread, so a slow mail server cannot make the answer to
+    a password-reset request depend on whether the address exists."""
+    threading.Thread(target=job, name="btla-mail", daemon=True).start()
 
 # Sent with every JSON response: results hold diagnostic data, so no caching.
 _JSON_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
@@ -144,6 +151,7 @@ def create_app(
             max_failures=settings.login_max_failures,
             lockout_seconds=settings.login_lockout_seconds,
             mailer=mailer,
+            dispatch=_send_in_background,
         )
 
     def owner_of(request: Request) -> Optional[str]:
@@ -316,7 +324,8 @@ def create_app(
     # and the size limiter: an unauthenticated upload is refused before any body is read.
     if auth is not None:
         app.add_middleware(
-            AuthGateMiddleware, authenticate=auth.authenticate, public_paths=PUBLIC_PATHS
+            AuthGateMiddleware, authenticate=auth.authenticate, public_paths=PUBLIC_PATHS,
+            admin_prefix="/api/admin/",
         )
     app.add_middleware(
         CORSMiddleware,

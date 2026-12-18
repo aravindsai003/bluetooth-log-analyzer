@@ -360,18 +360,34 @@ def test_reset_gives_no_hint_about_whether_the_account_exists(service, outbox):
     assert len(outbox.sent) == 1
 
 
-def test_a_reset_token_expires_and_a_new_request_replaces_the_old_one(service, outbox, clock):
+def test_reset_tokens_expire_and_overlapping_requests_do_not_cancel_each_other(service, outbox, clock):
     service.create_user("alice@example.com", GOOD)
     service.request_password_reset("alice@example.com")
-    old = outbox.last_token()
+    first = outbox.last_token()
     service.request_password_reset("alice@example.com")
-    new = outbox.last_token()
+    second = outbox.last_token()
 
-    with pytest.raises(InvalidToken):
-        service.confirm_password_reset(old, OTHER)
+    # both emails carry a working code (they could arrive in either order)
+    service.confirm_password_reset(first, OTHER)
+    with pytest.raises(InvalidToken):  # using one code ends the others
+        service.confirm_password_reset(second, GOOD + "!")
+
+    service.request_password_reset("alice@example.com")
     clock.advance(901)
     with pytest.raises(InvalidToken):
-        service.confirm_password_reset(new, OTHER)
+        service.confirm_password_reset(outbox.last_token(), GOOD + "!")
+
+
+def test_only_the_newest_few_reset_codes_stay_valid(service, outbox):
+    service.create_user("alice@example.com", GOOD)
+    codes = []
+    for _ in range(4):
+        service.request_password_reset("alice@example.com")
+        codes.append(outbox.last_token())
+
+    with pytest.raises(InvalidToken):
+        service.confirm_password_reset(codes[0], OTHER)
+    service.confirm_password_reset(codes[3], OTHER)
 
 
 def test_a_weak_new_password_does_not_use_up_the_reset_token(service, outbox):
@@ -624,3 +640,178 @@ def test_the_cli_refuses_weak_passwords_duplicates_and_unknown_accounts(monkeypa
     assert code == 1 and "already exists" in err and "a@example.com" not in err
     code, _, err = run_cli(monkeypatch, capsys, db, "set-password", "nobody@example.com", stdin=GOOD + "\n")
     assert code == 1 and "No such account" in err
+
+
+# --- review hardening: policy, atomicity, stale state, snapshots --------------------------------
+
+def test_the_password_policy_judges_the_normalised_text():
+    fullwidth = "\uff50\uff41\uff53\uff53\uff57\uff4f\uff52\uff44\uff11\uff12\uff13"  # "password123"
+
+    assert passwords.password_problem(fullwidth) is not None
+    assert passwords.password_problem(GOOD) is None
+    assert passwords.password_problem("\uff41" * 12) is not None  # "aaaaaaaaaaaa": repetitive
+
+
+def test_unpaired_surrogates_are_refused_not_a_server_error(service):
+    for bad in ("\ud800" + "x" * 12, "x" * 12 + "\udc00"):
+        assert passwords.password_problem(bad) is not None
+        with pytest.raises(InvalidInput):
+            service.create_user("alice@example.com", bad)
+        assert not passwords.verify_password(bad, passwords.hash_password(GOOD, *FAST))
+    with pytest.raises(InvalidInput):
+        normalise_email("a\ud800b@example.com")
+    service.create_user("alice@example.com", GOOD)
+    with pytest.raises(InvalidCredentials):
+        service.login("alice@example.com", "\ud800" * 12)
+
+
+def test_a_rejected_new_password_leaves_the_reset_code_valid(service, outbox):
+    service.create_user("alice@example.com", GOOD)
+    service.request_password_reset("alice@example.com")
+    code = outbox.last_token()
+
+    with pytest.raises(InvalidInput):
+        service.confirm_password_reset(code, "alice-is-my-name-1")  # contains the email's name
+    service.confirm_password_reset(code, OTHER)  # the same code still works
+
+
+def test_a_disabled_account_cannot_be_reset_and_keeps_its_old_password(service, users, outbox):
+    user = service.create_user("alice@example.com", GOOD)
+    service.request_password_reset("alice@example.com")
+    code = outbox.last_token()
+    users.update_user(user.user_id, None, False)
+
+    with pytest.raises(InvalidToken):
+        service.confirm_password_reset(code, OTHER)
+
+    users.update_user(user.user_id, None, True)
+    service.login("alice@example.com", GOOD)  # the old password was not replaced
+
+
+def test_using_a_reset_code_and_setting_the_password_happen_in_one_transaction(service, users, outbox):
+    """If the account is disabled after the code was checked, neither half of the step happens."""
+    user = service.create_user("alice@example.com", GOOD)
+    service.request_password_reset("alice@example.com")
+    digest = hash_token(outbox.last_token())
+    now_ms = service.now_ms()
+    new_hash = passwords.hash_password(OTHER, *FAST)
+    users.update_user(user.user_id, None, False)  # disabled between the check and the change
+
+    assert users.consume_reset_and_set_password(digest, now_ms, new_hash, "2026-12-17T00:00:00Z") is None
+
+    users.update_user(user.user_id, None, True)
+    service.login("alice@example.com", GOOD)  # the password was not replaced
+    with pytest.raises(InvalidCredentials):
+        service.login("alice@example.com", OTHER)
+
+
+def test_a_login_cannot_start_a_session_from_a_password_that_was_just_changed(service, users, repo):
+    user = service.create_user("alice@example.com", GOOD)
+    real = users.get_by_email
+
+    def read_then_change(email):
+        seen = real(email)
+        service.set_password_directly(user.user_id, OTHER)  # commits after the login read the account
+        return seen
+
+    users.get_by_email = read_then_change
+    with pytest.raises(InvalidCredentials):
+        service.login("alice@example.com", GOOD)
+    users.get_by_email = real
+
+    conn = sqlite3.connect(repo.path if hasattr(repo, "path") else repo._path)
+    assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+    conn.close()
+    service.login("alice@example.com", OTHER)
+
+
+def test_a_login_cannot_start_a_session_for_an_account_disabled_meanwhile(service, users):
+    user = service.create_user("alice@example.com", GOOD)
+    real = users.get_by_email
+
+    def read_then_disable(email):
+        seen = real(email)
+        users.update_user(user.user_id, None, False)
+        return seen
+
+    users.get_by_email = read_then_disable
+    with pytest.raises(InvalidCredentials):
+        service.login("alice@example.com", GOOD)
+
+
+def test_a_slow_password_change_cannot_overwrite_a_newer_one(service, users):
+    user = service.create_user("alice@example.com", GOOD)
+    principal = Principal(user.user_id, user.email, user.role)
+    real = users.get_by_id
+
+    def read_then_reset(user_id):
+        seen = real(user_id)
+        users.get_by_id = real  # the interfering change itself must not be intercepted
+        service.set_password_directly(user_id, OTHER)  # a reset commits after the read
+        return seen
+
+    users.get_by_id = read_then_reset
+    with pytest.raises(InvalidCredentials):
+        service.change_password(principal, GOOD, "a brand new passphrase")
+    users.get_by_id = real
+
+    service.login("alice@example.com", OTHER)  # the newer password stands
+    with pytest.raises(InvalidCredentials):
+        service.login("alice@example.com", "a brand new passphrase")
+
+
+def test_no_reset_code_is_made_for_an_account_disabled_meanwhile(service, users, outbox):
+    user = service.create_user("alice@example.com", GOOD)
+    real = users.get_by_email
+
+    def read_then_disable(email):
+        seen = real(email)
+        users.update_user(user.user_id, None, False)
+        return seen
+
+    users.get_by_email = read_then_disable
+    service.request_password_reset("alice@example.com")
+
+    assert outbox.sent == []
+
+
+def test_reset_mail_is_handed_to_the_dispatcher_not_sent_inline(users, clock, outbox):
+    jobs = []
+    service = AuthService(users, clock=clock, hash_cost=FAST, mailer=outbox, dispatch=jobs.append)
+    service.create_user("alice@example.com", GOOD)
+
+    service.request_password_reset("alice@example.com")
+
+    assert outbox.sent == [] and len(jobs) == 1  # the request has already finished its work
+    jobs[0]()
+    assert len(outbox.sent) == 1
+
+
+def test_admin_numbers_ignore_expired_analyses(tmp_path, clock):
+    repo = SqliteAnalysisRepository(tmp_path / "e.db", ttl_seconds=3600, clock=clock)
+    users = SqliteUserRepository(repo)
+    service = AuthService(users, clock=clock, hash_cost=FAST)
+    alice = service.create_user("alice@example.com", GOOD)
+    repo.save(make_record(aid(1)), owner_id=alice.user_id)
+    assert service.metrics()["analyses"]["stored"] == 1
+    assert service.list_users(10, 0)[0][0][1] == 1
+
+    clock.advance(3601)  # expired but not yet purged: users can no longer fetch it
+
+    assert service.metrics()["analyses"] == {"stored": 0, "stored_without_owner": 0,
+                                             "stored_bytes_analysed": 0}
+    assert service.list_users(10, 0)[0][0][1] == 0
+
+
+def test_old_usage_events_are_removed_even_when_nothing_new_happens(tmp_path, clock):
+    repo = SqliteAnalysisRepository(tmp_path / "ev.db", clock=clock)
+    users = SqliteUserRepository(repo)
+    service = AuthService(users, clock=clock, hash_cost=FAST)
+    service.create_user("alice@example.com", GOOD)
+    clock.advance(91 * 86400)
+
+    service.metrics()  # no new event is recorded here
+
+    conn = sqlite3.connect(tmp_path / "ev.db")
+    assert conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0] == 0
+    conn.close()

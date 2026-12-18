@@ -291,6 +291,10 @@ class SqliteAnalysisRepository:
         """Context manager for one write transaction (see ``_write``)."""
         return SqliteAnalysisRepository._write(conn)
 
+    def expiry_cutoff_ms(self) -> int:
+        """Analyses saved at or before this moment (Unix ms) are expired and no longer served."""
+        return self._cutoff_ms()
+
     @property
     def clock(self) -> Callable[[], float]:
         return self._clock

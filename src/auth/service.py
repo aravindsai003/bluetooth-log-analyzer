@@ -61,7 +61,7 @@ def normalise_email(value: object) -> str:
         raise InvalidInput("email", "The email must be text.")
     email = unicodedata.normalize("NFKC", value).strip().lower()
     if (not email or len(email) > MAX_EMAIL_LENGTH or not _EMAIL.match(email)
-            or any(unicodedata.category(c) in ("Cc", "Cf", "Zs", "Zl", "Zp") for c in email)):
+            or any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zs", "Zl", "Zp") for c in email)):
         raise InvalidInput("email", "That does not look like an email address.")
     return email
 
@@ -87,6 +87,7 @@ class AuthService:
         lockout_seconds: int = 900,
         mailer: Optional[Mailer] = None,
         hash_cost: Optional[Tuple[int, int, int]] = None,
+        dispatch: Optional[Callable[[Callable[[], None]], None]] = None,
     ) -> None:
         self._users = users
         self._clock = clock
@@ -96,7 +97,13 @@ class AuthService:
         self._lockout_ms = lockout_seconds * 1000
         self._mailer = mailer
         self._cost = hash_cost or (passwords.DEFAULT_N, passwords.DEFAULT_R, passwords.DEFAULT_P)
-        self._dummy_hash: Optional[str] = None
+        self._dispatch = dispatch or (lambda job: job())  # how email sending is run (inline by default)
+        # Made now, not on the first failed login, so no failed login is slower than another.
+        self._dummy_hash = self._hash(uuid.uuid4().hex)
+        try:
+            self._users.purge_old_events(self._now_ms())
+        except Exception as exc:  # noqa: BLE001 - cleanup is best effort
+            logger.error("Could not clean up old usage events: %s", type(exc).__name__)
 
     # --- helpers -----------------------------------------------------------------------------
     @property
@@ -118,8 +125,6 @@ class AuthService:
 
     def _burn_a_verification(self, password: str) -> None:
         """Do the work of checking a password when there is no real hash to check against."""
-        if self._dummy_hash is None:
-            self._dummy_hash = self._hash(uuid.uuid4().hex)
         passwords.verify_password(password if isinstance(password, str) else "", self._dummy_hash)
 
     @staticmethod
@@ -157,7 +162,9 @@ class AuthService:
         except InvalidInput:
             self._burn_a_verification(str(password))
             raise InvalidCredentials("invalid email or password") from None
-        if not isinstance(password, str) or not password or len(password) > passwords.MAX_PASSWORD_LENGTH * 2:
+        if (not isinstance(password, str) or not password
+                or len(password) > passwords.MAX_PASSWORD_LENGTH * 2
+                or any(unicodedata.category(c) == "Cs" for c in password)):
             self._burn_a_verification("")
             raise InvalidCredentials("invalid email or password")
         user = self._users.get_by_email(address)
@@ -174,12 +181,17 @@ class AuthService:
                     user.user_id, self._max_failures, self._lockout_ms, now)
             self._event(EVENT_LOGIN_FAILED, user.user_id)
             raise InvalidCredentials("invalid email or password")
+        token = new_token()
+        expires = now + self._session_ttl * 1000
+        # Only if the account is still active with the password we just checked: a password change
+        # or a disable that committed meanwhile must not be undone by this login.
+        if not self._users.create_session(hash_token(token), user.user_id, now, expires,
+                                          user.password_hash):
+            self._event(EVENT_LOGIN_FAILED, user.user_id)
+            raise InvalidCredentials("invalid email or password")
         self._users.record_successful_login(user.user_id, self._now_iso())
         if passwords.needs_rehash(user.password_hash, *self._cost):
             self._users.upgrade_password_hash(user.user_id, user.password_hash, self._hash(password))
-        token = new_token()
-        expires = now + self._session_ttl * 1000
-        self._users.create_session(hash_token(token), user.user_id, now, expires)
         self._event(EVENT_LOGIN_OK, user.user_id)
         return LoginResult(token, format_utc(expires / 1000), self.principal_of(user))
 
@@ -206,7 +218,8 @@ class AuthService:
         if problem:
             raise InvalidInput("new_password", problem)
         keep = hash_token(keep_token) if keep_token and looks_like_token(keep_token) else None
-        self._users.set_password(user.user_id, self._hash(str(new)), self._now_iso(), True, keep)
+        self._users.set_password(user.user_id, self._hash(str(new)), self._now_iso(), True, keep,
+                                 expect_hash=user.password_hash)
         self._event(EVENT_PASSWORD_CHANGED, user.user_id)
 
     # --- password reset (delivery needs a mailer; see src/auth/mailer.py) ---------------------
@@ -224,7 +237,9 @@ class AuthService:
         if user is None or not user.is_active:
             return
         token = new_token()
-        self._users.create_reset(hash_token(token), user.user_id, self._now_ms() + self._reset_ttl * 1000)
+        if not self._users.create_reset(hash_token(token), user.user_id,
+                                        self._now_ms() + self._reset_ttl * 1000, user.password_hash):
+            return  # the account changed under us (disabled, password changed): send nothing
         self._event(EVENT_RESET_REQUESTED, user.user_id)
         body = (
             "A password reset was requested for your Bluetooth Log Analyzer account.\n\n"
@@ -232,12 +247,17 @@ class AuthService:
             f"It works once and expires in {self._reset_ttl // 60} minutes. "
             "If you did not ask for it, ignore this message."
         )
-        try:
-            self._mailer.send(user.email, "Your password reset code", body)
-        except MailerError as exc:
-            logger.error("Password reset email could not be sent: %s", type(exc).__name__)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Password reset email failed: %s", type(exc).__name__)
+        mailer, address = self._mailer, user.email
+
+        def send() -> None:
+            try:
+                mailer.send(address, "Your password reset code", body)
+            except MailerError as exc:
+                logger.error("Password reset email could not be sent: %s", type(exc).__name__)
+            except Exception as exc:  # noqa: BLE001
+                logger.error("Password reset email failed: %s", type(exc).__name__)
+
+        self._dispatch(send)  # a slow mail server must not make known addresses answer slower
 
     def confirm_password_reset(self, token: object, new_password: object) -> None:
         """Set a new password with a reset token (once). Ends all sessions of the account."""
@@ -247,16 +267,20 @@ class AuthService:
         probe = passwords.password_problem(new_password, "")
         if probe:
             raise InvalidInput("new_password", probe)
-        user_id = self._users.consume_reset(hash_token(str(token)), self._now_ms())
-        if user_id is None:
-            raise InvalidToken("the reset code is invalid or has expired")
-        user = self._users.get_by_id(user_id)
+        digest = hash_token(str(token))
+        user_id = self._users.peek_reset(digest, self._now_ms())  # not used up yet
+        user = self._users.get_by_id(user_id) if user_id else None
         if user is None or not user.is_active:
             raise InvalidToken("the reset code is invalid or has expired")
         if passwords.password_problem(new_password, user.email):
+            # A rejected password leaves the code valid, so the user can try another one.
             raise InvalidInput("new_password", "The password must not contain the email address.")
-        self._users.set_password(user.user_id, self._hash(str(new_password)), self._now_iso(), True)
-        self._event(EVENT_RESET_DONE, user.user_id)
+        # Using up the code and setting the password are one transaction.
+        done = self._users.consume_reset_and_set_password(
+            digest, self._now_ms(), self._hash(str(new_password)), self._now_iso())
+        if done is None:
+            raise InvalidToken("the reset code is invalid or has expired")
+        self._event(EVENT_RESET_DONE, done)
 
     # --- administration ----------------------------------------------------------------------
     def list_users(self, limit: int, offset: int) -> Tuple[List[Tuple[User, int]], int]:

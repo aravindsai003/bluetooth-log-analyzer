@@ -299,14 +299,15 @@ on **sign-in, per-user history and an administrator role**:
 
 ```bash
 export BTLA_AUTH_MODE=required            # needs the SQLite database (the default with python -m src.web)
-python -m src.auth create-admin           # asks for the email and password; never put a password on the command line
+python -m src.auth create-admin you@example.com   # asks for the password; never put a password on the command line
 python -m src.web
 ```
 
 - Everyone signs in with `POST /api/auth/login` and sends `Authorization: Bearer <token>`.
   Each analysis belongs to its uploader; other users (administrators included) get a
   `404` for it. An unauthenticated upload is refused with `401` before its body is read.
-- Administrators are made only with the command above. They manage accounts and read
+- The first administrator is made with the command above; administrators can then promote
+  other accounts through the API. They manage accounts and read
   **counts-only** usage metrics (`/api/admin/users`, `/api/admin/metrics`); they cannot
   read other users' analyses, and no endpoint, metric or log line ever contains a
   password, token or reset code.
@@ -322,7 +323,7 @@ implemented / provider-dependent:** no email provider ships with the project, so
 password reset answers `501 email_not_configured` until you connect one; there is no
 email one-time-code second factor.
 
-**Honest limits:** no TLS, no rate limit beyond the lockout and upload limits, the
+**Honest limits:** retention applies per user (so total storage can reach users × the cap; keep registration closed), stop older copies of the program before upgrading a database to accounts, no TLS, no rate limit beyond the lockout and upload limits, the
 database is not encrypted, and whoever controls the server can read the database. A
 database used with accounts cannot be opened by an older version of the program (back it
 up first). Do not expose this to the internet without TLS and a trusted reverse proxy.

@@ -579,9 +579,12 @@ default 5, for `BTLA_LOGIN_LOCKOUT_SECONDS`, default 15 minutes) all give the on
 account is locked. Passwords are checked with scrypt (a deliberately slow hash) and are
 never returned, logged or stored in the clear.
 
-**Administrators** are created only from the command line on the server
-(`python -m src.auth create-admin`), never through the API. Role and `is_active` changes
-take effect on the user's very next request. The API refuses, with `409 conflict` and
+**Administrators.** The first one is created from the command line on the server
+(`python -m src.auth create-admin EMAIL`). After that, an administrator can **promote** an
+account to `admin` or create another administrator through the API (`role: "admin"` on
+`PATCH` or `POST /api/admin/users`); registration never creates one. Role and `is_active`
+changes take effect on the user's very next request, and every `/api/admin/` path answers a
+non-admin with `403 admin_required` **before its body is read**, however malformed it is. The API refuses, with `409 conflict` and
 `details.reason` `last_admin`, any change that would leave no active administrator.
 `403 forbidden` with `details.reason` `admin_required` is what a non-admin gets from any
 admin endpoint, and `registration_closed` is what registration gets while it is closed.
@@ -607,7 +610,7 @@ are random):
 {
   "token": "q7Zk2mXv9RcLw3TnB8yHfJd5GaPs1UeOxN4iVhYt6Kc",
   "token_type": "Bearer",
-  "expires_at": "2026-12-11T13:30:07Z",
+  "expires_at": "2026-12-11T13:30:08Z",
   "user": {
     "user_id": "11111111222233334444555555555555",
     "email": "alice@example.com",
@@ -641,8 +644,8 @@ is in a login lockout now; never a password hash):
       "email": "admin@example.com",
       "role": "admin",
       "is_active": true,
-      "created_at": "2026-12-11T05:30:03Z",
-      "last_login_at": "2026-12-11T05:30:11Z",
+      "created_at": "2026-12-11T05:30:04Z",
+      "last_login_at": "2026-12-11T05:30:12Z",
       "analyses_stored": 0,
       "locked": false
     },
@@ -651,8 +654,8 @@ is in a login lockout now; never a password hash):
       "email": "alice@example.com",
       "role": "user",
       "is_active": true,
-      "created_at": "2026-12-11T05:30:05Z",
-      "last_login_at": "2026-12-11T05:30:08Z",
+      "created_at": "2026-12-11T05:30:06Z",
+      "last_login_at": "2026-12-11T05:30:09Z",
       "analyses_stored": 2,
       "locked": false
     }
@@ -664,11 +667,14 @@ is in a login lockout now; never a password hash):
 ```
 
 `GET /api/admin/metrics` returns **aggregate counts only**: no emails, no file names, no
-log content, no tokens, no passwords or reset codes. `events_last_24h` and
-`events_last_7d` map an event kind (`login_ok`, `login_failed`, `user_created`,
+log content, no tokens, no passwords or reset codes. Analyses past their retention
+time are not counted (users can no longer fetch them), and every number in one response
+comes from a single database snapshot. `events_last_24h` and `events_last_7d` map an event kind (`login_ok`, `login_failed`, `user_created`,
 `analysis_created`, `analysis_deleted`, `password_changed`, `password_reset_requested`,
 `password_reset_done`) to a count and omit kinds with no events. Usage events older than
-90 days are deleted. New event kinds can appear (compatible change).
+90 days are deleted. The event counts are **best effort**: an event that cannot be written
+(or a process that stops between saving an analysis and counting it) is simply missing, so
+they are usage indicators, not an audit log. New event kinds can appear (compatible change).
 
 <!-- example:admin-metrics-response -->
 ```json
@@ -701,13 +707,17 @@ log content, no tokens, no passwords or reset codes. `events_last_24h` and
     "login_ok": 2,
     "user_created": 2
   },
-  "generated_at": "2026-12-11T05:30:21Z"
+  "generated_at": "2026-12-11T05:30:23Z"
 }
 ```
 
 **Password reset by email is provider-dependent.** The reset flow and the reset-code
-rules (single use, expires after `BTLA_RESET_TTL_SECONDS`, default 30 minutes, a successful
-reset ends all sessions) are implemented and tested, but **this project ships no email
+rules (single use, expires after `BTLA_RESET_TTL_SECONDS`, default 30 minutes, the newest
+three codes stay valid at once so overlapping requests do not cancel each other, using one
+ends the others, a rejected new password does not use the code up, and a successful reset
+ends all sessions) are implemented and tested; the email is sent in the background so the
+answer does not wait for the mail server (response time is still not guaranteed to be
+identical for known and unknown addresses), but **this project ships no email
 provider**. Until the operator connects one, `POST /api/auth/password-reset/request`
 answers `501 email_not_configured`, and `GET /api/auth/config` says
 `password_reset_available: false`; hide the "forgot password" link in that case. A
@@ -840,7 +850,7 @@ Every error uses this envelope and an appropriate HTTP status:
 | 409 | `conflict` | The email is already registered, or the change would leave no active administrator | `reason`: `email_taken` or `last_admin` |
 | 400 | `invalid_token` | A password-reset code is wrong, already used or expired | `{}` |
 | 501 | `email_not_configured` | Password reset was requested but the operator has not connected an email provider | `{}` |
-| 500 | `internal_error` | Unexpected backend failure (details are logged, not returned) | `{}` |
+| 500 | `internal_error` | Unexpected backend failure, including the session store being unreadable while accounts are on (details are logged, not returned) | `{}` |
 | 408 | `request_timeout` | `POST /api/analyze` only: the upload's body was too slow. Either no data arrived for `BTLA_UPLOAD_IDLE_TIMEOUT_SECONDS` (default 30), or receiving the whole body took longer than `BTLA_UPLOAD_TOTAL_TIMEOUT_SECONDS` (default 300). Nothing was analysed or stored; upload again, on a faster connection if it keeps happening | `reason` (`idle` or `total`), `timeout_seconds` (the limit that was exceeded) |
 | 503 | `busy` | `POST /api/analyze` only: as many uploads as `BTLA_MAX_CONCURRENT_UPLOADS` are already being handled. Nothing was read or stored; retry after the `Retry-After` header (seconds) | `max_concurrent_uploads` |
 
@@ -1162,6 +1172,14 @@ embed the app in a frame.
   Accounts can only be turned on together with the SQLite database, and a database used
   with accounts can no longer be opened by an older version of this program (back it up
   first).
+- **Upgrading a database that accounts will use.** Stop **every** older copy of this program
+  that uses the file before the first start with accounts. An older process that stays running
+  does not know about `owner_id` and would keep serving the unscoped, ownerless history.
+  The new schema is forward-only; back the file up first.
+- **Retention is per user.** With accounts, the stored-analyses cap and lifetime
+  (`limits.max_stored_results`, `limits.result_ttl_seconds`) apply to **each user**, so the
+  database as a whole can hold up to users × that cap. Keep `BTLA_REGISTRATION=closed`
+  (the default) unless you accept that anyone can create accounts, each with its own allowance.
 - **What the server logs.** Failures are logged as the exception type and the
   place in the code, never the exception's message, so no log line, address or
   file name from an upload reaches the server's log. The raw upload is also kept

@@ -69,6 +69,10 @@ class UserNotFound(AuthError):
     """No such account."""
 
 
+class PasswordChanged(InvalidCredentials):
+    """The password changed between reading the account and acting on it (nothing was changed)."""
+
+
 class LastAdmin(AuthError):
     """The change would leave the system without an active administrator."""
 

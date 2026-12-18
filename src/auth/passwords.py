@@ -90,7 +90,7 @@ def verify_password(password: str, stored: str) -> bool:
     n, r, p, salt, expected = parsed
     try:
         actual = _scrypt(_prepare(password), salt, n, r, p)
-    except (ValueError, MemoryError):
+    except (ValueError, MemoryError, UnicodeError):  # UnicodeError: a lone surrogate cannot be hashed
         return False
     return hmac.compare_digest(actual, expected)
 
@@ -108,7 +108,12 @@ def password_problem(password: object, email: str = "") -> Optional[str]:
     """The reason ``password`` is not acceptable, or None. The message never echoes it."""
     if not isinstance(password, str):
         return "The password must be text."
-    if "\x00" in password or any(unicodedata.category(c) == "Cc" for c in password):
+    if any(unicodedata.category(c) in ("Cc", "Cs") for c in password):  # control, lone surrogate
+        return "The password must not contain control characters."
+    # Judge the text that will actually be hashed (NFKC), or a look-alike form could slip a banned
+    # password past the rules.
+    password = unicodedata.normalize("NFKC", password)
+    if any(unicodedata.category(c) == "Cc" for c in password):
         return "The password must not contain control characters."
     length = len(password)
     if length < MIN_PASSWORD_LENGTH:
