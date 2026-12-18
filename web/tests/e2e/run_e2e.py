@@ -333,6 +333,147 @@ def cells(row):
     return [t.strip() for t in row.locator("td").all_inner_texts()]
 
 
+def run_history_focus(browser):
+    """Keyboard focus survives History redraws: delete confirm, cancel, delete, refresh (mock mode, automated checks)."""
+    S = "MOCK/history-focus"
+    ctx = browser.new_context(viewport={"width": 1200, "height": 800})
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(f"{APP}/?mode=mock#/history")
+    pg.wait_for_selector("#history-table")
+    cur = "() => { const e = document.activeElement; return e ? (e.id || e.dataset.action || e.tagName) : ''; }"
+    first = pg.locator("#history-table tbody tr").first
+    first.locator('[data-action="delete"]').focus()
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector('[data-action="cancel-delete"]')
+    check(S, "Delete moves focus to Cancel (the safe choice) in the same row", pg.evaluate(cur) == "cancel-delete", pg.evaluate(cur))
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector('#history-table [data-action="delete"]')
+    check(S, "Cancel returns focus to that row's Delete button", pg.evaluate(cur) == "delete", pg.evaluate(cur))
+
+    rows_before = pg.locator("#history-table tbody tr").count()
+    first.locator('[data-action="delete"]').click()
+    pg.locator('[data-action="confirm-delete"]').click()
+    pg.wait_for_selector("#history-notice")
+    pg.wait_for_function("() => document.activeElement && document.activeElement.id === 'history-notice'")
+    check(S, "after deleting, focus lands on the result message (the row is gone)", pg.evaluate(cur) == "history-notice", pg.evaluate(cur))
+    check(S, "the list has one row fewer", pg.locator("#history-table tbody tr").count() == rows_before - 1)
+
+    pg.focus("#history-refresh")
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector("#history-table")
+    pg.wait_for_function("() => document.activeElement && document.activeElement.id === 'history-refresh'")
+    check(S, "Refresh keeps focus on the Refresh button", pg.evaluate(cur) == "history-refresh", pg.evaluate(cur))
+    check(S, "no page errors", not errors, "; ".join(errors))
+    ctx.close()
+
+
+def run_results_focus(browser):
+    """Keyboard focus is kept when the Log entries view redraws (mock mode, automated checks)."""
+    S = "MOCK/focus"
+    ctx = browser.new_context(viewport={"width": 1200, "height": 800})
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+
+    def inflate(route):
+        # Test input only: repeat the recorded entries so the table has more than one page (200 rows).
+        response = route.fetch()
+        try:
+            data = response.json()
+        except Exception:
+            return route.fulfill(response=response)
+        if isinstance(data, dict) and isinstance(data.get("entries"), list) and data["entries"]:
+            data["entries"] = (data["entries"] * (450 // len(data["entries"]) + 1))[:450]
+            return route.fulfill(response=response, json=data)
+        return route.fulfill(response=response)
+
+    pg.route("**/mock/*.json", inflate)
+    pg.goto(f"{APP}/?mode=mock#/upload")
+    pg.wait_for_selector("html[data-ready=true]")
+    pg.set_input_files("#file-input", files=[{"name": "journal_json_sample.log", "mimeType": "text/plain", "buffer": b'{"MESSAGE":"x"}\n'}])
+    pg.click("#analyze-btn")
+    pg.wait_for_selector("#upload-success")
+    pg.evaluate("location.hash = '#/results'")
+    pg.wait_for_selector("#entries-table")
+    active = "() => { const e = document.activeElement; return e ? (e.id || e.className || e.tagName) + '|' + (e.dataset && e.dataset.key || '') : ''; }"
+
+    pg.locator("th .th-btn", has_text="Source").click()
+    pg.wait_for_selector('th[aria-sort="ascending"]')
+    check(S, "after sorting by a column header, focus is on that header", pg.evaluate("() => document.activeElement.classList.contains('th-btn') && document.activeElement.dataset.key") == "source", pg.evaluate(active))
+
+    pg.click("#clear-filters")
+    check(S, "after Clear filters, focus is on the Clear filters button", pg.evaluate("() => document.activeElement.id") == "clear-filters", pg.evaluate(active))
+
+    rows = lambda: pg.locator("#entries-table tbody tr").count()
+    check(S, "the inflated log starts with one page of 200 rows", rows() == 200, str(rows()))
+    pg.locator(".show-more").click()
+    check(S, "Show more adds rows and focus stays on the next Show more button", rows() == 400 and pg.evaluate("() => document.activeElement.classList.contains('show-more')"), f"{rows()} {pg.evaluate(active)}")
+    pg.locator(".show-more").click()
+    check(S, "when all rows are shown, focus moves to the table instead of being lost", rows() == 450 and pg.evaluate("() => document.activeElement.id") == "entries-table", f"{rows()} {pg.evaluate(active)}")
+    check(S, "no page errors", not errors, "; ".join(errors))
+    ctx.close()
+
+
+def run_a11y_nav(browser):
+    """Focus management on navigation and the Settings dialog (mock mode; automated checks, not a screen-reader test)."""
+    S = "MOCK/a11y"
+    ctx = browser.new_context(viewport={"width": 1200, "height": 800})
+    pg = ctx.new_page()
+    pg.set_default_timeout(20000)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(f"{APP}/?mode=mock")
+    pg.wait_for_selector("html[data-ready=true]")
+    focused = "() => { const e = document.activeElement; return e ? e.tagName + ':' + (e.textContent || '').trim().slice(0, 40) : ''; }"
+
+    pg.click("[data-route=history]")
+    pg.wait_for_selector("[data-route=history].is-active")
+    pg.wait_for_function("() => document.activeElement && document.activeElement.tagName === 'H1'")
+    check(S, "choosing a section moves focus to that page's heading", pg.evaluate(focused) == "H1:Analysis history", pg.evaluate(focused))
+
+    pg.go_back()
+    pg.wait_for_function("() => location.hash !== '#/history'")
+    pg.wait_for_function("() => document.activeElement && document.activeElement.tagName === 'H1'")
+    check(S, "Back also lands on the heading of the page it returns to", pg.evaluate(focused).startswith("H1:"), pg.evaluate(focused))
+    check(S, "document.title follows the route", "Bluetooth Log Analyzer" in pg.title() and pg.title().split(" ·")[0] != "", pg.title())
+
+    pg.click("[data-route=upload]")
+    pg.wait_for_selector("#file-input", state="attached")
+    pg.focus("#file-input")
+    pg.evaluate("location.hash = '#/upload'")  # same route again: must not move focus
+    pg.wait_for_timeout(200)
+    check(S, "a hash change to the same route does not steal focus", pg.evaluate("() => document.activeElement.id") == "file-input")
+
+    pg.focus("#file-input")
+    pg.set_input_files("#file-input", files=[{"name": "f.log", "mimeType": "text/plain", "buffer": b"Bluetooth: hci0: x\n"}])
+    pg.wait_for_selector("#file-info")
+    check(S, "choosing a file keeps focus on the file input (the view redraws)", pg.evaluate("() => document.activeElement.id") == "file-input", pg.evaluate("() => document.activeElement.id"))
+    pg.focus("#analyze-btn")
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector("#upload-success")
+    pg.wait_for_function("() => document.activeElement && document.activeElement.id === 'upload-success'")
+    check(S, "after the analysis, focus lands on the success message", pg.evaluate("() => document.activeElement.id") == "upload-success")
+    pg.keyboard.press("Tab")
+    check(S, "Tab from the success message reaches Open dashboard", pg.evaluate("() => document.activeElement.textContent") == "Open dashboard", pg.evaluate("() => document.activeElement.textContent"))
+
+    pg.focus("#settings-btn")
+    pg.keyboard.press("Enter")
+    pg.wait_for_selector("dialog#settings[open]")
+    check(S, "Settings opens as a modal dialog named by its heading",
+          pg.evaluate("() => { const d = document.getElementById('settings'); return d.getAttribute('aria-labelledby') === 'settings-title' && document.getElementById('settings-title').textContent === 'Settings' && d.matches(':modal'); }"))
+    check(S, "focus moves inside the dialog", pg.evaluate("() => document.getElementById('settings').contains(document.activeElement)"))
+    check(S, "every dialog control has a label", pg.evaluate("() => [...document.querySelectorAll('#settings input, #settings select')].every((c) => c.labels && c.labels.length > 0)"))
+    pg.keyboard.press("Escape")
+    pg.wait_for_function("() => !document.getElementById('settings').open")
+    check(S, "Escape closes the dialog and focus returns to the Settings button", pg.evaluate("() => document.activeElement.id") == "settings-btn", pg.evaluate("() => document.activeElement.id"))
+    check(S, "no page errors", not errors, "; ".join(errors))
+    ctx.close()
+
+
 def run_mobile_nav(browser):
     """Dashboard footnote and the phone navigation drawer (mock mode; no backend involved)."""
     S = "MOCK/nav"
@@ -1117,9 +1258,11 @@ def run_history_ui_simulated(browser, api):
     c = cells(pg.locator('tr[data-id="%032x"]' % 7))
     check(S, "row shows file, entries, errors, warnings, findings and masking from the item", c[:7] == ["fake_007.log", c[1], "17", "2", "1", "3", "MACs NOT masked"] and "Expires" in c[1], str(c))
     pg.click("#history-next"); pg.wait_for_selector("tr[data-id='%032x']" % 51)
+    check(S, "Next keeps focus on the Next button after the page redraws", pg.evaluate("() => document.activeElement.id") == "history-next", pg.evaluate("() => document.activeElement.id"))
     check(S, "Next requests offset=50", log[-1] == ("GET", 50, 50) and pg.locator("#history-range").inner_text() == "Showing 51–100 of 120" and pg.locator("#history-page").inner_text() == "Page 2 of 3")
     pg.click("#history-next"); pg.wait_for_selector("tr[data-id='%032x']" % 101)
     check(S, "last page: 20 rows, Next disabled", pg.locator("#history-table tbody tr").count() == 20 and pg.locator("#history-next").is_disabled() and pg.locator("#history-range").inner_text() == "Showing 101–120 of 120")
+    check(S, "on the last page Next is disabled, so focus moves to Previous instead of being lost", pg.evaluate("() => document.activeElement.id") == "history-prev", pg.evaluate("() => document.activeElement.id"))
     pg.click("#history-prev"); pg.wait_for_selector("tr[data-id='%032x']" % 51)
     check(S, "Previous goes back one page", log[-1] == ("GET", 50, 50))
 
@@ -1181,6 +1324,7 @@ def run_history_ui_simulated(browser, api):
     fake["list_status"] = 200
     pg.click("#history-retry"); pg.wait_for_selector("#history-table")
     check(S, "Retry recovers", pg.locator("#history-table tbody tr").count() > 0)
+    check(S, "after Retry succeeds the Retry button is gone and focus moves to the page heading, not <body>", pg.evaluate("() => document.activeElement.tagName") == "H1", pg.evaluate("() => document.activeElement.tagName"))
     fake["list_status"] = 404
     pg.click("#history-refresh"); pg.wait_for_selector("#history .state-error")
     check(S, "backend without history (404 on the list): clear 'not available' message", "History is not available" in pg.locator("#history .state-error").inner_text() and "does not offer analysis history" in pg.locator("#history .state-error").inner_text())
@@ -1237,6 +1381,7 @@ def run_live_busy(browser, tmp):
         txt = pg.locator(".state-error").inner_text()
         check(S, "UI: 'The backend is busy', the backend's message, the limit and a retry time", "The backend is busy" in txt and "1 at a time" in txt and "in about" in txt and "seconds" in txt, txt.replace("\n", " | ")[:200])
         check(S, "UI: the file stays selected and the button works", "mine.log" in pg.locator("#file-info").inner_text() and pg.locator("#analyze-btn").is_enabled())
+        check(S, "UI: after the error, focus is on Try again", pg.evaluate("() => document.activeElement.id") == "retry-btn", pg.evaluate("() => document.activeElement.id"))
         ra = pg.evaluate("""async () => { const fd = new FormData(); fd.append('file', new File(['x'], 'x.log')); const r = await fetch('http://127.0.0.1:8011/api/analyze', {method: 'POST', body: fd}); return {status: r.status, retryAfter: r.headers.get('retry-after')}; }""")
         check(S, "a page on another origin can read Retry-After (exposed by CORS); the banner shows that value", ra["status"] == 503 and (ra["retryAfter"] or "").isdigit() and f"in about {ra['retryAfter']} second" in txt, str(ra) + " " + txt[:120])
         holder.close()
@@ -1851,6 +1996,9 @@ def main():
                 run_mock(browser, tmp)
                 run_mock_history(browser, tmp)
                 run_mobile_nav(browser)
+                run_a11y_nav(browser)
+                run_results_focus(browser)
+                run_history_focus(browser)
 
             run_security(browser, tmp)  # faked backend only: needs no real one
 

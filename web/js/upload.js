@@ -52,6 +52,8 @@ async function startAnalysis() {
     local.phase = 'error';
     local.error = error;
   }
+  // The view is rebuilt: land on the outcome (success message, or Try again) instead of <body>.
+  focusAfter = local.phase === 'done' ? ['#upload-success'] : ['#retry-btn'];
   rerender();
 }
 
@@ -63,8 +65,15 @@ function pick(file) {
   rerender();
 }
 
+// Where keyboard focus should land after the next redraw (selectors, first usable wins). Without it,
+// the control that had focus is found again by its id.
+let focusAfter = null;
+
 export function renderUpload(container) {
   rerender = () => renderUpload(container);
+  const hadFocus = document.activeElement && container.contains(document.activeElement) ? document.activeElement.id : '';
+  const wanted = focusAfter ?? (hadFocus ? [`#${hadFocus}`] : []);
+  focusAfter = null;
   clear(container);
   const busy = local.phase === 'uploading';
   const { mode } = getConfig();
@@ -143,7 +152,7 @@ export function renderUpload(container) {
         title: local.error.name === 'ValidationError' ? 'Cannot analyse this file' : title,
         text,
         detail,
-        actions: local.validation?.ok ? [button('Try again', { kind: 'primary', onClick: startAnalysis })] : [],
+        actions: local.validation?.ok ? [button('Try again', { kind: 'primary', id: 'retry-btn', onClick: startAnalysis })] : [],
       }),
     );
   }
@@ -162,7 +171,7 @@ export function renderUpload(container) {
     panel.append(
       h(
         'div',
-        { class: 'state-box state-success', role: 'status', id: 'upload-success' },
+        { class: 'state-box state-success', role: 'status', id: 'upload-success', tabindex: '-1' },
         h('h3', { text: 'Analysis complete' }),
         originBadge(local.origin),
         h(
@@ -223,6 +232,14 @@ export function renderUpload(container) {
       button('Analyse log', { kind: 'primary', id: 'analyze-btn', disabled: !canStart || busy, onClick: startAnalysis }),
     ),
   );
+
+  for (const selector of wanted) {
+    const el = container.querySelector(selector);
+    if (el && !el.disabled) {
+      el.focus();
+      break;
+    }
+  }
 }
 
 /** Test hook: reset module state. */

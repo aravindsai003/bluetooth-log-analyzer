@@ -79,8 +79,39 @@ async function load() {
   if (root.isConnected) paint();
 }
 
+// ---- Keyboard focus across redraws ---------------------------------------------------
+// draw() and drawError() rebuild the list, which would drop focus to <body>. A handler may name where
+// focus should land (pendingFocus: selector or list of selectors, first usable wins); otherwise the
+// control that had focus is found again by its id, or by its row and data-action.
+
+let pendingFocus = null;
+
+function focusKey() {
+  const active = document.activeElement;
+  if (!active || !root.contains(active)) return null;
+  if (active.id) return `#${active.id}`;
+  const action = active.dataset?.action;
+  const rowId = active.closest('tr')?.dataset?.id;
+  if (!action) return null;
+  return `${rowId ? `tr[data-id="${CSS.escape(rowId)}"] ` : ''}[data-action="${action}"]`;
+}
+
+function applyFocus(wanted) {
+  const choices = [].concat(wanted ?? []);
+  for (const selector of choices) {
+    const el = root.querySelector(selector) ?? (selector === 'h1' ? root.parentElement?.querySelector('h1') : null);
+    if (el && !el.disabled) {
+      if (!el.matches('button, a, input, select, textarea') && !el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
+      el.focus();
+      return;
+    }
+  }
+}
+
 function drawError(error) {
   const { title, text, detail } = describeError(error);
+  const wanted = pendingFocus ?? focusKey();
+  pendingFocus = null;
   clear(root);
   appendNodes(
     root,
@@ -89,14 +120,15 @@ function drawError(error) {
       title,
       text,
       detail,
-      actions: [button('Retry', { kind: 'primary', id: 'history-retry', onClick: () => load() }), h('a', { class: 'btn btn-secondary', href: '#/upload', text: 'Upload a log' })],
+      actions: [button('Retry', { kind: 'primary', id: 'history-retry', onClick: () => { pendingFocus = ['#history-retry', 'h1']; load(); } }), h('a', { class: 'btn btn-secondary', href: '#/upload', text: 'Upload a log' })],
     }),
   );
+  applyFocus(wanted);
 }
 
 function noticeBox() {
   if (!notice) return null;
-  return h('div', { class: `notice notice-${notice.kind}`, id: 'history-notice', role: notice.kind === 'error' ? 'alert' : 'status', text: notice.text });
+  return h('div', { class: `notice notice-${notice.kind}`, id: 'history-notice', tabindex: '-1', role: notice.kind === 'error' ? 'alert' : 'status', text: notice.text });
 }
 
 function draw() {
@@ -105,6 +137,8 @@ function draw() {
   const rows = data.items.map(historyRow);
   const info = pageInfo(data);
   const ttl = data.origin === 'live' ? durationText(state.limits?.resultTtlSeconds) : null;
+  const wanted = pendingFocus ?? focusKey();
+  pendingFocus = null;
   clear(root);
 
   appendNodes(
@@ -119,6 +153,7 @@ function draw() {
         onClick: () => {
           notice = null;
           confirmingId = null;
+          pendingFocus = ['#history-refresh', 'h1'];
           load();
         },
       }),
@@ -150,6 +185,7 @@ function draw() {
       : table(rows, data.origin),
     info.hasPrev || info.hasNext ? pager(data, info) : null,
   );
+  applyFocus(wanted);
 }
 
 function table(rows, origin) {
@@ -200,7 +236,7 @@ function actions(r, origin, working) {
       h('span', { class: 'confirm-text', text: 'Delete this analysis?' }),
       origin === 'live' ? h('span', { class: 'confirm-note muted small', text: 'It is removed from the backend for good.' }) : null,
       h('button', { class: 'btn btn-danger btn-sm', type: 'button', dataset: { action: 'confirm-delete' }, disabled: locked, onClick: () => deleteRow(r), text: working === 'delete' ? 'Deleting…' : 'Delete' }),
-      h('button', { class: 'btn btn-secondary btn-sm', type: 'button', dataset: { action: 'cancel-delete' }, disabled: locked, onClick: () => { confirmingId = null; draw(); }, text: 'Cancel' }),
+      h('button', { class: 'btn btn-secondary btn-sm', type: 'button', dataset: { action: 'cancel-delete' }, disabled: locked, onClick: () => { confirmingId = null; pendingFocus = `tr[data-id="${CSS.escape(r.id)}"] [data-action="delete"]`; draw(); }, text: 'Cancel' }),
     );
   }
   return h(
@@ -216,14 +252,15 @@ function actions(r, origin, working) {
       onClick: () => downloadRow(r, origin),
       text: working === 'download' ? 'Downloading…' : 'Download report',
     }),
-    h('button', { class: 'btn btn-danger-outline btn-sm', type: 'button', dataset: { action: 'delete' }, disabled: locked, onClick: () => { confirmingId = r.id; notice = null; draw(); }, text: 'Delete' }),
+    h('button', { class: 'btn btn-danger-outline btn-sm', type: 'button', dataset: { action: 'delete' }, disabled: locked, onClick: () => { confirmingId = r.id; notice = null; pendingFocus = `tr[data-id="${CSS.escape(r.id)}"] [data-action="cancel-delete"]`; draw(); }, text: 'Delete' }),
   );
 }
 
 function pager(data, info) {
   const pages = Math.max(1, Math.ceil(info.total / data.limit));
   const page = Math.floor(data.offset / data.limit) + 1;
-  const go = (to) => () => {
+  const go = (to, id, other) => () => {
+    pendingFocus = [`#${id}`, `#${other}`, 'h1'];
     offset = to;
     notice = null;
     confirmingId = null;
@@ -232,9 +269,9 @@ function pager(data, info) {
   return h(
     'nav',
     { class: 'pager', 'aria-label': 'History pages' },
-    button('Previous', { id: 'history-prev', disabled: !info.hasPrev, onClick: go(info.prevOffset) }),
+    button('Previous', { id: 'history-prev', disabled: !info.hasPrev, onClick: go(info.prevOffset, 'history-prev', 'history-next') }),
     h('span', { class: 'muted small', id: 'history-page', text: `Page ${page} of ${pages}` }),
-    button('Next', { id: 'history-next', disabled: !info.hasNext, onClick: go(info.nextOffset) }),
+    button('Next', { id: 'history-next', disabled: !info.hasNext, onClick: go(info.nextOffset, 'history-next', 'history-prev') }),
   );
 }
 
@@ -310,5 +347,6 @@ async function deleteRow(r) {
   }
   busy = null;
   confirmingId = null;
+  pendingFocus = ['#history-notice', 'h1']; // the row is gone: land on the result message
   await load();
 }
