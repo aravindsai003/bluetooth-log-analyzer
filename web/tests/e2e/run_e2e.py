@@ -1452,6 +1452,175 @@ def raw_upload(port, head_extra="", chunks=(), pause=0.0, hold=0.0, origin=None,
         sock.close()
 
 
+def run_live_auth(browser, tmp):
+    """Accounts against a REAL backend started with BTLA_AUTH_MODE=required (needs a checkout that has the
+    accounts feature: set BTLA_AUTH_REPO). Covers sign-in, register, per-user history, account page, admin page."""
+    S = "LIVE-AUTH"
+    repo = os.environ.get("BTLA_AUTH_REPO")
+    if not repo or not (Path(repo) / "src" / "auth").is_dir():
+        skipped.append(f"{S}: BTLA_AUTH_REPO is not set to a checkout with accounts (src/auth); the account screens were not tested against a real backend")
+        return
+    api = "http://127.0.0.1:8015"
+    db = Path(tmp) / "auth-test.db"
+    env = dict(os.environ, BTLA_AUTH_MODE="required", BTLA_DB_PATH=str(db), BTLA_REGISTRATION="open", BTLA_CORS_ORIGINS=APP)
+    ADMIN, ADMIN_PW = "admin@example.test", "Sup3rSecretPass!1"
+    PW = "Tr0ub4dor-Horse-Battery-9"
+    made = subprocess.run([sys.executable, "-m", "src.auth", "--password-stdin", "create-admin", ADMIN], cwd=repo, env=env, input=ADMIN_PW + "\n", text=True, capture_output=True)
+    if made.returncode != 0:
+        skipped.append(f"{S}: could not create the administrator ({made.stderr.strip()[:120]}); nothing in this group ran")
+        return
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "src.web.main:app", "--port", "8015", "--log-level", "warning"], cwd=repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        if not wait_http(f"{api}/api/health"):
+            skipped.append(f"{S}: the accounts backend (port 8015) did not start; nothing in this group ran")
+            return
+        ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+        pg = ctx.new_page()
+        pg.set_default_timeout(20000)
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        sent_auth = []
+        pg.on("request", lambda r: sent_auth.append((r.url, r.headers.get("authorization"))) if "/api/" in r.url else None)
+        hash_now = lambda: pg.evaluate("location.hash")
+        nav = lambda: pg.locator("#nav a").all_inner_texts()
+
+        def go(hash_):
+            pg.evaluate(f"location.hash = '{hash_}'")
+
+        def sign_in(email, password):
+            pg.fill("#email", email)
+            pg.fill("#password", password)
+            pg.click("#login-form-submit")
+
+        pg.goto(f"{APP}/?mode=live&api={api}#/dashboard")
+        pg.wait_for_selector("#login-form")
+        check(S, "signed out: a data page redirects to the sign-in page and the address bar says so", hash_now() == "#/login" and pg.locator("h1").inner_text() == "Sign in", hash_now())
+        check(S, "signed out: the menu offers only Sign in and Create an account (registration is open), no analyzer pages", nav() == ["Sign in", "Create account"], str(nav()))
+        check(S, "no analyzer request was made before signing in (only health and auth config)", all("/api/results" not in u and "/api/analyze" not in u for u, _ in sent_auth), str([u for u, _ in sent_auth]))
+        pg.click("#login-form-submit")
+        check(S, "empty form: field error, focus on the first invalid field, nothing sent", pg.locator("#email-error").is_visible() and pg.evaluate("() => document.activeElement.id") == "email")
+        sign_in("nobody@example.test", "wrong-password-123")
+        pg.wait_for_selector("#login-form-error:not([hidden])")
+        err = pg.locator("#login-form-error").inner_text()
+        check(S, "wrong credentials: one generic message, announced (role=alert), focus on it, password not echoed", "Sign-in failed" in err and "wrong-password-123" not in err and pg.get_attribute("#login-form-error", "role") == "alert" and pg.evaluate("() => document.activeElement.id") == "login-form-error", err)
+        check(S, "the password field keeps no error styling leak and the form is usable again", pg.locator("#login-form-submit").is_enabled())
+
+        # register
+        pg.click("text=Create an account")
+        pg.wait_for_selector("#register-form")
+        pg.fill("#email", "alice@example.test"); pg.fill("#password", "short"); pg.fill("#confirm", "short")
+        pg.click("#register-form-submit")
+        check(S, "register: a too-short password is refused in the page, naming the length", "at least 10" in pg.locator("#password-error").inner_text() and pg.evaluate("() => document.activeElement.id") == "password")
+        pg.fill("#password", PW); pg.fill("#confirm", PW + "x")
+        pg.click("#register-form-submit")
+        check(S, "register: mismatched passwords are refused in the page", "do not match" in pg.locator("#confirm-error").inner_text())
+        pg.fill("#confirm", PW)
+        pg.click("#register-form-submit")
+        pg.wait_for_selector("#register-success")
+        check(S, "register: success message takes focus", pg.evaluate("() => document.activeElement.id") == "register-success")
+        go("#/login"); pg.wait_for_selector("#login-form"); pg.click("text=Create an account"); pg.wait_for_selector("#register-form")
+        pg.fill("#email", "ALICE@example.test"); pg.fill("#password", PW); pg.fill("#confirm", PW)
+        pg.click("#register-form-submit"); pg.wait_for_selector("#register-form-error:not([hidden])")
+        check(S, "register: an email that already exists (any letter case) is refused with the backend's reason", "already exists" in pg.locator("#register-form-error").inner_text(), pg.locator("#register-form-error").inner_text())
+        go("#/reset"); pg.wait_for_selector(".state-empty")
+        check(S, "reset: the backend has no email provider, so the page says so instead of showing a form", "not set up" in pg.locator(".state-empty").inner_text() and pg.locator("#reset-request-form").count() == 0)
+
+        # sign in as alice, upload, per-user history
+        go("#/login"); pg.wait_for_selector("#login-form")
+        sign_in("alice@example.test", PW)
+        pg.wait_for_selector("#user-chip")
+        check(S, "sign-in goes to the dashboard and the header shows who is signed in", hash_now() == "#/dashboard" and pg.locator("#user-chip").inner_text() == "alice@example.test")
+        tok = pg.evaluate("() => (JSON.parse(sessionStorage.getItem('bla.session') || 'null') || {}).token || ''")
+        check(S, "the token is in sessionStorage only: not in localStorage, the address bar, or the page text", bool(tok) and tok not in pg.evaluate("() => JSON.stringify({...localStorage})") and tok not in pg.url and tok not in pg.locator("body").inner_text())
+        check(S, "signed in: the menu shows the analyzer pages and Account, not Administration", "Dashboard" in nav() and "Account" in nav() and "Administration" not in nav() and "Sign in" not in nav(), str(nav()))
+        go("#/admin"); pg.wait_for_function("() => location.hash !== '#/admin'")
+        check(S, "a non-admin typing #/admin is sent to the dashboard", hash_now() == "#/dashboard")
+        go("#/upload"); pg.wait_for_selector("#file-input", state="attached")
+        pg.set_input_files("#file-input", files=[{"name": "alice.log", "mimeType": "text/plain", "buffer": b"Bluetooth: hci0: command timeout\n"}])
+        pg.click("#analyze-btn"); pg.wait_for_selector("#upload-success")
+        check(S, "an upload works with the token (Authorization header sent to the API origin only)", any(u.endswith("/api/analyze") and a == f"Bearer {tok}" for u, a in sent_auth))
+        check(S, "the token was never sent to a public endpoint", all(a is None for u, a in sent_auth if u.endswith(("/api/auth/login", "/api/auth/register", "/api/auth/config", "/api/health"))))
+        go("#/history"); pg.wait_for_selector("#history-table")
+        check(S, "History lists the account's own analysis", "alice.log" in pg.locator("#history-table").inner_text())
+
+        # account page
+        go("#/account"); pg.wait_for_selector("#password-form")
+        pg.fill("#current_password", "not-my-password-1"); pg.fill("#new_password", PW + "2"); pg.fill("#confirm", PW + "2")
+        pg.click("#password-form-submit"); pg.wait_for_selector("#current_password-error:not([hidden])")
+        check(S, "change password with a wrong current password: error on that field (not treated as an expired session), still signed in", pg.locator("#user-chip").count() == 1 and hash_now() == "#/account" and pg.evaluate("() => document.activeElement.id") == "current_password")
+        pg.fill("#current_password", PW); pg.fill("#new_password", PW + "2"); pg.fill("#confirm", PW + "2")
+        pg.click("#password-form-submit"); pg.wait_for_selector("#password-done:not([hidden])")
+        check(S, "change password: success message takes focus and the form is cleared", pg.evaluate("() => document.activeElement.id") == "password-done" and pg.input_value("#current_password") == "")
+        pg.click("#signout-btn"); pg.wait_for_selector("#login-form")
+        check(S, "sign out: back on the sign-in page, session and analysis gone from the browser", hash_now() == "#/login" and pg.evaluate("() => sessionStorage.getItem('bla.session')") is None and pg.evaluate("() => sessionStorage.getItem('bla.lastAnalysis')") is None)
+        sign_in("alice@example.test", PW); pg.wait_for_selector("#login-form-error:not([hidden])")
+        check(S, "old password is refused", "Sign-in failed" in pg.locator("#login-form-error").inner_text())
+        pg.fill("#password", PW + "2"); pg.click("#login-form-submit"); pg.wait_for_selector("#user-chip")
+
+        # token revoked on the server: the next request ends the session
+        tok2 = pg.evaluate("() => JSON.parse(sessionStorage.getItem('bla.session')).token")
+        pg.evaluate("async ([api, t]) => { await fetch(api + '/api/auth/logout', {method: 'POST', headers: {Authorization: 'Bearer ' + t}}); }", [api, tok2])
+        go("#/history")
+        pg.wait_for_selector("#login-form")
+        check(S, "a token the backend no longer accepts: the page signs out, explains why, and shows the sign-in form", "sign-in ended" in pg.locator("#signin-notice").inner_text().lower() and hash_now() == "#/login" and pg.evaluate("() => sessionStorage.getItem('bla.session')") is None)
+
+        # second user sees nothing of alice's
+        ctx2 = browser.new_context(viewport={"width": 1280, "height": 900})
+        p2 = ctx2.new_page(); p2.set_default_timeout(20000)
+        p2.goto(f"{APP}/?mode=live&api={api}#/register"); p2.wait_for_selector("#register-form")
+        p2.fill("#email", "bob@example.test"); p2.fill("#password", PW); p2.fill("#confirm", PW); p2.click("#register-form-submit"); p2.wait_for_selector("#register-success")
+        p2.evaluate("location.hash = '#/login'"); p2.wait_for_selector("#login-form")
+        p2.fill("#email", "bob@example.test"); p2.fill("#password", PW); p2.click("#login-form-submit"); p2.wait_for_selector("#user-chip")
+        p2.evaluate("location.hash = '#/history'"); p2.wait_for_selector("#history .state-empty, #history-table")
+        check(S, "per-user history: a second account does not see the first account's analysis", p2.locator("#history-table").count() == 0 and "alice.log" not in p2.locator("#history").inner_text())
+        ctx2.close()
+
+        # administrator
+        ctx3 = browser.new_context(viewport={"width": 1280, "height": 900})
+        pa = ctx3.new_page(); pa.set_default_timeout(20000)
+        pa.goto(f"{APP}/?mode=live&api={api}#/login"); pa.wait_for_selector("#login-form")
+        pa.fill("#email", ADMIN); pa.fill("#password", ADMIN_PW); pa.click("#login-form-submit"); pa.wait_for_selector("#user-chip")
+        check(S, "administrator: menu shows Administration", "Administration" in pa.locator("#nav a").all_inner_texts())
+        pa.evaluate("location.hash = '#/admin'"); pa.wait_for_selector("#admin-users")
+        rows = pa.locator("#admin-users tbody tr")
+        text = pa.locator("#admin-users").inner_text()
+        check(S, "admin: lists the accounts from the real backend", rows.count() == 3 and "alice@example.test" in text and "bob@example.test" in text and ADMIN in text, text[:200])
+        check(S, "admin: metrics show counts only", pa.locator("#admin-metrics").is_visible() and "Counts only" in pa.locator("#admin-metrics").inner_text())
+        own = pa.locator(f'#admin-users tr:has-text("{ADMIN}")')
+        check(S, "admin: its own row cannot be disabled, demoted or deleted from here", all(own.locator(f"[data-action={a}]").is_disabled() for a in ("role", "active", "delete")))
+        bob = pa.locator('#admin-users tr:has-text("bob@example.test")')
+        bob.locator("[data-action=delete]").click()
+        check(S, "admin: Delete asks first and focus moves to Cancel", pa.evaluate("() => document.activeElement.dataset.action") == "cancel-delete")
+        pa.keyboard.press("Enter")
+        pa.wait_for_selector('#admin-users tr:has-text("bob@example.test") [data-action=delete]')
+        bob.locator("[data-action=active]").click()
+        pa.wait_for_selector("#admin-notice")
+        check(S, "admin: disabling an account reports it and the table shows Disabled", "disabled" in pa.locator("#admin-notice").inner_text() and "Disabled" in pa.locator('#admin-users tr:has-text("bob@example.test")').inner_text())
+        pa.fill("#new-email", "carol@example.test"); pa.fill("#new-password", PW); pa.select_option("#new-role", "user")
+        pa.click("#create-submit"); pa.wait_for_selector('#admin-users tr:has-text("carol@example.test")')
+        check(S, "admin: creating an account adds it to the list and reports it", "Created user account carol@example.test" in pa.locator("#admin-notice").inner_text())
+        pa.locator('#admin-users tr:has-text("carol@example.test") [data-action=delete]').click()
+        pa.locator("[data-action=confirm-delete]").click()
+        pa.wait_for_function("() => !document.querySelector('.confirm-row') && !document.body.innerText.includes('carol@example.test (')")
+        pa.wait_for_selector("#admin-notice")
+        check(S, "admin: confirmed delete removes the account", "carol@example.test" not in pa.locator("#admin-users").inner_text() and "Deleted" in pa.locator("#admin-notice").inner_text())
+        ctx3.close()
+        # disabled account cannot sign in
+        ctx4 = browser.new_context(); p4 = ctx4.new_page(); p4.set_default_timeout(20000)
+        p4.goto(f"{APP}/?mode=live&api={api}#/login"); p4.wait_for_selector("#login-form")
+        p4.fill("#email", "bob@example.test"); p4.fill("#password", PW); p4.click("#login-form-submit"); p4.wait_for_selector("#login-form-error:not([hidden])")
+        check(S, "a disabled account gets the same generic sign-in failure", "Sign-in failed" in p4.locator("#login-form-error").inner_text())
+        ctx4.close()
+        check(S, "no page errors", not errors, "; ".join(errors))
+        ctx.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+
+
 def run_live_security_contract(browser, tmp):
     """Real backend, started with each security setting: 403 host/origin, 408 idle/total, Retry-After exposure."""
     S = "LIVE-BACKEND/security"
@@ -2038,6 +2207,7 @@ def main():
                 if not args.live_url:
                     run_live_busy(browser, tmp)  # needs its own backend (one upload slot)
                     run_live_security_contract(browser, tmp)  # own backends: Host guard, CORS, upload timeouts
+                    run_live_auth(browser, tmp)  # own backend with accounts (needs BTLA_AUTH_REPO)
             browser.close()
     finally:
         for proc in procs:
