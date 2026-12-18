@@ -1569,6 +1569,22 @@ def run_live_auth(browser, tmp):
         pg.wait_for_selector("#login-form")
         check(S, "a token the backend no longer accepts: the page signs out, explains why, and shows the sign-in form", "sign-in ended" in pg.locator("#signin-notice").inner_text().lower() and hash_now() == "#/login" and pg.evaluate("() => sessionStorage.getItem('bla.session')") is None)
 
+        # an upload with a token the backend rejects: the backend answers 401 before reading the body
+        pg.fill("#email", "alice@example.test"); pg.fill("#password", PW + "2"); pg.click("#login-form-submit"); pg.wait_for_selector("#user-chip")
+        tok3 = pg.evaluate("() => JSON.parse(sessionStorage.getItem('bla.session')).token")
+        pg.evaluate("async ([api, t]) => { await fetch(api + '/api/auth/logout', {method: 'POST', headers: {Authorization: 'Bearer ' + t}}); }", [api, tok3])
+        go("#/upload"); pg.wait_for_selector("#file-input", state="attached")
+        big = (b"Bluetooth: hci0: command timeout 0x0c1a for the sake of size 0123456789\n") * 65000  # about 4.5 MB, under the 5 MiB upload limit
+        pg.set_input_files("#file-input", files=[{"name": "big.log", "mimeType": "text/plain", "buffer": big}])
+        pg.click("#analyze-btn")
+        pg.wait_for_selector("#login-form, #upload-form-error, .state-error", timeout=60000)
+        outcome = pg.locator("#login-form").count() == 1
+        check(S, "a large upload with a rejected token ends in the sign-in page with the notice (not a network error)", outcome and "sign-in ended" in pg.locator("#signin-notice").inner_text().lower(), pg.locator("main").inner_text()[:200])
+        pg.fill("#email", "alice@example.test"); pg.fill("#password", PW + "2"); pg.click("#login-form-submit"); pg.wait_for_selector("#user-chip")
+        go("#/history"); pg.wait_for_selector("#history-privacy")
+        privacy = pg.locator("#history-privacy").inner_text()
+        check(S, "History tells a signed-in user the analyses belong to their account, and does not claim anyone can see them", "belong to your account" in privacy and "administrators too" in privacy and "Anyone who can reach" not in privacy, privacy)
+
         # second user sees nothing of alice's
         ctx2 = browser.new_context(viewport={"width": 1280, "height": 900})
         p2 = ctx2.new_page(); p2.set_default_timeout(20000)

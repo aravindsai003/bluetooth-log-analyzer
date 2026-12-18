@@ -13,7 +13,7 @@ import { renderDiagnostics } from './diagnostics.js';
 import { renderHistory } from './history.js';
 import { renderReports } from './reports.js';
 import { renderResults } from './results.js';
-import { currentUser, endSession, getAuthSettings, onSessionChange, resetAuthSettings, setAuthSettings, updateUser } from './session.js';
+import { accountsRequired, currentUser, endSession, getAuthSettings, onSessionChange, resetAuthSettings, setAuthSettings, updateUser } from './session.js';
 import { forgetLast, refreshLimits, resetFilters, restoreLast, state, subscribe } from './state.js';
 import { renderUpload } from './upload.js';
 import { button, clear, describeError, h, originBadge, stateBox } from './ui.js';
@@ -36,10 +36,6 @@ const ROUTES = [
 
 // Accounts are used only in live mode when the backend says auth_mode is "required".
 let authReady = false; // false until GET /api/auth/config has been asked (or failed) for the current settings
-
-function accountsRequired() {
-  return getConfig().mode === 'live' && getAuthSettings().mode === 'required';
-}
 
 /** May the current visitor see this route? Without accounts only the analyzer pages exist. */
 function allowed(route) {
@@ -105,6 +101,7 @@ function renderView() {
     main.append(stateBox({ kind: 'loading', title: 'Checking the backend…' }));
     return;
   }
+  main.dataset.route = route.id; // lets late async results check that their page is still the one on screen
   route.render(main);
 }
 
@@ -146,7 +143,7 @@ function renderHeader(healthState = lastHealth) {
   } else if (mode === 'live' && pageUnencrypted && apiKind === 'same-origin') {
     banner.hidden = false;
     banner.classList.add('is-blocked');
-    banner.append(h('strong', { id: 'insecure-page', text: 'NOT ENCRYPTED' }), ` — this page and its backend are reached over plain http at ${location.host}, not on this computer. Logs you upload and the results can be read by others on the network. There is no sign-in either.`);
+    banner.append(h('strong', { id: 'insecure-page', text: 'NOT ENCRYPTED' }), ` — this page and its backend are reached over plain http at ${location.host}, not on this computer. Logs you upload and the results can be read by others on the network. ${accountsRequired() ? 'A password or sign-in token sent from this page can be read too.' : 'There is no sign-in either.'}`);
   } else {
     banner.classList.remove('is-blocked');
   }

@@ -4,6 +4,8 @@
 // is never put in a URL, never logged, and is only ever sent to the API origin it came from.
 // Nothing here talks to the network; api.js reads the token and reports 401s.
 
+import { getConfig } from './config.js';
+
 const KEY = 'bla.session';
 const TOKEN_RE = /^[A-Za-z0-9_-]{16,256}$/;
 
@@ -105,6 +107,11 @@ export function getAuthSettings() {
 
 export function setAuthSettings(next) {
   authSettings = { ...DEFAULT_AUTH, ...next, known: true };
+}
+
+/** Accounts are in use: Live mode and the backend reported auth_mode "required". */
+export function accountsRequired() {
+  return getConfig().mode === 'live' && authSettings.mode === 'required';
 }
 
 export function resetAuthSettings() {

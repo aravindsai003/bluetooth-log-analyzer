@@ -12,6 +12,7 @@ import { durationText, historyRow, pageInfo } from './model.js';
 import { MOCK_BANNER, downloadName } from './reports.js';
 import { forgetLast, lastAnalysisId, loadAnalysis, state } from './state.js';
 import { appendNodes, button, clear, describeError, downloadText, formatDateTime, h, originBadge, redactionBadge, stateBox } from './ui.js';
+import { accountsRequired } from './session.js';
 
 // State of the current visit. loadAnalysis() and forgetLast() notify the whole app, which
 // re-renders the current view; so this view keeps its state while the visit lasts and always
@@ -171,7 +172,9 @@ function draw() {
           'p',
           { class: 'notice notice-privacy', id: 'history-privacy', role: 'note' },
           h('strong', { text: 'Saved by the backend, not by this browser. ' }),
-          'Delete removes the saved analysis, its findings and its report from the backend for good. Anyone who can reach this backend can see, open and delete these analyses (version 1.0 has no sign-in), and analyses uploaded without MAC masking are saved with real MAC addresses.',
+          accountsRequired()
+            ? 'Delete removes the saved analysis, its findings and its report from the backend for good. These analyses belong to your account: other users, and administrators too, cannot see them. Analyses uploaded without MAC masking are saved with real MAC addresses.'
+            : 'Delete removes the saved analysis, its findings and its report from the backend for good. Anyone who can reach this backend can see, open and delete these analyses (this backend has no sign-in), and analyses uploaded without MAC masking are saved with real MAC addresses.',
         )
       : null,
     ttl ? h('p', { class: 'muted small', id: 'history-retention', text: `The backend keeps each analysis for about ${ttl}, then it expires.` }) : null,
