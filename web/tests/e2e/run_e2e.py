@@ -1476,7 +1476,9 @@ def run_live_auth(browser, tmp):
         return
     api = "http://127.0.0.1:8015"
     db = Path(tmp) / "auth-test.db"
-    env = dict(os.environ, BTLA_AUTH_MODE="required", BTLA_DB_PATH=str(db), BTLA_REGISTRATION="open", BTLA_CORS_ORIGINS=APP)
+    # this group signs in far more than 10 times a minute from one address: lift the rate limit here
+    # (the limit itself is tested by run_live_rate_limit with the defaults)
+    env = dict(os.environ, BTLA_AUTH_MODE="required", BTLA_DB_PATH=str(db), BTLA_REGISTRATION="open", BTLA_CORS_ORIGINS=APP, BTLA_RATE_LIMIT_ATTEMPTS="1000")
     ADMIN, ADMIN_PW = "admin@example.test", "Sup3rSecretPass!1"
     PW = "Tr0ub4dor-Horse-Battery-9"
     made = subprocess.run([sys.executable, "-m", "src.auth", "--password-stdin", "create-admin", ADMIN], cwd=repo, env=env, input=ADMIN_PW + "\n", text=True, capture_output=True)
@@ -1745,6 +1747,91 @@ def run_live_auth(browser, tmp):
         q.wait_for_selector(".state-error")
         check(S, "backend unreachable: a plain 'could not reach' error, no sign-in form invented, no crash", "reach" in q.locator("main").inner_text().lower() and q.locator("#login-form").count() == 0, q.locator("main").inner_text()[:160])
         c3.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+
+
+def run_live_rate_limit(browser, tmp):
+    """Sign-in rate limit on a REAL accounts backend started with the default allowance (10 calls) and a 3-second
+    window, so the test waits seconds. Needs a checkout whose backend has the limiter (BTLA_AUTH_REPO)."""
+    S = "LIVE-RATE-LIMIT"
+    repo = os.environ.get("BTLA_AUTH_REPO")
+    if not repo or not (Path(repo) / "src" / "auth").is_dir():
+        skipped.append(f"{S}: BTLA_AUTH_REPO is not set to a checkout with accounts (src/auth); nothing in this group ran")
+        return
+    cfg = Path(repo) / "src" / "config.py"
+    if "BTLA_RATE_LIMIT_ATTEMPTS" not in (cfg.read_text() if cfg.is_file() else ""):
+        skipped.append(f"{S}: this backend has no sign-in rate limit (no BTLA_RATE_LIMIT_ATTEMPTS in src/config.py); nothing in this group ran")
+        return
+    import http.client
+    port = 8022
+    api = f"http://127.0.0.1:{port}"
+    db = Path(tmp) / "rate-limit.db"
+    env = dict(os.environ, BTLA_AUTH_MODE="required", BTLA_DB_PATH=str(db), BTLA_REGISTRATION="open", BTLA_CORS_ORIGINS=APP, BTLA_RATE_LIMIT_WINDOW_SECONDS="3")
+    env.pop("BTLA_RATE_LIMIT_ATTEMPTS", None)  # the default allowance (10)
+    ADMIN, ADMIN_PW = "admin@example.test", "Sup3rSecretPass!1"
+    made = subprocess.run([sys.executable, "-m", "src.auth", "--password-stdin", "create-admin", ADMIN], cwd=repo, env=env, input=ADMIN_PW + "\n", text=True, capture_output=True)
+    if made.returncode != 0:
+        skipped.append(f"{S}: could not create the administrator ({made.stderr.strip()[:120]}); nothing in this group ran")
+        return
+
+    def login(email, password, origin=APP):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        try:
+            c.request("POST", "/api/auth/login", body=json.dumps({"email": email, "password": password}), headers={"Content-Type": "application/json", "Origin": origin})
+            r = c.getresponse()
+            body = r.read()
+            try:
+                data = json.loads(body) if body else None
+            except ValueError:
+                data = None
+            return r.status, {k.lower(): v for k, v in r.getheaders()}, data
+        finally:
+            c.close()
+
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "src.web.main:app", "--port", str(port), "--log-level", "warning"], cwd=repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        if not wait_http(f"{api}/api/health"):
+            skipped.append(f"{S}: the rate-limit backend (port {port}) did not start; nothing in this group ran")
+            return
+        started = time.time()
+        first = [login("nobody@example.test", "Wrong-Passw0rd-xyz1")[0] for _ in range(10)]
+        took = time.time() - started
+        if took > 2.0:
+            skipped.append(f"{S}: the first 10 calls took {took:.1f}s, too close to the 3 s window to judge; nothing in this group ran")
+            return
+        check(S, "calls 1 to 10 are answered normally (401 for a wrong password)", first == [401] * 10, str(first))
+
+        # call 11, made by a script in a page on an allowed origin: it must be able to read Retry-After
+        ctx = browser.new_context()
+        pg = ctx.new_page()
+        pg.set_default_timeout(20000)
+        pg.goto(f"{APP}/?mode=mock")
+        pg.wait_for_selector("html[data-ready=true]")
+        seen = pg.evaluate("""async (api) => { const r = await fetch(api + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'nobody@example.test', password: 'Wrong-Passw0rd-xyz1' }) });
+          return { status: r.status, retryAfter: r.headers.get('Retry-After'), body: await r.json() }; }""", api)
+        ra = seen["retryAfter"]
+        check(S, "call 11 is 429 with error.code rate_limited", seen["status"] == 429 and seen["body"]["error"]["code"] == "rate_limited", str(seen)[:200])
+        check(S, "a script on an allowed origin can read Retry-After, a whole number of seconds from 1 to 3 (window 3 s)", ra is not None and re.fullmatch(r"[0-9]+", ra) is not None and 1 <= int(ra) <= 3, str(ra))
+        ctx.close()
+        s2, h2, d2 = login("nobody@example.test", "Wrong-Passw0rd-xyz1")
+        expose = h2.get("access-control-expose-headers", "").lower()
+        check(S, "the 429 names Retry-After in Access-Control-Expose-Headers and allows the listed origin", s2 == 429 and "retry-after" in expose and h2.get("access-control-allow-origin") == APP, str(h2)[:200])
+        first_ra = int(h2["retry-after"])
+
+        time.sleep(1.2)
+        later = [login("nobody@example.test", "Wrong-Passw0rd-xyz1") for _ in range(5)]
+        ras = [int(h["retry-after"]) for st, h, _ in later if st == 429 and "retry-after" in h]
+        check(S, "5 more refused calls a few seconds later are all 429, and Retry-After did not go up (it counts down)", len(ras) == 5 and max(ras) <= first_ra and ras[-1] <= first_ra, f"first {first_ra}, later {ras}, statuses {[st for st, _, _ in later]}")
+        check(S, "a refused call's body is never an unmasked sign-in answer (no token, no account detail)", all("token" not in json.dumps(d or {}) for _, _, d in later))
+
+        time.sleep(first_ra + 0.5)  # the window has passed
+        st, h, d = login(ADMIN, ADMIN_PW)
+        check(S, "after the window has passed a sign-in works again", st == 200 and isinstance(d, dict) and d.get("token_type") == "Bearer", f"{st} {str(d)[:80]}")
     finally:
         proc.terminate()
         try:
@@ -2340,6 +2427,7 @@ def main():
                     run_live_busy(browser, tmp)  # needs its own backend (one upload slot)
                     run_live_security_contract(browser, tmp)  # own backends: Host guard, CORS, upload timeouts
                     run_live_auth(browser, tmp)  # own backend with accounts (needs BTLA_AUTH_REPO)
+                    run_live_rate_limit(browser, tmp)  # own backend with the default sign-in allowance
             browser.close()
     finally:
         for proc in procs:
