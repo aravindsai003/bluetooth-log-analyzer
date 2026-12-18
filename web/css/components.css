@@ -4,14 +4,16 @@
    Nothing in the current pages uses them yet, so importing this file changes no existing screen.  Colour, spacing and
    radius come from tokens only.  Imported by style.css. */
 
+/* Naming: classes here are .form-field*, .form-links, .segmented*, .otp ... never .field / .field-error / .auth-links:
+   those belong to the account screens (css/auth.css, owned by NEXUS) and must not be restyled from here. */
 /* ---- Form field: label, control, help, error ------------------------------------------------ */
-.field { display: grid; gap: .35rem; margin: 0 0 1rem; }
-.field-label { font-size: .85rem; font-weight: 500; color: var(--text); }
-.field-help { margin: 0; font-size: .8rem; color: var(--text-dim); }
-.field-error { margin: 0; font-size: .8rem; color: var(--error); }
+.form-field { display: grid; gap: .35rem; margin: 0 0 1rem; }
+.form-field-label { font-size: .85rem; font-weight: 500; color: var(--text); }
+.form-field-help { margin: 0; font-size: .8rem; color: var(--text-dim); }
+.form-field-error { margin: 0; font-size: .8rem; color: var(--error); }
 /* An error is never colour alone: the message text is always present and the field carries aria-invalid. */
-.field.has-error .input, .input[aria-invalid="true"] { border-color: var(--error); }
-.field-error::before { content: "Error: "; font-weight: 600; }
+.form-field.has-error .input, .input[aria-invalid="true"] { border-color: var(--error); }
+.form-field-error::before { content: "Error: "; font-weight: 600; }
 
 /* Password (or any input) with a trailing button, e.g. "Show" */
 .input-group { display: flex; align-items: stretch; }
@@ -46,7 +48,7 @@ body[data-shell="auth"] .sidebar, body[data-shell="auth"] .topbar { display: non
 .auth-sub { text-align: center; color: var(--text-dim); margin: 0 0 1.5rem; }
 .auth-card .btn-primary, .auth-card .input { width: 100%; }
 .auth-card .btn { justify-content: center; }
-.auth-links { display: flex; justify-content: space-between; gap: 1rem; font-size: .85rem; margin-top: 1rem; }
+.form-links { display: flex; justify-content: space-between; gap: 1rem; font-size: .85rem; margin-top: 1rem; }
 
 /* ---- Admin area tag (design foundation: no admin behaviour exists yet) ------------------------- */
 .admin-tag { display: inline-block; padding: .05rem .45rem; border-radius: var(--radius-sm); font-size: .68rem; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--accent-contrast); background: var(--accent); }

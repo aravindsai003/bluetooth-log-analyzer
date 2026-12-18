@@ -47,10 +47,10 @@ export function themeControl() {
 
   const element = h(
     'div',
-    { class: 'field' },
-    h('span', { class: 'field-label', id: 'cfg-theme-label', text: 'Theme' }),
+    { class: 'form-field' },
+    h('span', { class: 'form-field-label', id: 'cfg-theme-label', text: 'Theme' }),
     group,
-    h('p', { class: 'field-help', text: 'System follows your device setting.' }),
+    h('p', { class: 'form-field-help', text: 'System follows your device setting.' }),
   );
 
   // Another tab (or the OS, while "System" is chosen) can change the preference while the dialog is open.
