@@ -15,7 +15,7 @@ import { renderReports } from './reports.js';
 import { renderResults } from './results.js';
 import { accountsRequired, currentUser, endSession, getAuthSettings, onSessionChange, resetAuthSettings, setAuthSettings, updateUser } from './session.js';
 import { forgetLast, refreshLimits, resetFilters, restoreLast, state, subscribe } from './state.js';
-import { renderUpload } from './upload.js';
+import { renderUpload, resetUpload } from './upload.js';
 import { button, clear, describeError, h, originBadge, stateBox } from './ui.js';
 
 // scope: 'data' = the analyzer pages, 'guest' = sign-in screens, 'user' = signed-in account page, 'admin' = administrators.
@@ -332,6 +332,7 @@ function boot() {
     state.error = null;
     forgetLast();
     resetFilters();
+    resetUpload(); // a file one person chose must not be offered to the next
     if (reason === 'expired') setSignInNotice('Your sign-in ended. Please sign in again.');
     renderHeader();
     if (reason === 'signed-in') return; // the sign-in form moves on to the dashboard itself
