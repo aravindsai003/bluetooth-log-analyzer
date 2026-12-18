@@ -70,7 +70,11 @@ function pick(file) {
 let focusAfter = null;
 
 export function renderUpload(container) {
-  rerender = () => renderUpload(container);
+  // An upload finishing after the user left this page (for example a 401 sent them to the sign-in page)
+  // must not paint the upload view over whatever is on screen now.
+  rerender = () => {
+    if (container.dataset.route === 'upload') renderUpload(container);
+  };
   const hadFocus = document.activeElement && container.contains(document.activeElement) ? document.activeElement.id : '';
   const wanted = focusAfter ?? (hadFocus ? [`#${hadFocus}`] : []);
   focusAfter = null;

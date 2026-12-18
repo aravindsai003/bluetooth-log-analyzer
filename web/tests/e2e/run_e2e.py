@@ -1569,6 +1569,40 @@ def run_live_auth(browser, tmp):
         pg.wait_for_selector("#login-form")
         check(S, "a token the backend no longer accepts: the page signs out, explains why, and shows the sign-in form", "sign-in ended" in pg.locator("#signin-notice").inner_text().lower() and hash_now() == "#/login" and pg.evaluate("() => sessionStorage.getItem('bla.session')") is None)
 
+        # an upload with a token the backend rejects: the backend answers 401 before reading the body
+        pg.fill("#email", "alice@example.test"); pg.fill("#password", PW + "2"); pg.click("#login-form-submit"); pg.wait_for_selector("#user-chip")
+        tok3 = pg.evaluate("() => JSON.parse(sessionStorage.getItem('bla.session')).token")
+        pg.evaluate("async ([api, t]) => { await fetch(api + '/api/auth/logout', {method: 'POST', headers: {Authorization: 'Bearer ' + t}}); }", [api, tok3])
+        go("#/upload"); pg.wait_for_selector("#file-input", state="attached")
+        big = (b"Bluetooth: hci0: command timeout 0x0c1a for the sake of size 0123456789\n") * 65000  # about 4.5 MB, under the 5 MiB upload limit
+        pg.set_input_files("#file-input", files=[{"name": "big.log", "mimeType": "text/plain", "buffer": big}])
+        pg.click("#analyze-btn")
+        pg.wait_for_selector("#login-form, #upload-form-error, .state-error", timeout=60000)
+        outcome = pg.locator("#login-form").count() == 1
+        check(S, "a large upload with a rejected token ends in the sign-in page with the notice (not a network error)", outcome and "sign-in ended" in pg.locator("#signin-notice").inner_text().lower(), pg.locator("main").inner_text()[:200])
+        pg.fill("#email", "alice@example.test"); pg.fill("#password", PW + "2"); pg.click("#login-form-submit"); pg.wait_for_selector("#user-chip")
+        go("#/history"); pg.wait_for_selector("#history-privacy")
+        privacy = pg.locator("#history-privacy").inner_text()
+        check(S, "History tells a signed-in user the analyses belong to their account, and does not claim anyone can see them", "belong to your account" in privacy and "administrators too" in privacy and "Anyone who can reach" not in privacy, privacy)
+
+        # one person signs out and another signs in, in the same tab: nothing of the first may remain
+        go("#/upload"); pg.wait_for_selector("#file-input", state="attached")
+        pg.set_input_files("#file-input", files=[{"name": "alice-private.log", "mimeType": "text/plain", "buffer": b"Bluetooth: hci0: command timeout\n"}])
+        pg.click("#analyze-btn"); pg.wait_for_selector("#upload-success")
+        go("#/dashboard"); pg.wait_for_selector("#latest-note, .state-box")
+        check(S, "(setup) the signed-in user's analysis is on the dashboard", "alice-private.log" in pg.locator("main").inner_text())
+        pg.click("#signout-header"); pg.wait_for_selector("#login-form")
+        check(S, "sign out clears the last-analysis id and leaves nothing of the analysis on the page", pg.evaluate("() => sessionStorage.getItem('bla.lastAnalysis')") is None and "alice-private.log" not in pg.locator("body").inner_text())
+        pg.click("text=Create an account"); pg.wait_for_selector("#register-form")
+        pg.fill("#email", "dave@example.test"); pg.fill("#password", PW); pg.fill("#confirm", PW); pg.click("#register-form-submit"); pg.wait_for_selector("#register-success")
+        pg.click("#register-success a"); pg.wait_for_selector("#login-form")
+        sign_in("dave@example.test", PW); pg.wait_for_selector("#user-chip")
+        pg.wait_for_selector("main .state-box, main .panel")
+        check(S, "the next person starts clean: no earlier analysis on the dashboard", "alice-private.log" not in pg.locator("main").inner_text() and pg.locator("#user-chip").inner_text() == "dave@example.test")
+        go("#/history"); pg.wait_for_selector("#history .state-empty, #history-table")
+        check(S, "the next person's History does not list the earlier person's analyses", "alice" not in pg.locator("#history").inner_text())
+        pg.click("#signout-header"); pg.wait_for_selector("#login-form")
+
         # second user sees nothing of alice's
         ctx2 = browser.new_context(viewport={"width": 1280, "height": 900})
         p2 = ctx2.new_page(); p2.set_default_timeout(20000)
@@ -1589,7 +1623,7 @@ def run_live_auth(browser, tmp):
         pa.evaluate("location.hash = '#/admin'"); pa.wait_for_selector("#admin-users")
         rows = pa.locator("#admin-users tbody tr")
         text = pa.locator("#admin-users").inner_text()
-        check(S, "admin: lists the accounts from the real backend", rows.count() == 3 and "alice@example.test" in text and "bob@example.test" in text and ADMIN in text, text[:200])
+        check(S, "admin: lists the accounts from the real backend", rows.count() == 4 and "dave@example.test" in text and "alice@example.test" in text and "bob@example.test" in text and ADMIN in text, text[:200])
         check(S, "admin: metrics show counts only", pa.locator("#admin-metrics").is_visible() and "Counts only" in pa.locator("#admin-metrics").inner_text())
         own = pa.locator(f'#admin-users tr:has-text("{ADMIN}")')
         check(S, "admin: its own row cannot be disabled, demoted or deleted from here", all(own.locator(f"[data-action={a}]").is_disabled() for a in ("role", "active", "delete")))
@@ -1646,6 +1680,25 @@ def run_live_auth(browser, tmp):
         ctx5.close(); ctx6.close()
         check(S, "no page errors", not errors, "; ".join(errors))
         ctx.close()
+
+        # registration closed, and a backend that cannot be reached
+        env2 = dict(env, BTLA_REGISTRATION="closed")
+        proc2 = subprocess.Popen([sys.executable, "-m", "uvicorn", "src.web.main:app", "--port", "8018", "--log-level", "warning"], cwd=repo, env=env2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            if wait_http("http://127.0.0.1:8018/api/health"):
+                c2 = browser.new_context(); q = c2.new_page(); q.set_default_timeout(20000)
+                q.goto(f"{APP}/?mode=live&api=http://127.0.0.1:8018#/register"); q.wait_for_selector("#login-form")
+                check(S, "registration closed: #/register goes to the sign-in page and no Create account link is offered", q.evaluate("location.hash") == "#/login" and q.locator("text=Create an account").count() == 0 and "Create account" not in q.locator("#nav a").all_inner_texts())
+                c2.close()
+            else:
+                skipped.append(f"{S}: the registration-closed backend (port 8018) did not start")
+        finally:
+            proc2.terminate()
+        c3 = browser.new_context(); q = c3.new_page(); q.set_default_timeout(20000)
+        q.goto(f"{APP}/?mode=live&api=http://127.0.0.1:8019#/history")
+        q.wait_for_selector(".state-error")
+        check(S, "backend unreachable: a plain 'could not reach' error, no sign-in form invented, no crash", "reach" in q.locator("main").inner_text().lower() and q.locator("#login-form").count() == 0, q.locator("main").inner_text()[:160])
+        c3.close()
     finally:
         proc.terminate()
         try:
