@@ -4,6 +4,7 @@
 import { getResults, health } from './api.js';
 import { FALLBACK_MAX_UPLOAD_BYTES, getConfig } from './config.js';
 import { normalizeResult } from './model.js';
+import { sessionGeneration } from './session.js';
 
 const LAST_KEY = 'bla.lastAnalysis';
 
@@ -102,17 +103,20 @@ export function adoptResult({ origin, raw }) {
 
 /** Fetch an analysis from the API (live or mock) and make it current. */
 export async function loadAnalysis(analysisId) {
+  const generation = sessionGeneration();
   state.loading = true;
   state.error = null;
   emit();
   try {
     const { origin, raw } = await getResults(analysisId);
+    // Someone signed out (or in) while this was loading: the answer is not for the person now here.
+    if (generation !== sessionGeneration()) return null;
     state.current = normalizeResult(raw, origin);
     resetFilters();
     remember(analysisId, origin);
     return state.current;
   } catch (error) {
-    state.error = error;
+    if (generation === sessionGeneration()) state.error = error;
     throw error;
   } finally {
     state.loading = false;

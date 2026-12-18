@@ -2,6 +2,7 @@
 // Stubbed fetch and storage; no real backend (the real one is covered by the LIVE-AUTH browser group).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 const store = () => {
   const m = new Map();
@@ -192,4 +193,34 @@ test('mock mode: every account call refuses, nothing is simulated', async () => 
   assert.equal((await api.getAuthConfig()).mode, 'off');
   assert.equal(called, false);
   globalThis.location = { search: '?mode=live&api=http://127.0.0.1:9000', origin: PAGE, href: `${PAGE}/` };
+});
+
+test('session generation: changes on every sign-in and sign-out, not on a no-op sign-out', () => {
+  reset();
+  const g0 = session.sessionGeneration();
+  session.endSession('signed-out'); // nobody signed in
+  assert.equal(session.sessionGeneration(), g0);
+  signIn();
+  const g1 = session.sessionGeneration();
+  assert.notEqual(g1, g0);
+  session.endSession('signed-out');
+  assert.notEqual(session.sessionGeneration(), g1);
+});
+
+test('loadAnalysis: an answer that arrives after sign-out is discarded and not remembered', async () => {
+  reset();
+  signIn();
+  const stateMod = await import('../../js/state.js');
+  stateMod.forgetLast();
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const fixture = JSON.parse(readFileSync(new URL('../../mock/mock-dmesg.json', import.meta.url), 'utf8'));
+  globalThis.fetch = async () => { await held; return json(200, fixture); };
+  const pending = stateMod.loadAnalysis('a'.repeat(32)).catch((e) => e);
+  session.endSession('signed-out'); // someone signs out while it is loading
+  release();
+  const outcome = await pending;
+  assert.ok(!(outcome instanceof Error), String(outcome));
+  assert.equal(stateMod.state.current, null);
+  assert.equal(stateMod.lastAnalysisId(), null);
 });

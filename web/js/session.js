@@ -11,6 +11,7 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{16,256}$/;
 
 let session = null; // { token, apiOrigin, expiresAt (ms), user: {userId, email, role} }
 let loaded = false;
+let generation = 0; // changes on every sign-in and sign-out
 const listeners = new Set();
 
 function validUser(u) {
@@ -47,6 +48,14 @@ function emit(reason) {
   for (const fn of listeners) fn(session, reason);
 }
 
+/**
+ * Which sign-in the page is in. An async job that starts under one value and finishes under another
+ * belongs to someone else and must discard its result (an upload answered after sign-out, say).
+ */
+export function sessionGeneration() {
+  return generation;
+}
+
 export function onSessionChange(fn) {
   listeners.add(fn);
   return () => listeners.delete(fn);
@@ -73,6 +82,7 @@ export function tokenFor(apiOrigin) {
 export function startSession({ token, expiresAt, user }, apiOrigin) {
   session = { token, apiOrigin, expiresAt, user };
   loaded = true;
+  generation += 1;
   persist();
   emit('signed-in');
 }
@@ -93,7 +103,10 @@ export function endSession(reason = 'signed-out') {
   const had = session !== null;
   session = null;
   persist();
-  if (had) emit(reason);
+  if (had) {
+    generation += 1;
+    emit(reason);
+  }
 }
 
 // ---- Account settings reported by GET /api/auth/config -------------------------------------------------

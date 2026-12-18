@@ -1118,12 +1118,14 @@ def run_security(browser, tmp):
     web_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
     mime = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml"}
 
+    lan_cfg = {"auth": AUTH_OFF}
+
     def lan_handler(route, request):
         path = request.url.split("?")[0].replace(LAN, "") or "/"
         if path.startswith("/api/health"):
             return route.fulfill(status=200, headers={"content-type": "application/json"}, body=json.dumps(health))
-        if path == "/api/auth/config":  # a backend without accounts
-            return route.fulfill(status=200, headers={"content-type": "application/json"}, body=json.dumps(AUTH_OFF))
+        if path == "/api/auth/config":
+            return route.fulfill(status=200, headers={"content-type": "application/json"}, body=json.dumps(lan_cfg["auth"]))
         fp = os.path.normpath(os.path.join(web_root, "index.html" if path == "/" else path.lstrip("/")))
         if not fp.startswith(os.path.normpath(web_root)) or not os.path.isfile(fp):
             return route.fulfill(status=404, body="no")
@@ -1138,7 +1140,14 @@ def run_security(browser, tmp):
     pg.wait_for_selector("html[data-ready=true]")
     banner = pg.locator("#mode-banner")
     check(S, "page served over plain http from another computer: live mode says NOT ENCRYPTED and names the host", banner.is_visible() and "NOT ENCRYPTED" in banner.inner_text() and "lan.test:8000" in banner.inner_text(), banner.inner_text()[:100] if banner.is_visible() else "no banner")
+    check(S, "without accounts the warning says there is no sign-in either", "no sign-in" in banner.inner_text().lower())
     check(S, "that page is still usable (same origin is not blocked, health works)", pg.locator("#health").inner_text().startswith("Backend OK"), pg.locator("#health").inner_text())
+    lan_cfg["auth"] = {**AUTH_OFF, "auth_mode": "required"}
+    pg.goto(f"{LAN}/?mode=live&accounts=1#/login")  # a different URL so the page really reloads
+    pg.wait_for_selector("#login-form")
+    warn = pg.locator("#mode-banner").inner_text()
+    check(S, "with accounts on over plain http, the warning says a password or sign-in token can be read, and no longer claims there is no sign-in", "NOT ENCRYPTED" in warn and "password" in warn and "no sign-in" not in warn.lower(), warn[:200])
+    lan_cfg["auth"] = AUTH_OFF
     pg.goto(f"{LAN}/?mode=mock")
     pg.wait_for_selector("html[data-ready=true]")
     check(S, "the same page in mock mode shows the MOCK banner, not the encryption warning", "NOT ENCRYPTED" not in pg.locator("#mode-banner").inner_text() and "MOCK" in pg.locator("#mode-banner").inner_text())
@@ -1603,6 +1612,43 @@ def run_live_auth(browser, tmp):
         check(S, "the next person's History does not list the earlier person's analyses", "alice" not in pg.locator("#history").inner_text())
         pg.click("#signout-header"); pg.wait_for_selector("#login-form")
 
+        # leftovers between two people in the same tab (audit): a chosen-but-not-analysed file, and an upload that finishes after sign-out
+        def api_register(email):
+            rq = urllib.request.Request(f"{api}/api/auth/register", data=json.dumps({"email": email, "password": PW}).encode(), headers={"Content-Type": "application/json", "Origin": APP}, method="POST")
+            urllib.request.urlopen(rq, timeout=20).read()
+        for who in ("pending@example.test", "late@example.test", "fresh@example.test"):
+            api_register(who)
+        cx = browser.new_context(viewport={"width": 1280, "height": 900})
+        # hold the /api/analyze response in the page until released, to simulate a slow upload
+        cx.add_init_script("""(() => { const real = window.fetch; window.__held = false; let release; const gate = new Promise((r) => { release = r; }); window.__release = () => release();
+          window.fetch = async (...a) => { const r = await real(...a); if (String(a[0]).endsWith('/api/analyze') && window.__held) await gate; return r; }; })()""")
+        px = cx.new_page(); px.set_default_timeout(20000)
+        px.goto(f"{APP}/?mode=live&api={api}#/login"); px.wait_for_selector("#login-form")
+        px.fill("#email", "pending@example.test"); px.fill("#password", PW); px.click("#login-form-submit"); px.wait_for_selector("#user-chip")
+        px.evaluate("location.hash = '#/upload'"); px.wait_for_selector("#file-input", state="attached")
+        px.set_input_files("#file-input", files=[{"name": "pending-secret.log", "mimeType": "text/plain", "buffer": b"Bluetooth: hci0: command timeout\n"}])
+        px.wait_for_selector("#file-info")
+        px.click("#signout-header"); px.wait_for_selector("#login-form")
+        px.fill("#email", "fresh@example.test"); px.fill("#password", PW); px.click("#login-form-submit"); px.wait_for_selector("#user-chip")
+        px.evaluate("location.hash = '#/upload'"); px.wait_for_selector("#file-input", state="attached")
+        check(S, "a file chosen (not yet analysed) by one person is not offered to the next person who signs in", "pending-secret.log" not in px.locator("main").inner_text(), px.locator("main").inner_text()[:120])
+        px.click("#signout-header"); px.wait_for_selector("#login-form")
+
+        px.fill("#email", "late@example.test"); px.fill("#password", PW); px.click("#login-form-submit"); px.wait_for_selector("#user-chip")
+        px.evaluate("location.hash = '#/upload'"); px.wait_for_selector("#file-input", state="attached")
+        px.set_input_files("#file-input", files=[{"name": "late-secret.log", "mimeType": "text/plain", "buffer": b"Bluetooth: hci0: command timeout\n"}])
+        px.evaluate("window.__held = true")
+        px.click("#analyze-btn")
+        px.wait_for_function("() => document.querySelector('.state-loading, [role=status]') !== null")
+        px.click("#signout-header"); px.wait_for_selector("#login-form")
+        px.fill("#email", "fresh@example.test"); px.fill("#password", PW); px.click("#login-form-submit"); px.wait_for_selector("#user-chip")
+        px.evaluate("window.__release()")   # the first person's upload answer arrives after the next person signed in
+        px.wait_for_timeout(1500)
+        px.evaluate("location.hash = '#/dashboard'"); px.wait_for_selector("main .state-box, main .panel")
+        body = px.locator("body").inner_text()
+        check(S, "an upload that finishes after sign-out is discarded: the next person sees nothing of it", "late-secret.log" not in body and px.evaluate("() => sessionStorage.getItem('bla.lastAnalysis')") is None, body[:160])
+        cx.close()
+
         # second user sees nothing of alice's
         ctx2 = browser.new_context(viewport={"width": 1280, "height": 900})
         p2 = ctx2.new_page(); p2.set_default_timeout(20000)
@@ -1623,7 +1669,7 @@ def run_live_auth(browser, tmp):
         pa.evaluate("location.hash = '#/admin'"); pa.wait_for_selector("#admin-users")
         rows = pa.locator("#admin-users tbody tr")
         text = pa.locator("#admin-users").inner_text()
-        check(S, "admin: lists the accounts from the real backend", rows.count() == 4 and "dave@example.test" in text and "alice@example.test" in text and "bob@example.test" in text and ADMIN in text, text[:200])
+        check(S, "admin: lists the accounts from the real backend", rows.count() == 7 and "dave@example.test" in text and "alice@example.test" in text and "bob@example.test" in text and ADMIN in text, text[:200])
         check(S, "admin: metrics show counts only", pa.locator("#admin-metrics").is_visible() and "Counts only" in pa.locator("#admin-metrics").inner_text())
         own = pa.locator(f'#admin-users tr:has-text("{ADMIN}")')
         check(S, "admin: its own row cannot be disabled, demoted or deleted from here", all(own.locator(f"[data-action={a}]").is_disabled() for a in ("role", "active", "delete")))
