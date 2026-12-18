@@ -88,6 +88,12 @@ const CODE_TITLES = {
   request_timeout: 'The upload timed out',
   method_not_allowed: 'Request not allowed',
   internal_error: 'The backend hit an internal error',
+  unauthorized: 'Sign in required',
+  invalid_credentials: 'Sign-in failed',
+  conflict: 'That change is not allowed',
+  invalid_token: 'The reset code is not valid',
+  email_not_configured: 'Password reset is not set up',
+  accounts_unavailable_in_mock: 'Accounts need a real backend',
 };
 
 export function describeError(error) {
@@ -127,7 +133,14 @@ export function describeError(error) {
           ? 'The backend does not answer to this server name. Open the app through localhost, or add the name to BTLA_ALLOWED_HOSTS on the backend.'
           : error.details?.reason === 'origin'
             ? 'The backend does not accept uploads or deletes from this page. Add the page address to BTLA_CORS_ORIGINS on the backend.'
-            : 'The backend refused this request.';
+            : error.details?.reason === 'admin_required'
+              ? 'Only an administrator can do this.'
+              : error.details?.reason === 'registration_closed'
+                ? 'This server does not allow new accounts to be created from this page. Ask an administrator for an account.'
+                : 'The backend refused this request.';
+    }
+    if (error.code === 'conflict') {
+      detail = error.details?.reason === 'email_taken' ? 'An account with that email already exists.' : error.details?.reason === 'last_admin' ? 'There must always be at least one active administrator.' : undefined;
     }
     if (!detail && error.status && error.kind === 'http') detail = `HTTP ${error.status}${error.code ? ` · ${error.code}` : ''}`;
     // Only the server's address, never the full path: result URLs contain the analysis id.

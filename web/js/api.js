@@ -5,6 +5,7 @@
 // never present mock data as a real result.
 
 import { getConfig, TIMEOUTS_MS } from './config.js';
+import { endSession, tokenFor } from './session.js';
 import { messageText, safeDownloadName } from './safe.js';
 
 export class ApiError extends Error {
@@ -37,15 +38,32 @@ const ANALYSIS_ID_RE = /^[0-9a-f]{32}$/;
 // one that points at our own results API.
 const REPORT_URL_RE = /^\/api\/results\/[0-9a-f]{32}\/report$/;
 
+/** The origin requests go to: the configured API address, or this page when it is empty. */
+function apiOrigin(apiBase) {
+  try {
+    return new URL(apiBase || location.origin, location.origin).origin;
+  } catch {
+    return '';
+  }
+}
+
 function joinUrl(base, path) {
   return `${base.replace(/\/+$/, '')}${path}`;
 }
 
-async function request(path, { method = 'GET', body, timeoutMs, expect = 'json', notFoundMeansExpired = false } = {}) {
+async function request(path, { method = 'GET', body, json, timeoutMs, expect = 'json', notFoundMeansExpired = false, auth = true } = {}) {
   const { apiBase, apiIssue } = getConfig();
   // Never send anything (a log upload least of all) to an address that was not approved.
   if (apiIssue) throw new ApiError('bad_request', apiIssue.message, { code: 'api_address_blocked' });
   const url = joinUrl(apiBase, path);
+  // The session token goes only to the API origin that issued it, and never to the public endpoints.
+  const token = auth ? tokenFor(apiOrigin(apiBase)) : null;
+  const headers = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (json !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(json);
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -54,7 +72,7 @@ async function request(path, { method = 'GET', body, timeoutMs, expect = 'json',
     // no-store: results hold log content, which the browser should not cache on disk.
     // redirect: 'error': an API that redirects could move an upload to another origin.
     // no-referrer: the page address is not passed on to the API server.
-    response = await fetch(url, { method, body, signal: controller.signal, cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' });
+    response = await fetch(url, { method, body, ...(Object.keys(headers).length ? { headers } : {}), signal: controller.signal, cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' });
   } catch (error) {
     if (error && error.name === 'AbortError') {
       throw new ApiError('timeout', `The backend did not answer within ${Math.round(timeoutMs / 1000)} seconds.`, { url });
@@ -68,7 +86,12 @@ async function request(path, { method = 'GET', body, timeoutMs, expect = 'json',
     clearTimeout(timer);
   }
 
-  if (!response.ok) throw await httpError(response, url, notFoundMeansExpired);
+  if (!response.ok) {
+    const error = await httpError(response, url, notFoundMeansExpired);
+    // The backend no longer accepts our token (expired, logged out elsewhere, account disabled).
+    if (token && error.status === 401 && error.code === 'unauthorized') endSession('expired');
+    throw error;
+  }
 
   if (expect === 'none') {
     return { status: response.status, headers: response.headers };
@@ -450,4 +473,134 @@ export async function getReport(analysisId, { reportUrl = null, fallbackFilename
   }
   if (!text || !text.trim()) throw new ApiError('invalid_response', 'The report is empty.');
   return { origin: mode, text, filename: filename || safeDownloadName(fallbackFilename) };
+}
+
+// ---- Accounts and administration (contract section 3.7) -------------------------------------------------
+// Live mode only: mock mode has no accounts (nothing is simulated, so no sign-in is ever faked).
+
+const ACCOUNTS_MOCK_MESSAGE = 'Accounts exist only with a real backend. Switch to Live mode in Settings.';
+
+function liveOnly() {
+  if (getConfig().mode === 'mock') throw new ApiError('bad_request', ACCOUNTS_MOCK_MESSAGE, { code: 'accounts_unavailable_in_mock' });
+}
+
+function bad(what) {
+  return new ApiError('invalid_response', `The backend's ${what} does not match the contract.`);
+}
+
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isStr = (v, max = 400) => typeof v === 'string' && v.length > 0 && v.length <= max;
+
+function userOf(raw, what = 'user') {
+  if (!isObj(raw) || !isStr(raw.user_id, 64) || !isStr(raw.email, 400) || (raw.role !== 'user' && raw.role !== 'admin')) throw bad(what);
+  return { userId: raw.user_id, email: raw.email, role: raw.role };
+}
+
+/** GET /api/auth/config. A backend without accounts (404) or in mock mode means accounts are off. */
+export async function getAuthConfig() {
+  if (getConfig().mode === 'mock') return { mode: 'off', registration: 'closed', passwordMin: 10, passwordMax: 128, resetAvailable: false };
+  let data;
+  try {
+    ({ data } = await request('/api/auth/config', { timeoutMs: TIMEOUTS_MS.health, auth: false }));
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return { mode: 'off', registration: 'closed', passwordMin: 10, passwordMax: 128, resetAvailable: false };
+    throw error;
+  }
+  if (!isObj(data) || (data.auth_mode !== 'off' && data.auth_mode !== 'required') || (data.registration !== 'open' && data.registration !== 'closed')
+    || !Number.isInteger(data.password_min_length) || !Number.isInteger(data.password_max_length) || typeof data.password_reset_available !== 'boolean') {
+    throw bad('account settings');
+  }
+  return { mode: data.auth_mode, registration: data.registration, passwordMin: data.password_min_length, passwordMax: data.password_max_length, resetAvailable: data.password_reset_available };
+}
+
+/** POST /api/auth/login -> {token, expiresAt (ms), user}. The password is never kept or echoed. */
+export async function login(email, password) {
+  liveOnly();
+  const { data } = await request('/api/auth/login', { method: 'POST', json: { email, password }, timeoutMs: TIMEOUTS_MS.results, auth: false });
+  const expiresAt = isObj(data) && typeof data.expires_at === 'string' ? Date.parse(data.expires_at) : NaN;
+  if (!isObj(data) || !isStr(data.token, 256) || data.token_type !== 'Bearer' || !Number.isFinite(expiresAt)) throw bad('sign-in answer');
+  return { token: data.token, expiresAt, user: userOf(data.user) };
+}
+
+export async function register(email, password) {
+  liveOnly();
+  const { data } = await request('/api/auth/register', { method: 'POST', json: { email, password }, timeoutMs: TIMEOUTS_MS.results, auth: false });
+  return userOf(isObj(data) ? data.user : null);
+}
+
+/** POST /api/auth/logout. The caller ends the local session whatever this answers. */
+export async function logout() {
+  liveOnly();
+  await request('/api/auth/logout', { method: 'POST', expect: 'none', timeoutMs: TIMEOUTS_MS.results });
+}
+
+export async function me() {
+  liveOnly();
+  const { data } = await request('/api/auth/me', { timeoutMs: TIMEOUTS_MS.results });
+  return userOf(isObj(data) ? data.user : null);
+}
+
+export async function changePassword(currentPassword, newPassword) {
+  liveOnly();
+  await request('/api/auth/change-password', { method: 'POST', json: { current_password: currentPassword, new_password: newPassword }, expect: 'none', timeoutMs: TIMEOUTS_MS.results });
+}
+
+export async function requestPasswordReset(email) {
+  liveOnly();
+  await request('/api/auth/password-reset/request', { method: 'POST', json: { email }, timeoutMs: TIMEOUTS_MS.results, auth: false });
+}
+
+export async function confirmPasswordReset(token, newPassword) {
+  liveOnly();
+  await request('/api/auth/password-reset/confirm', { method: 'POST', json: { token, new_password: newPassword }, expect: 'none', timeoutMs: TIMEOUTS_MS.results, auth: false });
+}
+
+export const ADMIN_PAGE_SIZE = 50;
+
+function adminUserOf(raw) {
+  const base = userOf(raw, 'account list');
+  if (typeof raw.is_active !== 'boolean' || !isStr(raw.created_at, 40) || !Number.isInteger(raw.analyses_stored) || typeof raw.locked !== 'boolean') throw bad('account list');
+  return { ...base, isActive: raw.is_active, createdAt: raw.created_at, lastLoginAt: typeof raw.last_login_at === 'string' ? raw.last_login_at : null, analysesStored: raw.analyses_stored, locked: raw.locked };
+}
+
+export async function adminListUsers({ limit = ADMIN_PAGE_SIZE, offset = 0 } = {}) {
+  liveOnly();
+  const { data } = await request(`/api/admin/users?limit=${Number(limit)}&offset=${Number(offset)}`, { timeoutMs: TIMEOUTS_MS.results });
+  if (!isObj(data) || !Array.isArray(data.items) || !Number.isInteger(data.total) || !Number.isInteger(data.limit) || !Number.isInteger(data.offset)) throw bad('account list');
+  return { items: data.items.map(adminUserOf), total: data.total, limit: data.limit, offset: data.offset };
+}
+
+export async function adminCreateUser({ email, password, role }) {
+  liveOnly();
+  const json = { email, password };
+  if (role) json.role = role;
+  const { data } = await request('/api/admin/users', { method: 'POST', json, timeoutMs: TIMEOUTS_MS.results });
+  return userOf(isObj(data) ? data.user : null);
+}
+
+/** PATCH /api/admin/users/{id} with {role?, is_active?}. */
+export async function adminUpdateUser(userId, { role, isActive }) {
+  liveOnly();
+  const json = {};
+  if (role !== undefined) json.role = role;
+  if (isActive !== undefined) json.is_active = isActive;
+  const { data } = await request(`/api/admin/users/${encodeURIComponent(userId)}`, { method: 'PATCH', json, timeoutMs: TIMEOUTS_MS.results });
+  return userOf(isObj(data) ? data.user : null);
+}
+
+export async function adminDeleteUser(userId) {
+  liveOnly();
+  await request(`/api/admin/users/${encodeURIComponent(userId)}`, { method: 'DELETE', expect: 'none', timeoutMs: TIMEOUTS_MS.results });
+}
+
+const countMap = (v) => isObj(v) && Object.values(v).every(Number.isInteger);
+
+export async function adminMetrics() {
+  liveOnly();
+  const { data } = await request('/api/admin/metrics', { timeoutMs: TIMEOUTS_MS.results });
+  const ok = isObj(data) && isObj(data.users) && isObj(data.sessions) && isObj(data.analyses) && countMap(data.events_last_24h) && countMap(data.events_last_7d)
+    && ['total', 'active', 'disabled', 'admins', 'locked', 'logged_in_last_24h'].every((k) => Number.isInteger(data.users[k]))
+    && Number.isInteger(data.sessions.active) && ['stored', 'stored_without_owner', 'stored_bytes_analysed'].every((k) => Number.isInteger(data.analyses[k]));
+  if (!ok) throw bad('metrics');
+  return { users: data.users, sessions: data.sessions, analyses: data.analyses, events24h: data.events_last_24h, events7d: data.events_last_7d, generatedAt: typeof data.generated_at === 'string' ? data.generated_at : null };
 }

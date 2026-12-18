@@ -1,0 +1,17 @@
+/* Account and administration screens. Uses only the theme variables from style.css (no colours of its
+   own), so a theme change applies here too. Kept in its own file so the base stylesheet stays untouched. */
+
+.auth-panel { max-width: 28rem; }
+.auth-form { display: grid; gap: .9rem; }
+.field { display: grid; gap: .3rem; }
+.field label { font-weight: 600; }
+.field .input { width: 100%; }
+.field-error { margin: 0; }
+.auth-links { margin: .75rem 0 0; color: var(--text-dim); }
+.notice-error { border-color: var(--error); color: var(--text); }
+.notice-success { border-color: var(--ok); color: var(--text); }
+.two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1rem; }
+.row-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
+.input[aria-invalid="true"] { border-color: var(--error); }
+.nav-sep { margin: .6rem .5rem .2rem; color: var(--text-dim); font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; }
+.user-chip { color: var(--text-dim); max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: isolate; }

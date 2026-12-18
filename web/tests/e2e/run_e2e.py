@@ -60,6 +60,9 @@ def check(section, name, condition, detail=""):
     print(f"  {'PASS' if condition else 'FAIL'}  [{section}] {name}" + (f"  -- {detail}" if detail and not condition else ""))
 
 
+AUTH_OFF = {"auth_mode": "off", "registration": "closed", "password_min_length": 10, "password_max_length": 128, "password_reset_available": False}
+
+
 def wait_http(url, tries=80):
     for _ in range(tries):
         try:
@@ -736,6 +739,8 @@ def run_security(browser, tmp):
             return route.fulfill(status=204, headers=cors)
         if path == "/api/health":
             return route.fulfill(status=200, headers=js, body=json.dumps(health))
+        if path == "/api/auth/config":  # a backend without accounts
+            return route.fulfill(status=200, headers=js, body=json.dumps(AUTH_OFF))
         if path == "/api/analyze" and m == "POST":
             state["posts"].append(request.post_data_buffer or b"")
             return route.fulfill(status=201, headers=js, body=json.dumps(hostile_result(state["redacted"])))
@@ -957,6 +962,8 @@ def run_security(browser, tmp):
             return route.fulfill(status=204, headers=cors)
         if path == "/api/health":
             return route.fulfill(status=200, headers=js, body=json.dumps(health))
+        if path == "/api/auth/config":  # a backend without accounts
+            return route.fulfill(status=200, headers=js, body=json.dumps(AUTH_OFF))
         status, body = mode_box["reply"]
         return route.fulfill(status=status, headers=js, body=json.dumps(body))
 
@@ -1003,6 +1010,8 @@ def run_security(browser, tmp):
             return route.fulfill(status=204, headers=cors)
         if path == "/api/health":
             return route.fulfill(status=200, headers=js, body=json.dumps(health))
+        if path == "/api/auth/config":  # a backend without accounts
+            return route.fulfill(status=200, headers=js, body=json.dumps(AUTH_OFF))
         if path == "/api/analyze":
             sent.append(request.post_data_buffer or b"")
             if len(sent) <= 2:
@@ -1047,6 +1056,8 @@ def run_security(browser, tmp):
             return route.fulfill(status=204, headers=cors)
         if path == "/api/health":
             return route.fulfill(status=200, headers=js, body=json.dumps(health))
+        if path == "/api/auth/config":  # a backend without accounts
+            return route.fulfill(status=200, headers=js, body=json.dumps(AUTH_OFF))
         if path == "/api/analyze":
             seen_posts.append(1)
             held.append(route)  # not answered yet: the upload stays "in flight" until the test answers
@@ -1106,6 +1117,8 @@ def run_security(browser, tmp):
         path = request.url.split("?")[0].replace(LAN, "") or "/"
         if path.startswith("/api/health"):
             return route.fulfill(status=200, headers={"content-type": "application/json"}, body=json.dumps(health))
+        if path == "/api/auth/config":  # a backend without accounts
+            return route.fulfill(status=200, headers={"content-type": "application/json"}, body=json.dumps(AUTH_OFF))
         fp = os.path.normpath(os.path.join(web_root, "index.html" if path == "/" else path.lstrip("/")))
         if not fp.startswith(os.path.normpath(web_root)) or not os.path.isfile(fp):
             return route.fulfill(status=404, body="no")
