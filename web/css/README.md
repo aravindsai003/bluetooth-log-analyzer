@@ -112,20 +112,18 @@ stored in `localStorage` key **`bla.theme`**. No value saved, or an invalid one,
 | `themeToken('--error')` | computed token value, for canvas code |
 | `THEME_CHANGE_EVENT` = `'bla:themechange'` | `CustomEvent` on `window`, `detail: {preference, theme}`, emitted only on a real change |
 
-**Integration steps (none are done on this branch; they touch NEXUS-owned or shared files):**
+**Wiring (done on this branch; it touches NEXUS-owned files, so it is its own commit):**
 
-1. `index.html`, in `<head>`, **before** the stylesheet link: `<script src="js/theme-init.js"></script>`. Classic, external,
-   CSP-safe. It sets `data-theme` before first paint so there is no flash. Without it the page is always dark.
-2. `app.js`: `import { initTheme, onThemeChange } from './theme.js'`, call `initTheme()` before the first `renderView()`,
-   and `onThemeChange(() => renderView())`. The re-render is required because charts draw colours into a canvas at render time.
-3. Settings UI (later): a control that calls `setThemePreference(...)`. It applies instantly; it needs no Save step.
+1. `index.html`: `<script src="js/theme-init.js"></script>` in `<head>`, before the first stylesheet. A plain blocking script (not
+   `module`, `defer` or `async`); external, so it is allowed by `script-src 'self'`. It sets `data-theme` before first paint, so there is no flash.
+2. `app.js`: imports `initTheme`, `onThemeChange`; `initTheme()` is the first statement of `boot()`; a theme change redraws the Statistics view
+   only (charts paint into a canvas; every other view follows CSS variables by itself).
+3. `charts.js`: dataset colours read `--error`, `--warning`, `--info`, `--chart-1…8` inside the existing `applyTheme()`. The old hex values are the fallback.
+4. `run_e2e.py`: the static script count 2 -> 3 (chart library, theme-init, app). The real injection guard, `injected == 0`, is unchanged.
+5. Settings: `openSettings()` shows a Theme control (`js/components/theme-control.js`): System / Light / Dark radios, applies instantly, not part of Save.
 
 Do not set `data-theme` anywhere else, do not branch on `prefers-color-scheme` in CSS, and do not store theme state in `state.js`.
 `web/tests/unit/theme.test.mjs` fails if `theme.js` and `theme-init.js` ever disagree.
-
-**Charts (shared file, not changed here).** `charts.js` still uses hard-coded hex `SEVERITY_COLORS` / `CATEGORY_COLORS` tuned for
-dark. In light they are readable but weaker (e.g. the warning yellow on white). Fix: read `--error`, `--warning`, `--info` and
-`--chart-1…8` through `themeToken()` at draw time. Chart text and grid already follow the theme.
 
 ## Accessibility
 
