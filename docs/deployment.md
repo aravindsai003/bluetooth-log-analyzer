@@ -25,6 +25,10 @@ browser --HTTPS--> reverse proxy (you provide) --HTTP, same machine--> python -m
 * Run **one** process. The rate limiter, the upload limits and the mail queue are per process, so
   several workers multiply every limit.
 * TLS ends at the proxy. The app itself has no TLS.
+* `127.0.0.1` is reachable by **every local user and process** on that machine, which can then go
+  around the proxy's limits and path rules and use up the shared sign-in allowance. Deploy only on a
+  host where you trust its local accounts, or add an operating-system rule that lets only the proxy
+  connect to the port.
 
 ## 2. Settings that matter
 
@@ -37,21 +41,24 @@ repository. Defaults are in `docs/api-contract.md`, section 9.
 | `BTLA_REGISTRATION` | `closed` | Keep `closed`. Create people with `python -m src.auth create-admin EMAIL` and the admin API |
 | `BTLA_DB_PATH` | `~/.local/share/bluetooth-log-analyzer/analyses.db` | A path the service account owns, for example `/var/lib/btla/analyses.db` |
 | `BTLA_ALLOWED_HOSTS` | `localhost,127.0.0.1,::1` | The public host name (section 3) |
-| `BTLA_CORS_ORIGINS` | (none) | Only needed if the page is served from a different origin than the API |
+| `BTLA_CORS_ORIGINS` | the six local development origins (`http://localhost` and `http://127.0.0.1` on ports 3000, 5173 and 8080) | Replace with only the origins you really serve the page from; an unlisted public origin is not allowed |
 | `BTLA_STORE_TTL_SECONDS`, `BTLA_STORE_MAX_ITEMS` | 30 days, 1,000 (per user with accounts) | Lower them if disk is a concern |
 | `BTLA_SESSION_TTL_SECONDS` | 28,800 (8 h) | Shorter for a shared computer |
 | `BTLA_SMTP_*` | unset | Only if you want password-reset email (see the README) |
 
 ## 3. What the reverse proxy has to do
 
-The app checks the `Host` header of every request and the `Origin` header of every `POST` and
-`DELETE`. Running the real app with a name that is not `localhost` gave:
+The app checks the `Host` header of every request. It also checks the `Origin` header of every
+request that is not `GET`, `HEAD` or `OPTIONS` (`POST`, `DELETE` and `PATCH`) **when the header is
+present**: browsers always send it on a cross-site write, so a hostile web page is stopped, but a
+program that sends no `Origin` (such as `curl`) passes this check and is only stopped by signing in
+(a `DELETE` with no `Origin` reached the handler; one with a foreign `Origin` got 403). Running the real app with a name that is not `localhost` gave:
 
 | Proxy behaviour | Result |
 |---|---|
 | Passes the public `Host` (`bt.example.com`) and `BTLA_ALLOWED_HOSTS=bt.example.com` | 200 |
 | Passes the public `Host` but the name is not in `BTLA_ALLOWED_HOSTS` | 403, `details.reason: host` |
-| Passes the public `Host`; a write carries `Origin: https://bt.example.com` | accepted (the origin matches the host) |
+| Passes the public `Host`; a write (including an admin `PATCH`) carries `Origin: https://bt.example.com` | accepted (the origin matches the host) |
 | **Rewrites** `Host` to `127.0.0.1:8000`; a write carries `Origin: https://bt.example.com` | 403, `details.reason: origin` |
 | Rewrites `Host`, and `BTLA_CORS_ORIGINS=https://bt.example.com` is set | accepted |
 
@@ -100,16 +107,21 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 StateDirectory=btla
+StateDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-`StateDirectory=btla` creates `/var/lib/btla` for the service account, so set
-`BTLA_DB_PATH=/var/lib/btla/analyses.db`. Create the first admin once, as the service account, with
-the database path: `sudo -u btla .venv/bin/python -m src.auth create-admin you@example.com --db /var/lib/btla/analyses.db`.
-It asks for the password (use `--password-stdin` in a script); a password is never taken from the
-command line. The same tool can reset a lost admin password (`set-password`) and list accounts.
+`StateDirectory=btla` creates `/var/lib/btla` for the service account and
+`StateDirectoryMode=0700` keeps it private (without it systemd makes it `0755`, and the app only
+tightens a folder it created itself), so set `BTLA_DB_PATH=/var/lib/btla/analyses.db`. Create the first admin once, as the service account, with
+the database path. **Options go before the subcommand** (after it they are rejected):
+`sudo -u btla .venv/bin/python -m src.auth --db /var/lib/btla/analyses.db create-admin you@example.com`.
+It asks for the password (add `--password-stdin` before the subcommand in a script); a password is
+never taken from the command line. The same tool has `create-user`, `set-password` (also ends that
+account's sessions), `list` and `adopt-old-analyses`. Running it as the service account matters: a
+database created by root is not readable by the service.
 
 ## 5. Data, backups and upgrades
 
@@ -118,18 +130,31 @@ command line. The same tool can reset a lost admin password (`set-password`) and
   switched off they hold real MAC addresses. The database is **not encrypted**: whoever controls the
   machine or its backups can read it.
 * **Backups.** Copy the file with SQLite's online backup, not `cp`, so the copy is consistent while
-  the app runs. This was run on a live database and the copy passed `integrity_check`:
+  the app runs. This was run on a live database and the copy passed `integrity_check`. Write each
+  backup to a **new** file under a private umask: `umask` does not change a file that already exists,
+  and without it the copy came out `0644`. Run it as the service account.
   ```bash
-  umask 077   # the copy is NOT created private by itself: without this it came out 0644
-  python3 -c "import sqlite3; s=sqlite3.connect('/var/lib/btla/analyses.db'); d=sqlite3.connect('/backup/btla.db'); s.backup(d); d.close(); s.close()"
+  umask 077
+  python3 -c "import sqlite3,sys; s=sqlite3.connect('/var/lib/btla/analyses.db'); d=sqlite3.connect(sys.argv[1]); s.backup(d); d.close(); s.close()" /backup/btla-$(date +%F).db
   ```
-  Keep backups as protected as the database. To restore, stop the service, replace the file,
-  start it. A restored backup brings back deleted analyses and expired sessions, so people who deleted
-  something would expect it gone: tell them or purge after restoring.
+  Keep backups as protected as the database.
+* **Restoring.** Stop the service. Remove the old `analyses.db-wal` and `analyses.db-shm` next to the
+  database, because a leftover `-wal` from an unclean stop would be replayed onto the restored file.
+  Put the backup in place **as the service account** (or `chown btla:btla` it, with mode `0600`):
+  a file owned by root with mode `0600` cannot be opened by the service. Start the service.
+* **A restore also rolls back accounts and sessions.** Anything that changed after the backup comes
+  back: a deleted analysis, a disabled or deleted account, a changed password, and sessions that were
+  signed out. Sessions last up to `BTLA_SESSION_TTL_SECONDS` (8 hours by default). After a restore,
+  re-disable or delete the accounts you had removed, run `set-password` for accounts whose password
+  changed (it ends their sessions), and tell people their deletions need repeating.
 * **Upgrades.** Back up first. A database opened by a newer version (for example the first start with
   accounts) is changed in a way an older version cannot read, and the change is not reversible except
   by restoring the backup. Stop the old copy before starting the new one: two versions on one file is
   not supported.
+* **Turning accounts on for an existing database.** Analyses made before accounts existed have no
+  owner, so nobody sees them in History. Give them to an account with
+  `python -m src.auth --db PATH adopt-old-analyses EMAIL` (tested: `0` became `1 analyses` for the
+  account), or leave them to expire with retention.
 * **Disk.** Retention deletes rows, but SQLite does not shrink the file. With accounts the cap is per
   user, so total size can reach users × the cap.
 
