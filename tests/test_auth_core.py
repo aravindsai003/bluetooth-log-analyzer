@@ -378,12 +378,13 @@ def test_reset_tokens_expire_and_overlapping_requests_do_not_cancel_each_other(s
         service.confirm_password_reset(outbox.last_token(), GOOD + "!")
 
 
-def test_only_the_newest_few_reset_codes_stay_valid(service, outbox):
+def test_only_the_newest_few_reset_codes_stay_valid(service, outbox, clock):
     service.create_user("alice@example.com", GOOD)
     codes = []
     for _ in range(4):
         service.request_password_reset("alice@example.com")
         codes.append(outbox.last_token())
+        clock.advance(61)  # past the per-account cooldown, so each request makes a code
 
     with pytest.raises(InvalidToken):
         service.confirm_password_reset(codes[0], OTHER)
@@ -815,3 +816,33 @@ def test_old_usage_events_are_removed_even_when_nothing_new_happens(tmp_path, cl
     conn = sqlite3.connect(tmp_path / "ev.db")
     assert conn.execute("SELECT COUNT(*) FROM usage_events").fetchone()[0] == 0
     conn.close()
+
+
+def test_a_second_reset_request_within_the_cooldown_sends_nothing_and_looks_the_same(service, outbox, clock):
+    from src.auth.service import RESET_COOLDOWN_SECONDS
+    service.create_user("alice@example.com", GOOD)
+    service.create_user("bob@example.com", GOOD)
+
+    service.request_password_reset("alice@example.com")
+    first = outbox.last_token()
+    for _ in range(20):  # a flood, from any number of client addresses
+        service.request_password_reset("alice@example.com")
+        clock.advance(1)
+
+    assert len(outbox.sent) == 1  # one email, not 21
+    service.request_password_reset("bob@example.com")  # another account is not affected
+    assert len(outbox.sent) == 2 and outbox.sent[-1][0] == "bob@example.com"
+    clock.advance(RESET_COOLDOWN_SECONDS)
+    service.request_password_reset("alice@example.com")
+    assert len(outbox.sent) == 3 and outbox.last_token() != first  # allowed again after the cooldown
+    service.confirm_password_reset(first, OTHER)  # the first code is still good
+
+
+def test_the_cooldown_is_decided_atomically_by_the_repository(users, clock):
+    user = users.create_user("u-1", "alice@example.com", "hash", "user", "2026-12-19T00:00:00+00:00")
+    expires = 10_000_000
+
+    assert users.create_reset("h1", user.user_id, expires, min_gap_ms=60_000) is True
+    assert users.create_reset("h2", user.user_id, expires + 59_999, min_gap_ms=60_000) is False
+    assert users.create_reset("h3", user.user_id, expires + 60_000, min_gap_ms=60_000) is True
+    assert users.create_reset("h4", user.user_id, expires + 60_001) is True  # no gap asked: as before

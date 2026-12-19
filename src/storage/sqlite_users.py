@@ -247,16 +247,25 @@ class SqliteUserRepository:
 
     # --- password reset tokens ---------------------------------------------------------------
     def create_reset(self, token_hash: str, user_id: str, expires_ms: int,
-                     expect_hash: Optional[str] = None) -> bool:
+                     expect_hash: Optional[str] = None, min_gap_ms: int = 0) -> bool:
         """Store a reset token. The newest few stay valid at once, so two overlapping requests do
         not cancel each other's emailed code. With ``expect_hash`` nothing is stored unless the
-        account is still active with that password. Returns whether a token was stored."""
+        account is still active with that password, and (``min_gap_ms``) nothing is stored if the
+        account's newest code expires later than ``expires_ms - min_gap_ms``, that is, if it was
+        requested less than ``min_gap_ms`` ago (codes of one TTL expire in the order they were made).
+        Returns whether a token was stored."""
         def work(conn: sqlite3.Connection) -> bool:
             with self._db.write(conn):
                 if expect_hash is not None and conn.execute(
                         "SELECT 1 FROM users WHERE user_id = ? AND is_active = 1 AND password_hash = ?",
                         (user_id, expect_hash)).fetchone() is None:
                     return False
+                if min_gap_ms > 0:
+                    newest = conn.execute(
+                        "SELECT MAX(expires_at_ms) FROM password_resets WHERE user_id = ?",
+                        (user_id,)).fetchone()[0]
+                    if newest is not None and newest > expires_ms - min_gap_ms:
+                        return False
                 conn.execute(
                     "DELETE FROM password_resets WHERE user_id = ? AND token_hash NOT IN ("
                     "SELECT token_hash FROM password_resets WHERE user_id = ? "

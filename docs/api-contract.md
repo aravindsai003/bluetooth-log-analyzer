@@ -736,11 +736,33 @@ three codes stay valid at once so overlapping requests do not cancel each other,
 ends the others, a rejected new password does not use the code up, and a successful reset
 ends all sessions) are implemented and tested; the email is sent in the background so the
 answer does not wait for the mail server (response time is still not guaranteed to be
-identical for known and unknown addresses), but **this project ships no email
-provider**. Until the operator connects one, `POST /api/auth/password-reset/request`
-answers `501 email_not_configured`, and `GET /api/auth/config` says
-`password_reset_available: false`; hide the "forgot password" link in that case. A
-one-time-code second factor (email OTP at sign-in) is **not implemented**.
+identical for known and unknown addresses). Delivery uses **any SMTP server the operator
+configures** (`BTLA_SMTP_HOST` and the settings in section 9): the connection is encrypted
+(`starttls` or `ssl`, certificates verified, never silently downgraded to plain text), the
+account name and password are read **only from environment variables**, and neither the
+message (it holds the reset code), the password nor the server's reply text is ever logged or
+put in an error. Plain (`none`) is accepted only for a server on the same machine. The
+delivery code is tested against a fake server and a local socket server, **not against a real
+provider such as Gmail or SES**, so try it with your provider before relying on it. Until
+`BTLA_SMTP_HOST` is set, `POST /api/auth/password-reset/request` answers
+`501 email_not_configured`, and `GET /api/auth/config` says `password_reset_available: false`;
+hide the "forgot password" link in that case. Delivery failures are logged (class name only) and
+the API answer stays `202`, so a failure does not reveal whether an address has an account.
+
+Limits of the email path, all by design and all answered with the same `202`:
+* **One reset email per account per 60 seconds.** A request inside that time (from any client
+  address) sends nothing, so many addresses cannot flood one inbox. The earlier code stays valid.
+* **Bounded sending.** At most 4 emails are sent at once and 100 may be waiting; a request over
+  that is dropped and logged (count only). Accepted emails are finished when the server exits
+  normally, but a crash can lose queued ones.
+* **Addresses are plain ASCII** (an apostrophe is fine, `O'Brien@example.com`); an account with a
+  non-ASCII address gets no reset email (internationalised addresses need SMTPUTF8, which is not
+  supported) and the failure is logged.
+* **Email can arrive late.** If the mail server delays a message past `BTLA_RESET_TTL_SECONDS`, the
+  code in it has expired and the person must ask again; the message says how long it lasts. Likewise
+  a fourth overlapping request makes the oldest code invalid, which is not mentioned in its email.
+
+A one-time-code second factor (email OTP at sign-in) is **not implemented**.
 
 ## 4. The analysis result object
 
@@ -1197,7 +1219,7 @@ embed the app in a frame.
   there is still **no TLS** (a token sent over plain HTTP can be read by anyone on the
   path), only a **basic in-memory rate limit** on sign-in, registration and password reset (per
   process, per client address, see section 3.7) besides the per-account lockout and the
-  upload limits, **no CSRF/cookie protection because cookies are not used**, **no email provider**, **no
+  upload limits, **no CSRF/cookie protection because cookies are not used**, **email delivery untested against real providers**, **no
   second factor**, and the SQLite file is **not encrypted**. An administrator cannot read
   other users' analyses through the API, but whoever controls the server and its database
   file can. Do not expose it to the internet without TLS and a reverse proxy you trust.
@@ -1276,6 +1298,13 @@ Optional settings (environment variables):
 | `BTLA_LOGIN_LOCKOUT_SECONDS` | `900` | How long a locked account stays locked (60 to 86400) |
 | `BTLA_RATE_LIMIT_ATTEMPTS` | `10` | Sign-in, registration and password-reset calls one client address may make per window, each group counted separately (1 to 10000); accounts on only |
 | `BTLA_RATE_LIMIT_WINDOW_SECONDS` | `60` | The length of that window (1 to 3600) |
+| `BTLA_SMTP_HOST` | (none) | Mail server for password-reset emails. Unset: no email, resets answer `501 email_not_configured` |
+| `BTLA_SMTP_PORT` | `587` / `465` / `25` | Mail server port; the default follows `BTLA_SMTP_SECURITY` (1 to 65535) |
+| `BTLA_SMTP_SECURITY` | `starttls` | `starttls`, `ssl` or `none`; `none` is refused unless the host is `localhost`, `127.0.0.1` or `::1` |
+| `BTLA_SMTP_USERNAME` | (none) | Mail account name; must be set together with `BTLA_SMTP_PASSWORD` |
+| `BTLA_SMTP_PASSWORD` | (none) | Mail account password. Environment only; never printed, logged or returned |
+| `BTLA_SMTP_FROM` | (none) | Sender address, a plain ASCII address up to 254 characters such as `noreply@example.com`; required with `BTLA_SMTP_HOST` |
+| `BTLA_SMTP_TIMEOUT_SECONDS` | `10` | How long to wait for the mail server (1 to 60) |
 
 ## 10. Change policy
 
@@ -1299,6 +1328,7 @@ Optional settings (environment variables):
 | 1.0 | 2026-12-16 | Compatible (additions only): `Retry-After` is now exposed to browser scripts (CORS `Access-Control-Expose-Headers`), so a page can read the `503 busy` retry delay; a `403 forbidden` for a wrong `Host` now carries the CORS headers when the request's `Origin` is a listed origin, so the page can read `details.reason` (it was unreadable before); unlisted origins still get none |
 | 1.0 | 2026-12-17 | Compatible, **off by default** (`BTLA_AUTH_MODE=off` changes nothing for existing clients): optional accounts (section 3.7). New endpoints under `/api/auth/` and `/api/admin/` (`GET /api/auth/config` is always available); with `BTLA_AUTH_MODE=required` every other `/api/` endpoint needs `Authorization: Bearer <token>`, and analyses and history become per user. New error codes `unauthorized` (401), `invalid_credentials` (401), `conflict` (409), `invalid_token` (400) and `email_not_configured` (501); `403 forbidden` gains `details.reason` values `admin_required` and `registration_closed`; CORS now allows `PATCH` and the `Authorization` header; new settings `BTLA_AUTH_MODE`, `BTLA_REGISTRATION`, `BTLA_SESSION_TTL_SECONDS`, `BTLA_RESET_TTL_SECONDS`, `BTLA_LOGIN_MAX_FAILURES`, `BTLA_LOGIN_LOCKOUT_SECONDS`. The database schema moves to version 2 (forward-only) |
 | 1.0 | 2026-12-18 | Compatible, accounts only: sign-in, registration and password-reset calls are rate limited per client address (section 3.7). New error code `rate_limited` (429, with `Retry-After`); new settings `BTLA_RATE_LIMIT_ATTEMPTS` and `BTLA_RATE_LIMIT_WINDOW_SECONDS`. `GET /api/auth/config` and `/api/health` are unchanged |
+| 1.0 | 2026-12-19 | Compatible, no response changes: password-reset emails can now be delivered through an SMTP server configured with the new `BTLA_SMTP_*` settings (section 3.7, section 9). Without `BTLA_SMTP_HOST` nothing changes (`501 email_not_configured`). |
 
 ## 11. Open items to confirm
 

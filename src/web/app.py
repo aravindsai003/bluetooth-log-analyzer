@@ -6,7 +6,6 @@ This file only wires them to HTTP. The engine works without it.
 """
 
 import logging
-import threading
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Union
 
@@ -17,6 +16,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.auth.mailer import Mailer
+from src.auth.smtp_mailer import SmtpMailer
 from src.auth.models import Principal
 from src.auth.service import (
     EVENT_ANALYSIS_CREATED,
@@ -53,16 +53,12 @@ from src.web.auth_gate import AuthGateMiddleware
 from src.web.auth_routes import register_auth_routes
 from src.web.guard import CORS_EXPOSE_HEADERS, RequestGuardMiddleware
 from src.web.limits import BodySizeLimitMiddleware
+from src.web.maildispatch import MailDispatcher
 from src.web.ratelimit import RateLimitMiddleware, SlidingWindowLimiter
 from src.web.site import SiteMiddleware
 
 logger = logging.getLogger("btla.web")
 
-
-def _send_in_background(job) -> None:
-    """Run a mail-sending job on its own thread, so a slow mail server cannot make the answer to
-    a password-reset request depend on whether the address exists."""
-    threading.Thread(target=job, name="btla-mail", daemon=True).start()
 
 # Sent with every JSON response: results hold diagnostic data, so no caching.
 _JSON_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
@@ -141,6 +137,8 @@ def create_app(
     rule_count = len(rules) if rules is not None else len(DEFAULT_RULES)
     if store is None:
         store = create_store(settings)
+    if mailer is None and settings.smtp_host:
+        mailer = SmtpMailer.from_settings(settings)  # BTLA_SMTP_* (credentials only from the environment)
     auth: Optional[AuthService] = None
     if settings.auth_required:
         if not isinstance(store, SqliteAnalysisRepository):
@@ -155,7 +153,7 @@ def create_app(
             max_failures=settings.login_max_failures,
             lockout_seconds=settings.login_lockout_seconds,
             mailer=mailer,
-            dispatch=_send_in_background,
+            dispatch=MailDispatcher(),
         )
 
     def owner_of(request: Request) -> Optional[str]:
