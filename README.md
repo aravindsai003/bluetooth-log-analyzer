@@ -350,6 +350,7 @@ the mail server delays past the code's lifetime arrives with an expired code. De
 database is not encrypted, and whoever controls the server can read the database. A
 database used with accounts cannot be opened by an older version of the program (back it
 up first). Do not expose this to the internet without TLS and a trusted reverse proxy.
+Running it for other people (proxy requirements, backups, secrets, a checklist): `docs/deployment.md`.
 Endpoints and examples: [docs/api-contract.md](docs/api-contract.md), section 3.7.
 
 ## Web app
