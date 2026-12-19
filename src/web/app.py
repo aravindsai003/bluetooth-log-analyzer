@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.auth.mailer import Mailer
+from src.auth.smtp_mailer import SmtpMailer
 from src.auth.models import Principal
 from src.auth.service import (
     EVENT_ANALYSIS_CREATED,
@@ -141,6 +142,8 @@ def create_app(
     rule_count = len(rules) if rules is not None else len(DEFAULT_RULES)
     if store is None:
         store = create_store(settings)
+    if mailer is None and settings.smtp_host:
+        mailer = SmtpMailer.from_settings(settings)  # BTLA_SMTP_* (credentials only from the environment)
     auth: Optional[AuthService] = None
     if settings.auth_required:
         if not isinstance(store, SqliteAnalysisRepository):

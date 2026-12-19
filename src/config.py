@@ -52,6 +52,14 @@ BTLA_SESSION_TTL_SECONDS 28800       How long a login session lasts (300 to 30 d
 BTLA_RESET_TTL_SECONDS   1800        How long a password-reset code works (60 to 86400)
 BTLA_LOGIN_MAX_FAILURES  5           Wrong passwords before an account is locked (3 to 100)
 BTLA_LOGIN_LOCKOUT_SECONDS 900       How long a locked account refuses logins (60 to 86400)
+BTLA_SMTP_HOST          (none)      Mail server for password-reset emails. Unset: no email is
+                                     sent and resets answer 501 email_not_configured
+BTLA_SMTP_PORT          587/465/25  Mail server port (default follows BTLA_SMTP_SECURITY)
+BTLA_SMTP_SECURITY      starttls    starttls, ssl, or none (none only for a server on this machine)
+BTLA_SMTP_USERNAME      (none)      Mail account name; needs BTLA_SMTP_PASSWORD
+BTLA_SMTP_PASSWORD      (none)      Mail account password. Keep it in the environment only
+BTLA_SMTP_FROM          (none)      Sender address of the emails (required with BTLA_SMTP_HOST)
+BTLA_SMTP_TIMEOUT_SECONDS 10        How long to wait for the mail server (1-60)
 BTLA_RATE_LIMIT_ATTEMPTS   10        Sign-in / register / reset calls per client per window (1 to 10000)
 BTLA_RATE_LIMIT_WINDOW_SECONDS 60    The rate-limit window (1 to 3600)
 ======================== =========== ==========================================
@@ -59,7 +67,7 @@ BTLA_RATE_LIMIT_WINDOW_SECONDS 60    The rate-limit window (1 to 3600)
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Mapping, Optional, Tuple
 
 from src.detectors import Rule, load_rules_file
@@ -129,6 +137,13 @@ class Settings:
     login_lockout_seconds: int = 900
     rate_limit_attempts: int = 10
     rate_limit_window_seconds: int = 60
+    smtp_host: Optional[str] = None
+    smtp_port: int = 587
+    smtp_security: str = "starttls"
+    smtp_username: Optional[str] = None
+    smtp_password: Optional[str] = field(default=None, repr=False)  # never printed or logged
+    smtp_from: Optional[str] = None
+    smtp_timeout_seconds: int = 10
 
     @property
     def auth_required(self) -> bool:
@@ -233,7 +248,60 @@ class Settings:
             rate_limit_window_seconds=_int_setting(
                 source, "BTLA_RATE_LIMIT_WINDOW_SECONDS", defaults.rate_limit_window_seconds, 1, 3600
             ),
+            **_smtp_settings(source),
         )
+
+
+_SMTP_DEFAULT_PORTS = {"starttls": 587, "ssl": 465, "none": 25}
+_LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
+_SENDER = re.compile(r"^[^\s<>@\"',;()\[\]\\]+@[^\s<>@\"',;()\[\]\\]+\.[^\s<>@\"',;()\[\]\\]+$|^[^\s<>@\"',;()\[\]\\]+@localhost$")
+
+
+def _smtp_settings(source: Mapping[str, str]) -> dict:
+    """The mail settings, checked together. All empty means "no email" (the default).
+
+    Messages never contain the password. Plain (unencrypted) mail is refused for any server that is
+    not on this machine, because the reset code travels in the message.
+    """
+
+    def text(name: str) -> Optional[str]:
+        raw = source.get(name)
+        return raw.strip() if raw is not None and raw.strip() else None
+
+    host = text("BTLA_SMTP_HOST")
+    if host is None:
+        stray = [n for n in ("BTLA_SMTP_PORT", "BTLA_SMTP_USERNAME", "BTLA_SMTP_PASSWORD", "BTLA_SMTP_FROM")
+                 if text(n) is not None]
+        if stray:
+            raise ConfigError(f"{stray[0]} is set but BTLA_SMTP_HOST is not: email stays off until the host is set")
+        return {}
+    if any(c.isspace() or c in "/\\" for c in host):
+        raise ConfigError("BTLA_SMTP_HOST must be a host name or address, without spaces or slashes")
+    security = _choice_setting(source, "BTLA_SMTP_SECURITY", "starttls", ("starttls", "ssl", "none"))
+    port = _int_setting(source, "BTLA_SMTP_PORT", _SMTP_DEFAULT_PORTS[security], 1, 65535)
+    sender = text("BTLA_SMTP_FROM")
+    if sender is None:
+        raise ConfigError("BTLA_SMTP_FROM is required when BTLA_SMTP_HOST is set")
+    if not _SENDER.match(sender):
+        raise ConfigError("BTLA_SMTP_FROM must be a plain email address such as noreply@example.com")
+    username, password = text("BTLA_SMTP_USERNAME"), source.get("BTLA_SMTP_PASSWORD")
+    password = password if password else None
+    if (username is None) != (password is None):
+        raise ConfigError("BTLA_SMTP_USERNAME and BTLA_SMTP_PASSWORD must be set together")
+    if security == "none" and host.lower() not in _LOOPBACK_HOSTS:
+        raise ConfigError(
+            "BTLA_SMTP_SECURITY=none is only allowed for a mail server on this machine "
+            "(localhost, 127.0.0.1 or ::1): reset codes would otherwise cross the network unencrypted"
+        )
+    return {
+        "smtp_host": host,
+        "smtp_port": port,
+        "smtp_security": security,
+        "smtp_username": username,
+        "smtp_password": password,
+        "smtp_from": sender,
+        "smtp_timeout_seconds": _int_setting(source, "BTLA_SMTP_TIMEOUT_SECONDS", 10, 1, 60),
+    }
 
 
 def _choice_setting(
