@@ -224,3 +224,24 @@ test('loadAnalysis: an answer that arrives after sign-out is discarded and not r
   assert.equal(stateMod.state.current, null);
   assert.equal(stateMod.lastAnalysisId(), null);
 });
+
+test('request: a late 401 for the PREVIOUS person\'s token does not end the next person\'s session', async () => {
+  reset();
+  signIn();
+  const reasons = [];
+  session.onSessionChange((_s, reason) => reasons.push(reason));
+  let answer;
+  globalThis.fetch = () => new Promise((resolve) => { answer = resolve; }); // the request is on its way, carrying the first token
+  const pending = api.listResults();
+  const settled = assert.rejects(pending, (e) => e.status === 401);
+  session.endSession('signed-out');
+  session.startSession({ token: 'another-persons-token-0123456789abcdefghij', expiresAt: Date.now() + 3600_000, user: { ...USER, email: 'bob@example.com' } }, API);
+  answer(envelope(401, 'unauthorized', 'Sign in to use this endpoint.')); // the server no longer knows the first token
+  await settled;
+  assert.equal(session.currentUser()?.email, 'bob@example.com');
+  assert.deepEqual(reasons, ['signed-out', 'signed-in']);
+  // and the normal case still works: a 401 for the CURRENT token ends the session
+  globalThis.fetch = async () => envelope(401, 'unauthorized', 'Sign in to use this endpoint.');
+  await assert.rejects(api.listResults(), (e) => e.status === 401);
+  assert.equal(session.currentUser(), null);
+});

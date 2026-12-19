@@ -10,7 +10,7 @@ import { destroyCharts, renderCharts } from './charts.js';
 import { approvedRemoteOrigin, getConfig, parseApiBase, setConfig } from './config.js';
 import { renderDashboard } from './dashboard.js';
 import { renderDiagnostics } from './diagnostics.js';
-import { renderHistory } from './history.js';
+import { renderHistory, resetHistory } from './history.js';
 import { renderReports } from './reports.js';
 import { renderResults } from './results.js';
 import { accountsRequired, currentUser, endSession, getAuthSettings, onSessionChange, resetAuthSettings, setAuthSettings, updateUser } from './session.js';
@@ -333,6 +333,7 @@ function boot() {
     forgetLast();
     resetFilters();
     resetUpload(); // a file one person chose must not be offered to the next
+    resetHistory(); // nor their saved-analysis list, page, notices or a list still being fetched
     if (reason === 'expired') setSignInNotice('Your sign-in ended. Please sign in again.');
     renderHeader();
     if (reason === 'signed-in') return; // the sign-in form moves on to the dashboard itself

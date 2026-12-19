@@ -32,6 +32,23 @@ window.addEventListener('hashchange', () => {
   if (!/^#\/?history(\b|$)/.test(location.hash)) visiting = false;
 });
 
+/**
+ * Forget everything about the last visit. Called whenever the person using the page changes (sign-in, sign-out,
+ * expiry): the list, page, notices and any answer still on its way belong to the earlier person.
+ */
+export function resetHistory() {
+  loadToken += 1; // an answer that is still on its way is ignored
+  visiting = false;
+  phase = 'loading';
+  lastData = null;
+  lastError = null;
+  offset = 0;
+  confirmingId = null;
+  busy = null;
+  notice = null;
+  pendingFocus = null;
+}
+
 export function renderHistory(container) {
   clear(container);
   root = h('div', { id: 'history' });
