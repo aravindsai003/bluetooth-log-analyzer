@@ -2045,6 +2045,141 @@ def run_live_cross_session(browser, tmp):
         proc.terminate()
 
 
+def run_live_reset_mail(browser, tmp):
+    """Password reset through the real screens, a real backend and a real SMTP conversation with a local mail sink
+    (needs BTLA_AUTH_REPO to hold src/auth/smtp_mailer.py). The sink is a small socket server, not a real provider."""
+    import queue
+    import re
+    import socketserver
+    import threading
+
+    S = "LIVE-RESET-MAIL"
+    repo = os.environ.get("BTLA_AUTH_REPO")
+    if not repo or not (Path(repo) / "src" / "auth" / "smtp_mailer.py").is_file():
+        skipped.append(f"{S}: BTLA_AUTH_REPO has no src/auth/smtp_mailer.py (SMTP delivery not on that checkout); the reset screens were not tested end to end")
+        return
+    mails = queue.Queue()
+
+    class Sink(socketserver.StreamRequestHandler):
+        def handle(self):
+            w = lambda t: (self.wfile.write((t + "\r\n").encode()), self.wfile.flush())
+            w("220 sink ready")
+            rcpt, data, in_data = [], [], False
+            while True:
+                line = self.rfile.readline()
+                if not line:
+                    return
+                text = line.decode("utf-8", "replace").rstrip("\r\n")
+                if in_data:
+                    if text == ".":
+                        mails.put({"to": rcpt, "raw": "\n".join(data)})
+                        in_data = False
+                        w("250 queued")
+                    else:
+                        data.append(text[1:] if text.startswith("..") else text)
+                    continue
+                cmd = text.upper()
+                if cmd.startswith("EHLO") or cmd.startswith("HELO"):
+                    w("250 sink")
+                elif cmd.startswith("MAIL"):
+                    w("250 ok")
+                elif cmd.startswith("RCPT"):
+                    rcpt.append(text.split(":", 1)[1].strip().strip("<>"))
+                    w("250 ok")
+                elif cmd.startswith("DATA"):
+                    in_data = True
+                    w("354 go")
+                elif cmd.startswith("QUIT"):
+                    w("221 bye")
+                    return
+                else:
+                    w("250 ok")
+
+    socketserver.ThreadingTCPServer.allow_reuse_address = True
+    sink = socketserver.ThreadingTCPServer(("127.0.0.1", 2525), Sink)
+    threading.Thread(target=sink.serve_forever, daemon=True).start()
+    port = 8024
+    api = f"http://127.0.0.1:{port}"
+    db = Path(tmp) / "reset-mail.db"
+    env = dict(os.environ, BTLA_AUTH_MODE="required", BTLA_DB_PATH=str(db), BTLA_REGISTRATION="open", BTLA_CORS_ORIGINS=APP, BTLA_RATE_LIMIT_ATTEMPTS="1000",
+               BTLA_SMTP_HOST="127.0.0.1", BTLA_SMTP_PORT="2525", BTLA_SMTP_SECURITY="none", BTLA_SMTP_FROM="noreply@example.test")
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "src.web.main:app", "--port", str(port), "--log-level", "warning"], cwd=repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        if not wait_http(f"{api}/api/health"):
+            skipped.append(f"{S}: the backend (port {port}) did not start; nothing in this group ran")
+            return
+        OLD, NEW = "Tr0ub4dor-Horse-Battery-9", "Fresh-Staple-Orbit-Lamp-42"
+
+        def call(method, path, body=None):
+            rq = urllib.request.Request(f"{api}{path}", data=json.dumps(body).encode() if body is not None else None, headers={"Content-Type": "application/json", "Origin": APP}, method=method)
+            try:
+                with urllib.request.urlopen(rq, timeout=20) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+
+        call("POST", "/api/auth/register", {"email": "forgetful@example.test", "password": OLD})
+        ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+        pg = ctx.new_page()
+        pg.set_default_timeout(20000)
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(f"{APP}/?mode=live&api={api}#/login")
+        pg.wait_for_selector("#login-form")
+        check(S, "with SMTP configured the sign-in page offers 'Forgot your password?'", pg.locator("a:has-text('Forgot your password?')").count() == 1)
+        pg.click("a:has-text('Forgot your password?')")
+        pg.wait_for_selector("#reset-request-form")
+        pg.fill("#email", "nobody-here@example.test")
+        pg.click("#reset-request-form-submit")
+        pg.wait_for_selector("#reset-confirm-form")
+        try:
+            mails.get(timeout=1.5)
+            unknown_sent = True
+        except queue.Empty:
+            unknown_sent = False
+        check(S, "an unknown address looks exactly the same in the page and no email is sent (no account enumeration)", not unknown_sent and "nobody-here" not in pg.locator("main").inner_text())
+        pg.reload()   # same address: a fresh request form
+        pg.wait_for_selector("#reset-request-form")
+        pg.fill("#email", "forgetful@example.test")
+        pg.click("#reset-request-form-submit")
+        pg.wait_for_selector("#reset-confirm-form")
+        try:
+            mail = mails.get(timeout=10)
+        except queue.Empty:
+            mail = None
+        found = re.search(r"Reset code: (\S+)", mail["raw"]) if mail else None
+        code = found.group(1) if found else ""
+        check(S, "a real SMTP message reached the mail server for the account, with a reset code", mail is not None and mail["to"] == ["forgetful@example.test"] and len(code) >= 20, str(mail)[:120])
+        check(S, "the reset code is shown nowhere in the page (it exists only in the email)", code not in pg.locator("body").inner_text() and code not in pg.evaluate("() => location.href + JSON.stringify(sessionStorage) + JSON.stringify(localStorage)"))
+        pg.fill("#token", "this-is-not-the-code"); pg.fill("#password", NEW); pg.fill("#confirm", NEW)
+        pg.click("#reset-confirm-form-submit")
+        pg.wait_for_selector("#reset-confirm-form-error:not([hidden])")
+        err = pg.locator("#reset-confirm-form-error").inner_text()
+        check(S, "a wrong code is refused with a message that echoes neither the code nor the password", "this-is-not-the-code" not in err and NEW not in err and pg.locator("#reset-success").count() == 0, err)
+        pg.fill("#token", code); pg.fill("#password", NEW); pg.fill("#confirm", NEW)
+        pg.click("#reset-confirm-form-submit")
+        pg.wait_for_selector("#reset-success")
+        check(S, "the right code sets the new password: success shown and focused", pg.evaluate("() => document.activeElement.id") == "reset-success")
+        pg.click("#reset-success a")
+        pg.wait_for_selector("#login-form")
+        pg.fill("#email", "forgetful@example.test"); pg.fill("#password", OLD); pg.click("#login-form-submit")
+        pg.wait_for_selector("#login-form-error:not([hidden])")
+        check(S, "the old password no longer signs in", pg.locator("#user-chip").count() == 0)
+        pg.fill("#password", NEW); pg.click("#login-form-submit")
+        pg.wait_for_selector("#user-chip")
+        check(S, "the new password signs in", pg.locator("#user-chip").inner_text() == "forgetful@example.test")
+        pg.click("#signout-header")
+        pg.wait_for_selector("#login-form")
+        reuse = call("POST", "/api/auth/password-reset/confirm", {"token": code, "new_password": "Another-Pass-Phrase-77"})
+        check(S, "the same code cannot be used twice (backend answers 400)", reuse == 400, str(reuse))
+        check(S, "the email never contains either password", NEW not in mail["raw"] and OLD not in mail["raw"])
+        check(S, "no script errors in the page during the reset flow", not errors, str(errors[:2]))
+        ctx.close()
+    finally:
+        proc.terminate()
+        sink.shutdown()
+
+
 def run_live_rate_limit(browser, tmp):
     """Sign-in rate limit on a REAL accounts backend started with the default allowance (10 calls) and a 3-second
     window, so the test waits seconds. Needs a checkout whose backend has the limiter (BTLA_AUTH_REPO)."""
@@ -2685,6 +2820,7 @@ def main():
 
             if args.only_cross_session:
                 run_live_cross_session(browser, tmp)
+                run_live_reset_mail(browser, tmp)
                 args.skip_mock = args.skip_live = True
             if not args.skip_mock:
                 print("\n== [MOCK] recorded real backend output, no backend running ==")
@@ -2723,6 +2859,7 @@ def main():
                     run_live_security_contract(browser, tmp)  # own backends: Host guard, CORS, upload timeouts
                     run_live_auth(browser, tmp)  # own backend with accounts (needs BTLA_AUTH_REPO)
                     run_live_cross_session(browser, tmp)  # late answers / overlapping requests / role change / 401 mid-request
+                    run_live_reset_mail(browser, tmp)  # password reset through a real SMTP conversation with a local sink
                     run_live_rate_limit(browser, tmp)  # own backend with the default sign-in allowance
             browser.close()
     finally:
