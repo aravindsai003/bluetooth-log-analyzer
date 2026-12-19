@@ -341,6 +341,11 @@ Without `BTLA_SMTP_HOST`, password reset answers `501 email_not_configured`. **T
 fake and a local mail server, not against a real provider:** try it with yours. There is no
 email one-time-code second factor.
 
+Sending is deliberately limited: one reset email per account per minute, at most 4 sent at once
+with 100 waiting (more are dropped and logged by count), ASCII addresses only, and an email that
+the mail server delays past the code's lifetime arrives with an expired code. Details are in
+`docs/api-contract.md`, section 3.7.
+
 **Honest limits:** retention applies per user (so total storage can reach users × the cap; keep registration closed), stop older copies of the program before upgrading a database to accounts, no TLS, only a basic per-process rate limit on sign-in, registration and password reset (10 calls a minute per client address by default; `python -m src.web` ignores proxy headers, so behind a reverse proxy all clients share the proxy's address), the
 database is not encrypted, and whoever controls the server can read the database. A
 database used with accounts cannot be opened by an older version of the program (back it

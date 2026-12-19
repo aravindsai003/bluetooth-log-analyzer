@@ -78,7 +78,7 @@ def test_without_a_host_there_is_no_email_and_the_defaults_are_unchanged():
     settings = Settings.from_env({})
 
     assert settings.smtp_host is None and settings.smtp_from is None
-    assert (settings.smtp_port, settings.smtp_security, settings.smtp_timeout_seconds) == (587, "starttls", 10)
+    assert (settings.smtp_port, settings.smtp_security, settings.smtp_timeout_seconds) == (None, "starttls", 10)
 
 
 def test_a_complete_configuration_is_read_and_the_default_port_follows_the_security():
@@ -434,3 +434,60 @@ def test_a_failing_mail_server_still_answers_202_and_nothing_secret_reaches_the_
     code = next(l.split(": ", 1)[1] for l in attempted[0].get_content().splitlines() if l.startswith("Reset code"))
     for secret in (PASSWORD, code, "rejected", "alice@example.com"):
         assert secret not in logged
+
+
+# --- review follow-ups: constructor guards, address rules, port default --------------------------
+
+def test_the_mailer_itself_refuses_plain_smtp_to_another_machine_even_with_hand_built_settings():
+    with pytest.raises(ValueError, match="only allowed for a server on this machine"):
+        SmtpMailer("smtp.example.com", 25, "a@example.com", security="none")
+    with pytest.raises(ValueError):
+        SmtpMailer.from_settings(Settings(smtp_host="smtp.example.com", smtp_from="a@example.com",
+                                          smtp_security="none"))
+    SmtpMailer("localhost", 25, "a@example.com", security="none")  # this machine is fine
+
+
+def test_a_context_that_does_not_verify_the_server_is_refused():
+    weak = ssl.create_default_context()
+    weak.check_hostname = False
+    weak.verify_mode = ssl.CERT_NONE
+    with pytest.raises(ValueError, match="verify"):
+        SmtpMailer("smtp.example.com", 587, "a@example.com", ssl_context=weak)
+    half = ssl.create_default_context()
+    half.check_hostname = False
+    half.verify_mode = ssl.CERT_REQUIRED
+    with pytest.raises(ValueError, match="host name"):
+        SmtpMailer("smtp.example.com", 587, "a@example.com", ssl_context=half)
+    SmtpMailer("smtp.example.com", 587, "a@example.com", ssl_context=ssl.create_default_context())
+
+
+def test_an_address_with_an_apostrophe_is_valid_and_gets_its_mail():
+    mailer().send("o'brien@example.com", "Subject", BODY)
+
+    assert FakeSmtp.instances[0].messages[0]["To"] == "o'brien@example.com"
+    assert Settings.from_env({**ENV, "BTLA_SMTP_FROM": "o'brien@example.com"}).smtp_from == "o'brien@example.com"
+
+
+def test_non_ascii_addresses_are_refused_up_front_and_documented_as_unsupported():
+    with pytest.raises(MailerError, match="plain email address"):
+        mailer().send("jos\u00e9@example.com", "Subject", BODY)
+    assert FakeSmtp.instances == []
+    with pytest.raises(ConfigError):
+        Settings.from_env({**ENV, "BTLA_SMTP_FROM": "jos\u00e9@example.com"})
+
+
+def test_an_overlong_sender_is_a_settings_error_not_a_crash_at_startup():
+    long_sender = "a" * 250 + "@example.com"
+
+    with pytest.raises(ConfigError, match="plain email address"):
+        Settings.from_env({**ENV, "BTLA_SMTP_FROM": long_sender})
+
+
+def test_a_hand_built_ssl_setting_without_a_port_uses_the_ssl_port():
+    FakeSmtp.instances.clear()
+    settings = Settings(smtp_host="smtp.example.com", smtp_from="a@example.com", smtp_security="ssl")
+    built = SmtpMailer.from_settings(dataclasses.replace(settings))
+
+    assert settings.smtp_port is None and built._port == 465
+    assert SmtpMailer.from_settings(dataclasses.replace(settings, smtp_security="starttls"))._port == 587
+    assert SmtpMailer.from_settings(dataclasses.replace(settings, smtp_port=2525))._port == 2525

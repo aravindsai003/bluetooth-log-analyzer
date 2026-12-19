@@ -138,7 +138,7 @@ class Settings:
     rate_limit_attempts: int = 10
     rate_limit_window_seconds: int = 60
     smtp_host: Optional[str] = None
-    smtp_port: int = 587
+    smtp_port: Optional[int] = None  # None: the default for smtp_security (587, 465 or 25)
     smtp_security: str = "starttls"
     smtp_username: Optional[str] = None
     smtp_password: Optional[str] = field(default=None, repr=False)  # never printed or logged
@@ -254,7 +254,7 @@ class Settings:
 
 _SMTP_DEFAULT_PORTS = {"starttls": 587, "ssl": 465, "none": 25}
 _LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
-_SENDER = re.compile(r"^[^\s<>@\"',;()\[\]\\]+@[^\s<>@\"',;()\[\]\\]+\.[^\s<>@\"',;()\[\]\\]+$|^[^\s<>@\"',;()\[\]\\]+@localhost$")
+_SENDER = re.compile(r"^[^\s<>@\",;()\[\]\\]+@[^\s<>@\",;()\[\]\\]+\.[^\s<>@\",;()\[\]\\]+$|^[^\s<>@\",;()\[\]\\]+@localhost$")
 
 
 def _smtp_settings(source: Mapping[str, str]) -> dict:
@@ -282,7 +282,7 @@ def _smtp_settings(source: Mapping[str, str]) -> dict:
     sender = text("BTLA_SMTP_FROM")
     if sender is None:
         raise ConfigError("BTLA_SMTP_FROM is required when BTLA_SMTP_HOST is set")
-    if not _SENDER.match(sender):
+    if len(sender) > 254 or not sender.isascii() or not _SENDER.match(sender):
         raise ConfigError("BTLA_SMTP_FROM must be a plain email address such as noreply@example.com")
     username, password = text("BTLA_SMTP_USERNAME"), source.get("BTLA_SMTP_PASSWORD")
     password = password if password else None

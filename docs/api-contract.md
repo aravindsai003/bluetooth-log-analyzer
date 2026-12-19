@@ -747,8 +747,22 @@ provider such as Gmail or SES**, so try it with your provider before relying on 
 `BTLA_SMTP_HOST` is set, `POST /api/auth/password-reset/request` answers
 `501 email_not_configured`, and `GET /api/auth/config` says `password_reset_available: false`;
 hide the "forgot password" link in that case. Delivery failures are logged (class name only) and
-the API answer stays `202`, so a failure does not reveal whether an address has an account. A
-one-time-code second factor (email OTP at sign-in) is **not implemented**.
+the API answer stays `202`, so a failure does not reveal whether an address has an account.
+
+Limits of the email path, all by design and all answered with the same `202`:
+* **One reset email per account per 60 seconds.** A request inside that time (from any client
+  address) sends nothing, so many addresses cannot flood one inbox. The earlier code stays valid.
+* **Bounded sending.** At most 4 emails are sent at once and 100 may be waiting; a request over
+  that is dropped and logged (count only). Accepted emails are finished when the server exits
+  normally, but a crash can lose queued ones.
+* **Addresses are plain ASCII** (an apostrophe is fine, `O'Brien@example.com`); an account with a
+  non-ASCII address gets no reset email (internationalised addresses need SMTPUTF8, which is not
+  supported) and the failure is logged.
+* **Email can arrive late.** If the mail server delays a message past `BTLA_RESET_TTL_SECONDS`, the
+  code in it has expired and the person must ask again; the message says how long it lasts. Likewise
+  a fourth overlapping request makes the oldest code invalid, which is not mentioned in its email.
+
+A one-time-code second factor (email OTP at sign-in) is **not implemented**.
 
 ## 4. The analysis result object
 
@@ -1289,7 +1303,7 @@ Optional settings (environment variables):
 | `BTLA_SMTP_SECURITY` | `starttls` | `starttls`, `ssl` or `none`; `none` is refused unless the host is `localhost`, `127.0.0.1` or `::1` |
 | `BTLA_SMTP_USERNAME` | (none) | Mail account name; must be set together with `BTLA_SMTP_PASSWORD` |
 | `BTLA_SMTP_PASSWORD` | (none) | Mail account password. Environment only; never printed, logged or returned |
-| `BTLA_SMTP_FROM` | (none) | Sender address, a plain address such as `noreply@example.com`; required with `BTLA_SMTP_HOST` |
+| `BTLA_SMTP_FROM` | (none) | Sender address, a plain ASCII address up to 254 characters such as `noreply@example.com`; required with `BTLA_SMTP_HOST` |
 | `BTLA_SMTP_TIMEOUT_SECONDS` | `10` | How long to wait for the mail server (1 to 60) |
 
 ## 10. Change policy

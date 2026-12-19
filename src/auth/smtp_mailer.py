@@ -20,12 +20,15 @@ from typing import Callable, Optional
 from src.auth.mailer import MailerError
 from src.config import Settings
 
-# One plain address: no spaces, quotes, angle brackets, commas or control characters.
-_BAD_ADDRESS_CHARS = set(' \t\r\n<>,;"\'()[]\\')
+# One plain address: ASCII only (SMTPUTF8 is not supported), no spaces, double quotes, angle
+# brackets, commas or control characters. An apostrophe is allowed (O'Brien@example.com is valid).
+_BAD_ADDRESS_CHARS = set(' \t\r\n<>,;"()[]\\')
+_LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
+_DEFAULT_PORTS = {"starttls": 587, "ssl": 465, "none": 25}
 
 
 def _is_plain_address(value: object) -> bool:
-    if not isinstance(value, str) or not 3 <= len(value) <= 254:
+    if not isinstance(value, str) or not 3 <= len(value) <= 254 or not value.isascii():
         return False
     if any(c in _BAD_ADDRESS_CHARS or ord(c) < 32 or ord(c) == 127 for c in value):
         return False
@@ -56,6 +59,11 @@ class SmtpMailer:
             raise ValueError("the sender must be a plain email address")
         if (username is None) != (password is None):
             raise ValueError("username and password must be given together")
+        if security == "none" and host.lower() not in _LOOPBACK_HOSTS:
+            raise ValueError("plain (unencrypted) SMTP is only allowed for a server on this machine")
+        if ssl_context is not None and (ssl_context.verify_mode != ssl.CERT_REQUIRED
+                                        or not ssl_context.check_hostname):
+            raise ValueError("the SSL context must verify the server certificate and host name")
         self._host, self._port, self._sender = host, port, sender
         self._security, self._username, self._password = security, username, password
         self._timeout = timeout
@@ -70,7 +78,7 @@ class SmtpMailer:
             raise ValueError("BTLA_SMTP_HOST and BTLA_SMTP_FROM are not set")
         return cls(
             settings.smtp_host,
-            settings.smtp_port,
+            settings.smtp_port or _DEFAULT_PORTS.get(settings.smtp_security, 587),
             settings.smtp_from,
             security=settings.smtp_security,
             username=settings.smtp_username,
