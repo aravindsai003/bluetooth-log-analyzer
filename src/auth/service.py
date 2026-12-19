@@ -48,6 +48,7 @@ EVENT_USER_CREATED = "user_created"
 EVENT_ANALYSIS_CREATED = "analysis_created"
 EVENT_ANALYSIS_DELETED = "analysis_deleted"
 EVENT_RESET_REQUESTED = "password_reset_requested"
+RESET_COOLDOWN_SECONDS = 60  # at most one reset email per account per this long (anti inbox flooding)
 EVENT_RESET_DONE = "password_reset_done"
 EVENT_PASSWORD_CHANGED = "password_changed"
 
@@ -238,8 +239,11 @@ class AuthService:
             return
         token = new_token()
         if not self._users.create_reset(hash_token(token), user.user_id,
-                                        self._now_ms() + self._reset_ttl * 1000, user.password_hash):
-            return  # the account changed under us (disabled, password changed): send nothing
+                                        self._now_ms() + self._reset_ttl * 1000, user.password_hash,
+                                        min_gap_ms=min(RESET_COOLDOWN_SECONDS, self._reset_ttl) * 1000):
+            # The account changed under us (disabled, password changed), or a code was made for it
+            # less than RESET_COOLDOWN_SECONDS ago: send nothing. The answer stays the same either way.
+            return
         self._event(EVENT_RESET_REQUESTED, user.user_id)
         body = (
             "A password reset was requested for your Bluetooth Log Analyzer account.\n\n"

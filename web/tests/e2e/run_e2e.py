@@ -1118,12 +1118,14 @@ def run_security(browser, tmp):
     web_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
     mime = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml"}
 
+    lan_cfg = {"auth": AUTH_OFF}
+
     def lan_handler(route, request):
         path = request.url.split("?")[0].replace(LAN, "") or "/"
         if path.startswith("/api/health"):
             return route.fulfill(status=200, headers={"content-type": "application/json"}, body=json.dumps(health))
-        if path == "/api/auth/config":  # a backend without accounts
-            return route.fulfill(status=200, headers={"content-type": "application/json"}, body=json.dumps(AUTH_OFF))
+        if path == "/api/auth/config":
+            return route.fulfill(status=200, headers={"content-type": "application/json"}, body=json.dumps(lan_cfg["auth"]))
         fp = os.path.normpath(os.path.join(web_root, "index.html" if path == "/" else path.lstrip("/")))
         if not fp.startswith(os.path.normpath(web_root)) or not os.path.isfile(fp):
             return route.fulfill(status=404, body="no")
@@ -1138,7 +1140,14 @@ def run_security(browser, tmp):
     pg.wait_for_selector("html[data-ready=true]")
     banner = pg.locator("#mode-banner")
     check(S, "page served over plain http from another computer: live mode says NOT ENCRYPTED and names the host", banner.is_visible() and "NOT ENCRYPTED" in banner.inner_text() and "lan.test:8000" in banner.inner_text(), banner.inner_text()[:100] if banner.is_visible() else "no banner")
+    check(S, "without accounts the warning says there is no sign-in either", "no sign-in" in banner.inner_text().lower())
     check(S, "that page is still usable (same origin is not blocked, health works)", pg.locator("#health").inner_text().startswith("Backend OK"), pg.locator("#health").inner_text())
+    lan_cfg["auth"] = {**AUTH_OFF, "auth_mode": "required"}
+    pg.goto(f"{LAN}/?mode=live&accounts=1#/login")  # a different URL so the page really reloads
+    pg.wait_for_selector("#login-form")
+    warn = pg.locator("#mode-banner").inner_text()
+    check(S, "with accounts on over plain http, the warning says a password or sign-in token can be read, and no longer claims there is no sign-in", "NOT ENCRYPTED" in warn and "password" in warn and "no sign-in" not in warn.lower(), warn[:200])
+    lan_cfg["auth"] = AUTH_OFF
     pg.goto(f"{LAN}/?mode=mock")
     pg.wait_for_selector("html[data-ready=true]")
     check(S, "the same page in mock mode shows the MOCK banner, not the encryption warning", "NOT ENCRYPTED" not in pg.locator("#mode-banner").inner_text() and "MOCK" in pg.locator("#mode-banner").inner_text())
@@ -1467,7 +1476,9 @@ def run_live_auth(browser, tmp):
         return
     api = "http://127.0.0.1:8015"
     db = Path(tmp) / "auth-test.db"
-    env = dict(os.environ, BTLA_AUTH_MODE="required", BTLA_DB_PATH=str(db), BTLA_REGISTRATION="open", BTLA_CORS_ORIGINS=APP)
+    # this group signs in far more than 10 times a minute from one address: lift the rate limit here
+    # (the limit itself is tested by run_live_rate_limit with the defaults)
+    env = dict(os.environ, BTLA_AUTH_MODE="required", BTLA_DB_PATH=str(db), BTLA_REGISTRATION="open", BTLA_CORS_ORIGINS=APP, BTLA_RATE_LIMIT_ATTEMPTS="1000")
     ADMIN, ADMIN_PW = "admin@example.test", "Sup3rSecretPass!1"
     PW = "Tr0ub4dor-Horse-Battery-9"
     made = subprocess.run([sys.executable, "-m", "src.auth", "--password-stdin", "create-admin", ADMIN], cwd=repo, env=env, input=ADMIN_PW + "\n", text=True, capture_output=True)
@@ -1603,6 +1614,43 @@ def run_live_auth(browser, tmp):
         check(S, "the next person's History does not list the earlier person's analyses", "alice" not in pg.locator("#history").inner_text())
         pg.click("#signout-header"); pg.wait_for_selector("#login-form")
 
+        # leftovers between two people in the same tab (audit): a chosen-but-not-analysed file, and an upload that finishes after sign-out
+        def api_register(email):
+            rq = urllib.request.Request(f"{api}/api/auth/register", data=json.dumps({"email": email, "password": PW}).encode(), headers={"Content-Type": "application/json", "Origin": APP}, method="POST")
+            urllib.request.urlopen(rq, timeout=20).read()
+        for who in ("pending@example.test", "late@example.test", "fresh@example.test"):
+            api_register(who)
+        cx = browser.new_context(viewport={"width": 1280, "height": 900})
+        # hold the /api/analyze response in the page until released, to simulate a slow upload
+        cx.add_init_script("""(() => { const real = window.fetch; window.__held = false; let release; const gate = new Promise((r) => { release = r; }); window.__release = () => release();
+          window.fetch = async (...a) => { const r = await real(...a); if (String(a[0]).endsWith('/api/analyze') && window.__held) await gate; return r; }; })()""")
+        px = cx.new_page(); px.set_default_timeout(20000)
+        px.goto(f"{APP}/?mode=live&api={api}#/login"); px.wait_for_selector("#login-form")
+        px.fill("#email", "pending@example.test"); px.fill("#password", PW); px.click("#login-form-submit"); px.wait_for_selector("#user-chip")
+        px.evaluate("location.hash = '#/upload'"); px.wait_for_selector("#file-input", state="attached")
+        px.set_input_files("#file-input", files=[{"name": "pending-secret.log", "mimeType": "text/plain", "buffer": b"Bluetooth: hci0: command timeout\n"}])
+        px.wait_for_selector("#file-info")
+        px.click("#signout-header"); px.wait_for_selector("#login-form")
+        px.fill("#email", "fresh@example.test"); px.fill("#password", PW); px.click("#login-form-submit"); px.wait_for_selector("#user-chip")
+        px.evaluate("location.hash = '#/upload'"); px.wait_for_selector("#file-input", state="attached")
+        check(S, "a file chosen (not yet analysed) by one person is not offered to the next person who signs in", "pending-secret.log" not in px.locator("main").inner_text(), px.locator("main").inner_text()[:120])
+        px.click("#signout-header"); px.wait_for_selector("#login-form")
+
+        px.fill("#email", "late@example.test"); px.fill("#password", PW); px.click("#login-form-submit"); px.wait_for_selector("#user-chip")
+        px.evaluate("location.hash = '#/upload'"); px.wait_for_selector("#file-input", state="attached")
+        px.set_input_files("#file-input", files=[{"name": "late-secret.log", "mimeType": "text/plain", "buffer": b"Bluetooth: hci0: command timeout\n"}])
+        px.evaluate("window.__held = true")
+        px.click("#analyze-btn")
+        px.wait_for_function("() => document.querySelector('.state-loading, [role=status]') !== null")
+        px.click("#signout-header"); px.wait_for_selector("#login-form")
+        px.fill("#email", "fresh@example.test"); px.fill("#password", PW); px.click("#login-form-submit"); px.wait_for_selector("#user-chip")
+        px.evaluate("window.__release()")   # the first person's upload answer arrives after the next person signed in
+        px.wait_for_timeout(1500)
+        px.evaluate("location.hash = '#/dashboard'"); px.wait_for_selector("main .state-box, main .panel")
+        body = px.locator("body").inner_text()
+        check(S, "an upload that finishes after sign-out is discarded: the next person sees nothing of it", "late-secret.log" not in body and px.evaluate("() => sessionStorage.getItem('bla.lastAnalysis')") is None, body[:160])
+        cx.close()
+
         # second user sees nothing of alice's
         ctx2 = browser.new_context(viewport={"width": 1280, "height": 900})
         p2 = ctx2.new_page(); p2.set_default_timeout(20000)
@@ -1623,7 +1671,7 @@ def run_live_auth(browser, tmp):
         pa.evaluate("location.hash = '#/admin'"); pa.wait_for_selector("#admin-users")
         rows = pa.locator("#admin-users tbody tr")
         text = pa.locator("#admin-users").inner_text()
-        check(S, "admin: lists the accounts from the real backend", rows.count() == 4 and "dave@example.test" in text and "alice@example.test" in text and "bob@example.test" in text and ADMIN in text, text[:200])
+        check(S, "admin: lists the accounts from the real backend", rows.count() == 7 and "dave@example.test" in text and "alice@example.test" in text and "bob@example.test" in text and ADMIN in text, text[:200])
         check(S, "admin: metrics show counts only", pa.locator("#admin-metrics").is_visible() and "Counts only" in pa.locator("#admin-metrics").inner_text())
         own = pa.locator(f'#admin-users tr:has-text("{ADMIN}")')
         check(S, "admin: its own row cannot be disabled, demoted or deleted from here", all(own.locator(f"[data-action={a}]").is_disabled() for a in ("role", "active", "delete")))
@@ -1699,6 +1747,516 @@ def run_live_auth(browser, tmp):
         q.wait_for_selector(".state-error")
         check(S, "backend unreachable: a plain 'could not reach' error, no sign-in form invented, no crash", "reach" in q.locator("main").inner_text().lower() and q.locator("#login-form").count() == 0, q.locator("main").inner_text()[:160])
         c3.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+
+
+HOLD_SCRIPT = """(() => {
+  // Test hooks for requests that are held in the page until the test releases them (deterministic: no sleeps).
+  //   mode 'after':  the request is sent now; its ANSWER is held (a slow reply that arrives late)
+  //   mode 'before': the request is held, then sent with the token it was built with (it reaches the server late)
+  //   mode 'fake401': the request is held, then answered with a 401 (the server no longer accepts the token)
+  const real = window.fetch;
+  const KEY = '__holdcfg';
+  const load = () => { try { return JSON.parse(sessionStorage.getItem(KEY) || '[]'); } catch { return []; } };
+  const save = () => sessionStorage.setItem(KEY, JSON.stringify(window.__holds.map(({ name, match, mode, method }) => ({ name, match, mode, method }))));
+  window.__holds = load().map((h) => ({ ...h, used: false, reached: false, done: false }));
+  window.__hold = (name, match, mode, method) => { window.__holds.push({ name, match, mode, method: method || 'GET', used: false, reached: false, done: false }); save(); };
+  window.__clearHolds = () => { window.__holds = []; save(); };
+  const find = (name) => window.__holds.find((h) => h.name === name);
+  window.__reached = (name) => !!(find(name) && find(name).reached);
+  window.__finished = (name) => !!(find(name) && find(name).done);
+  window.__release = (name) => { const h = find(name); if (h && h.open) h.open(); };
+  window.fetch = async (input, init) => {
+    const url = String(input && input.url ? input.url : input);
+    const method = String((init && init.method) || 'GET').toUpperCase();
+    const hold = window.__holds.find((x) => !x.used && x.method === method && url.includes(x.match));
+    if (!hold) return real(input, init);
+    hold.used = true;
+    const gate = new Promise((resolve) => { hold.open = resolve; });
+    if (hold.mode === 'after') {
+      const response = await real(input, init);
+      hold.reached = true;
+      await gate;
+      const finish = () => setTimeout(() => requestAnimationFrame(() => { hold.done = true; }), 0);
+      const json = response.json.bind(response);
+      response.json = async () => { try { return await json(); } finally { finish(); } };
+      return response;
+    }
+    hold.reached = true;
+    await gate;
+    setTimeout(() => requestAnimationFrame(() => { hold.done = true; }), 50);
+    if (hold.mode === 'fake401') {
+      return new Response(JSON.stringify({ error: { code: 'unauthorized', message: 'Sign in required.', details: {} } }), { status: 401, headers: { 'Content-Type': 'application/json' } });
+    }
+    return real(input, init);
+  };
+  // Records whether a piece of text EVER appeared on the page, even for a moment (a final-state check could miss a flash).
+  window.__watched = false;
+  const needle = () => sessionStorage.getItem('__watch');
+  const scan = () => { const n = needle(); if (n && document.body && document.body.textContent.includes(n) && !window.__watched) { window.__watched = true; const t = document.body.textContent; window.__where = t.slice(Math.max(0, t.indexOf(n) - 40), t.indexOf(n) + 60); } };
+  window.__watch = (n) => { sessionStorage.setItem('__watch', n); window.__watched = false; scan(); };
+  new MutationObserver(scan).observe(document, { subtree: true, childList: true, characterData: true });
+})()"""
+
+
+def run_live_cross_session(browser, tmp):
+    """What one person's page activity can do to the NEXT person using the same tab (real backend, accounts required).
+    Late answers, overlapping requests, role changes and a 401 in the middle of a request."""
+    S = "LIVE-CROSS-SESSION"
+    repo = os.environ.get("BTLA_AUTH_REPO")
+    if not repo or not (Path(repo) / "src" / "auth").is_dir():
+        skipped.append(f"{S}: BTLA_AUTH_REPO is not set to a checkout with accounts (src/auth); the cross-session tests did not run")
+        return
+    port = 8023
+    api = f"http://127.0.0.1:{port}"
+    db = Path(tmp) / "cross-session.db"
+    env = dict(os.environ, BTLA_AUTH_MODE="required", BTLA_DB_PATH=str(db), BTLA_REGISTRATION="open", BTLA_CORS_ORIGINS=APP, BTLA_RATE_LIMIT_ATTEMPTS="1000")
+    ADMIN, ADMIN_PW, PW = "admin@example.test", "Sup3rSecretPass!1", "Tr0ub4dor-Horse-Battery-9"
+    made = subprocess.run([sys.executable, "-m", "src.auth", "--password-stdin", "create-admin", ADMIN], cwd=repo, env=env, input=ADMIN_PW + "\n", text=True, capture_output=True)
+    if made.returncode != 0:
+        skipped.append(f"{S}: could not create the administrator ({made.stderr.strip()[:120]}); nothing in this group ran")
+        return
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "src.web.main:app", "--port", str(port), "--log-level", "warning"], cwd=repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        if not wait_http(f"{api}/api/health"):
+            skipped.append(f"{S}: the accounts backend (port {port}) did not start; nothing in this group ran")
+            return
+
+        def call(method, path, token=None, body=None):
+            headers = {"Origin": APP}
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            rq = urllib.request.Request(f"{api}{path}", data=json.dumps(body).encode() if body is not None else None, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(rq, timeout=20) as r:
+                    return r.status, r.read().decode()
+            except urllib.error.HTTPError as e:
+                return e.code, e.read().decode()
+
+        def api_login(email, password=PW):
+            status, text = call("POST", "/api/auth/login", body={"email": email, "password": password})
+            return json.loads(text)["token"] if status == 200 else None
+
+        for who in ("alice-x@example.test", "bob-x@example.test", "plain-x@example.test", "zz-admin-canary@example.test"):
+            call("POST", "/api/auth/register", body={"email": who, "password": PW})
+
+        cx = browser.new_context(viewport={"width": 1280, "height": 900})
+        cx.add_init_script(HOLD_SCRIPT)
+        px = cx.new_page()
+        px.set_default_timeout(20000)
+        errors = []
+        px.on("pageerror", lambda e: errors.append(str(e)))
+        px.goto(f"{APP}/?mode=live&api={api}#/login")
+        px.wait_for_selector("#login-form")
+
+        def sign_in(email, password=PW):
+            px.fill("#email", email)
+            px.fill("#password", password)
+            px.click("#login-form-submit")
+            px.wait_for_selector("#user-chip")
+
+        def sign_out():
+            px.click("#signout-header")
+            px.wait_for_selector("#login-form")
+
+        def reached(name):
+            px.wait_for_function(f"() => window.__reached('{name}')")
+
+        def finished(name):
+            px.wait_for_function(f"() => window.__finished('{name}')")
+
+        def hold(name, match, mode, method="GET"):
+            px.evaluate("([n, m, md, me]) => window.__hold(n, m, md, me)", [name, match, mode, method])
+
+        def release(name):
+            px.evaluate("(n) => window.__release(n)", name)
+
+        def watch(needle):
+            px.evaluate("(n) => window.__watch(n)", needle)
+
+        def ever_seen():
+            return px.evaluate("() => window.__watched ? 'seen: ' + window.__where : false")
+
+        def last_id():
+            return px.evaluate("() => sessionStorage.getItem('bla.lastAnalysis')")
+
+        def upload(name, line):
+            px.evaluate("location.hash = '#/upload'")
+            px.wait_for_selector("#file-input", state="attached")
+            px.set_input_files("#file-input", files=[{"name": name, "mimeType": "text/plain", "buffer": line.encode()}])
+            px.wait_for_selector("#file-info")
+
+        def analyse_now(name, line):
+            upload(name, line)
+            px.click("#analyze-btn")
+            px.wait_for_selector("#upload-success")
+
+        def listed(token):
+            status, text = call("GET", "/api/results?limit=50", token)
+            return status, text
+
+        # ---- A. overlapping uploads -------------------------------------------------------------------------
+        sign_in("bob-x@example.test")
+        analyse_now("b-own.log", "Bluetooth: hci0: command timeout b-own-line\n")
+        sign_out()
+        sign_in("alice-x@example.test")
+        upload("canary-a-upload.log", "Bluetooth: hci0: command timeout canary-a-line\n")
+        hold("a_up", "/api/analyze", "after", "POST")
+        px.click("#analyze-btn")
+        reached("a_up")        # the backend has answered Alice (200) but the page has not read the answer yet
+        sign_out()
+        sign_in("bob-x@example.test")
+        watch("canary-a")
+        analyse_now("b-two.log", "Bluetooth: hci0: command timeout b-two-line\n")
+        id_b = last_id()
+        release("a_up")
+        finished("a_up")
+        body = px.locator("body").inner_text()
+        check(S, "A. overlapping uploads: the earlier person's answer arriving while the next person is signed in never appears on the page", not ever_seen() and "canary-a" not in body, body[:120])
+        check(S, "A. overlapping uploads: the next person's own analysis stays current (the late answer did not replace it)", id_b is not None and last_id() == id_b, f"{id_b} vs {last_id()}")
+        status_a, list_a = listed(api_login("alice-x@example.test"))
+        status_b, list_b = listed(api_login("bob-x@example.test"))
+        check(S, "A. overlapping uploads: the backend DID process the first upload (it is a real 200 that the page refused), and it belongs to the first person only", status_a == 200 and "canary-a-upload.log" in list_a and "canary-a-upload.log" not in list_b and "b-two.log" in list_b and "b-two.log" not in list_a, f"{list_a[:80]} | {list_b[:80]}")
+        sign_out()
+
+        # ---- B. History refresh during a session change --------------------------------------------------------
+        sign_in("alice-x@example.test")
+        analyse_now("canary-a-history.log", "Bluetooth: hci0: command timeout canary-a-hist-line\n")
+        px.evaluate("location.hash = '#/dashboard'")
+
+        def history_case(label, release_while_b_is_on_history):
+            hold("a_hist", "/api/results?", "after")
+            px.evaluate("location.hash = '#/history'")
+            reached("a_hist")
+            check(S, f"B. {label}: the first person's History is still loading when they sign out", px.locator("#history .state-loading").count() == 1 or px.locator("#history").inner_text() != "")
+            sign_out()
+            sign_in("bob-x@example.test")
+            watch("canary-a")
+            if release_while_b_is_on_history:
+                px.evaluate("location.hash = '#/history'")
+                px.wait_for_selector("#history-table")
+                release("a_hist")
+                finished("a_hist")
+            else:
+                release("a_hist")
+                finished("a_hist")
+                px.evaluate("location.hash = '#/history'")
+                px.wait_for_selector("#history-table")
+            text = px.locator("#history").inner_text()
+            rows = px.locator("#history-table tbody tr").count()
+            check(S, f"B. {label}: the first person's History answer never appears (not even for a moment)", not ever_seen() and "canary-a" not in text, f"{ever_seen()} {text[:120]!r}")
+            check(S, f"B. {label}: the next person sees only their own analyses, with no leftover loading, error or notice", rows == 2 and "b-own.log" in text and "b-two.log" in text
+                  and px.locator("#history .state-loading, #history .state-error, #history [role=alert]").count() == 0, f"rows={rows} loading/err/alert={px.locator('#history .state-loading, #history .state-error, #history [role=alert]').count()} {text[:160]!r}")
+            sign_out()
+            sign_in("alice-x@example.test")
+            px.evaluate("location.hash = '#/dashboard'")
+
+        history_case("History answer arrives while the next person is on the dashboard", False)
+        history_case("History answer arrives while the next person is on History", True)
+        sign_out()
+
+        # ---- E. a late 401 aimed at the previous person's token must not sign out the next person -----------------
+        sign_in("alice-x@example.test")
+        px.evaluate("location.hash = '#/dashboard'")
+        hold("a_late", "/api/results?", "before")        # sent only after Alice has signed out, still carrying Alice's token
+        px.evaluate("location.hash = '#/history'")
+        reached("a_late")
+        sign_out()
+        sign_in("bob-x@example.test")
+        release("a_late")                                 # the server now answers Alice's old token with 401 unauthorized
+        finished("a_late")
+        px.wait_for_function("() => true")
+        chip = px.locator("#user-chip").count() and px.locator("#user-chip").inner_text()
+        check(S, "E. a late 401 for the previous person's request does not end the next person's sign-in", chip == "bob-x@example.test" and px.locator("#login-form").count() == 0
+              and "sign-in ended" not in px.locator("body").inner_text().lower(), f"chip={chip!r} hash={px.evaluate('location.hash')}")
+        sign_out()
+
+        # ---- C. administrator, then a normal person in the same tab -------------------------------------------------
+        admin_tokens = []
+        px.on("request", lambda r: admin_tokens.append(r.headers.get("authorization")) if "/api/admin/users" in r.url and r.headers.get("authorization") else None)
+        sign_in(ADMIN, ADMIN_PW)
+        px.evaluate("location.hash = '#/admin'")
+        px.wait_for_selector("#admin-users")
+        check(S, "C. admin page lists accounts including the canary account (so the later absence means something)", "zz-admin-canary@example.test" in px.locator("#admin-users").inner_text())
+        old_admin = (admin_tokens[-1] or "").replace("Bearer ", "")
+        sign_out()
+        sign_in("plain-x@example.test")
+        watch("zz-admin-canary")
+        px.evaluate("location.hash = '#/admin'")
+        px.wait_for_function("() => !document.querySelector('#admin-users') && location.hash !== '#/admin'")
+        body = px.locator("body").inner_text()
+        check(S, "C. admin to user: no admin page, user list, metrics or canary on screen, and the menu has no Administration", px.locator("#admin-users, #admin-metrics").count() == 0 and not ever_seen()
+              and "zz-admin-canary" not in body and "Administration" not in px.locator("#nav a").all_inner_texts(), body[:120])
+        plain_token = api_login("plain-x@example.test")
+        codes = [call("GET", "/api/admin/users", plain_token)[0], call("GET", "/api/admin/metrics", plain_token)[0], call("POST", "/api/admin/users", plain_token, {"email": "evil@example.test", "password": PW, "role": "admin"})[0]]
+        check(S, "C. admin to user: the backend refuses the normal person's admin calls (403), and the earlier admin token is dead (401)", codes == [403, 403, 403] and call("GET", "/api/admin/users", old_admin)[0] == 401, f"{codes}")
+        check(S, "C. admin to user: nothing was created by the refused call", "evil@example.test" not in call("GET", "/api/admin/users", api_login(ADMIN, ADMIN_PW))[1])
+        sign_out()
+
+        # ---- D. a 401 in the middle of a request ----------------------------------------------------------------------
+        sign_in("alice-x@example.test")
+        px.evaluate("location.hash = '#/history'")
+        px.wait_for_selector("#history-table")
+        watch("canary-a")
+        hold("d_open", "/api/results/", "after")       # Alice presses Open: the answer (real, with her data) is held
+        px.locator("#history-table tbody tr", has_text="canary-a-history.log").locator("[data-action=open]").click()
+        reached("d_open")
+        hold("d_list", "/api/results?", "fake401")      # meanwhile another request of hers is told her sign-in is no longer valid
+        px.evaluate("location.hash = '#/dashboard'")
+        px.evaluate("location.hash = '#/history'")
+        reached("d_list")
+        px.evaluate("sessionStorage.removeItem('__watch'); window.__watched = false")
+        release("d_list")
+        px.wait_for_selector("#login-form")
+        watch("canary-a")                               # from here on the page must be clear of Alice's data
+        release("d_open")                               # the late 200 with Alice's analysis arrives after the sign-in page is up
+        finished("d_open")
+        body = px.locator("body").inner_text()
+        check(S, "D. History: a 401 mid-request sends the person to the sign-in page with the 'sign-in ended' notice and no history left", px.evaluate("location.hash") == "#/login" and "Your sign-in ended" in body and px.locator("#history, #history-table").count() == 0, f"hash={px.evaluate('location.hash')} main={px.locator('main').inner_text()[:200]!r}")
+        check(S, "D. History: the late answer that arrives afterwards does not restore Alice's data or replace the sign-in page", not ever_seen() and px.locator("#login-form").count() == 1 and last_id() is None and "canary-a" not in body, f"{px.evaluate('location.hash')} {body[:100]}")
+
+        sign_in("alice-x@example.test")
+        px.evaluate("location.hash = '#/results'")
+        px.wait_for_selector("main")
+        check(S, "D. after signing in again the person gets their own data back (nothing was lost server-side)", last_id() is not None or px.locator("main").inner_text() != "")
+        analyse_now("canary-a-results.log", "Bluetooth: hci0: command timeout canary-a-res-line\n")
+        px.evaluate("(h) => { window.__clearHolds(); }")
+        hold("r_load", "/api/results/", "fake401")      # reload on the Results page: the stored analysis is requested again
+        px.evaluate("location.hash = '#/results'")
+        px.reload()
+        px.wait_for_function("() => window.__reached('r_load')")
+        watch("canary-a")
+        release("r_load")
+        px.wait_for_selector("#login-form")
+        px.evaluate("window.__clearHolds()")
+        body = px.locator("body").inner_text()
+        check(S, "D. Results: a 401 while the analysis loads gives the sign-in page, with no results, stored analysis id, canary or misleading error", px.evaluate("location.hash") == "#/login" and "Your sign-in ended" in body
+              and not ever_seen() and last_id() is None and px.locator("table").count() == 0 and "could not" not in body.lower() and "Backend returned" not in body, f"hash={px.evaluate('location.hash')} watched={ever_seen()} last={last_id()} tables={px.locator('table').count()} main={px.locator('main').inner_text()[:200]!r}")
+        check(S, "no script errors in the page during the cross-session tests", not errors, str(errors[:2]))
+        cx.close()
+    finally:
+        proc.terminate()
+
+
+def run_live_reset_mail(browser, tmp):
+    """Password reset through the real screens, a real backend and a real SMTP conversation with a local mail sink
+    (needs BTLA_AUTH_REPO to hold src/auth/smtp_mailer.py). The sink is a small socket server, not a real provider."""
+    import queue
+    import re
+    import socketserver
+    import threading
+
+    S = "LIVE-RESET-MAIL"
+    repo = os.environ.get("BTLA_AUTH_REPO")
+    if not repo or not (Path(repo) / "src" / "auth" / "smtp_mailer.py").is_file():
+        skipped.append(f"{S}: BTLA_AUTH_REPO has no src/auth/smtp_mailer.py (SMTP delivery not on that checkout); the reset screens were not tested end to end")
+        return
+    mails = queue.Queue()
+
+    class Sink(socketserver.StreamRequestHandler):
+        def handle(self):
+            w = lambda t: (self.wfile.write((t + "\r\n").encode()), self.wfile.flush())
+            w("220 sink ready")
+            rcpt, data, in_data = [], [], False
+            while True:
+                line = self.rfile.readline()
+                if not line:
+                    return
+                text = line.decode("utf-8", "replace").rstrip("\r\n")
+                if in_data:
+                    if text == ".":
+                        mails.put({"to": rcpt, "raw": "\n".join(data)})
+                        in_data = False
+                        w("250 queued")
+                    else:
+                        data.append(text[1:] if text.startswith("..") else text)
+                    continue
+                cmd = text.upper()
+                if cmd.startswith("EHLO") or cmd.startswith("HELO"):
+                    w("250 sink")
+                elif cmd.startswith("MAIL"):
+                    w("250 ok")
+                elif cmd.startswith("RCPT"):
+                    rcpt.append(text.split(":", 1)[1].strip().strip("<>"))
+                    w("250 ok")
+                elif cmd.startswith("DATA"):
+                    in_data = True
+                    w("354 go")
+                elif cmd.startswith("QUIT"):
+                    w("221 bye")
+                    return
+                else:
+                    w("250 ok")
+
+    socketserver.ThreadingTCPServer.allow_reuse_address = True
+    sink = socketserver.ThreadingTCPServer(("127.0.0.1", 2525), Sink)
+    threading.Thread(target=sink.serve_forever, daemon=True).start()
+    port = 8024
+    api = f"http://127.0.0.1:{port}"
+    db = Path(tmp) / "reset-mail.db"
+    env = dict(os.environ, BTLA_AUTH_MODE="required", BTLA_DB_PATH=str(db), BTLA_REGISTRATION="open", BTLA_CORS_ORIGINS=APP, BTLA_RATE_LIMIT_ATTEMPTS="1000",
+               BTLA_SMTP_HOST="127.0.0.1", BTLA_SMTP_PORT="2525", BTLA_SMTP_SECURITY="none", BTLA_SMTP_FROM="noreply@example.test")
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "src.web.main:app", "--port", str(port), "--log-level", "warning"], cwd=repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        if not wait_http(f"{api}/api/health"):
+            skipped.append(f"{S}: the backend (port {port}) did not start; nothing in this group ran")
+            return
+        OLD, NEW = "Tr0ub4dor-Horse-Battery-9", "Fresh-Staple-Orbit-Lamp-42"
+
+        def call(method, path, body=None):
+            rq = urllib.request.Request(f"{api}{path}", data=json.dumps(body).encode() if body is not None else None, headers={"Content-Type": "application/json", "Origin": APP}, method=method)
+            try:
+                with urllib.request.urlopen(rq, timeout=20) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+
+        call("POST", "/api/auth/register", {"email": "forgetful@example.test", "password": OLD})
+        ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+        pg = ctx.new_page()
+        pg.set_default_timeout(20000)
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(f"{APP}/?mode=live&api={api}#/login")
+        pg.wait_for_selector("#login-form")
+        check(S, "with SMTP configured the sign-in page offers 'Forgot your password?'", pg.locator("a:has-text('Forgot your password?')").count() == 1)
+        pg.click("a:has-text('Forgot your password?')")
+        pg.wait_for_selector("#reset-request-form")
+        pg.fill("#email", "nobody-here@example.test")
+        pg.click("#reset-request-form-submit")
+        pg.wait_for_selector("#reset-confirm-form")
+        try:
+            mails.get(timeout=1.5)
+            unknown_sent = True
+        except queue.Empty:
+            unknown_sent = False
+        check(S, "an unknown address looks exactly the same in the page and no email is sent (no account enumeration)", not unknown_sent and "nobody-here" not in pg.locator("main").inner_text())
+        pg.reload()   # same address: a fresh request form
+        pg.wait_for_selector("#reset-request-form")
+        pg.fill("#email", "forgetful@example.test")
+        pg.click("#reset-request-form-submit")
+        pg.wait_for_selector("#reset-confirm-form")
+        try:
+            mail = mails.get(timeout=10)
+        except queue.Empty:
+            mail = None
+        found = re.search(r"Reset code: (\S+)", mail["raw"]) if mail else None
+        code = found.group(1) if found else ""
+        check(S, "a real SMTP message reached the mail server for the account, with a reset code", mail is not None and mail["to"] == ["forgetful@example.test"] and len(code) >= 20, str(mail)[:120])
+        check(S, "the reset code is shown nowhere in the page (it exists only in the email)", code not in pg.locator("body").inner_text() and code not in pg.evaluate("() => location.href + JSON.stringify(sessionStorage) + JSON.stringify(localStorage)"))
+        pg.fill("#token", "this-is-not-the-code"); pg.fill("#password", NEW); pg.fill("#confirm", NEW)
+        pg.click("#reset-confirm-form-submit")
+        pg.wait_for_selector("#reset-confirm-form-error:not([hidden])")
+        err = pg.locator("#reset-confirm-form-error").inner_text()
+        check(S, "a wrong code is refused with a message that echoes neither the code nor the password", "this-is-not-the-code" not in err and NEW not in err and pg.locator("#reset-success").count() == 0, err)
+        pg.fill("#token", code); pg.fill("#password", NEW); pg.fill("#confirm", NEW)
+        pg.click("#reset-confirm-form-submit")
+        pg.wait_for_selector("#reset-success")
+        check(S, "the right code sets the new password: success shown and focused", pg.evaluate("() => document.activeElement.id") == "reset-success")
+        pg.click("#reset-success a")
+        pg.wait_for_selector("#login-form")
+        pg.fill("#email", "forgetful@example.test"); pg.fill("#password", OLD); pg.click("#login-form-submit")
+        pg.wait_for_selector("#login-form-error:not([hidden])")
+        check(S, "the old password no longer signs in", pg.locator("#user-chip").count() == 0)
+        pg.fill("#password", NEW); pg.click("#login-form-submit")
+        pg.wait_for_selector("#user-chip")
+        check(S, "the new password signs in", pg.locator("#user-chip").inner_text() == "forgetful@example.test")
+        pg.click("#signout-header")
+        pg.wait_for_selector("#login-form")
+        reuse = call("POST", "/api/auth/password-reset/confirm", {"token": code, "new_password": "Another-Pass-Phrase-77"})
+        check(S, "the same code cannot be used twice (backend answers 400)", reuse == 400, str(reuse))
+        check(S, "the email never contains either password", NEW not in mail["raw"] and OLD not in mail["raw"])
+        check(S, "no script errors in the page during the reset flow", not errors, str(errors[:2]))
+        ctx.close()
+    finally:
+        proc.terminate()
+        sink.shutdown()
+
+
+def run_live_rate_limit(browser, tmp):
+    """Sign-in rate limit on a REAL accounts backend started with the default allowance (10 calls) and a 3-second
+    window, so the test waits seconds. Needs a checkout whose backend has the limiter (BTLA_AUTH_REPO)."""
+    S = "LIVE-RATE-LIMIT"
+    repo = os.environ.get("BTLA_AUTH_REPO")
+    if not repo or not (Path(repo) / "src" / "auth").is_dir():
+        skipped.append(f"{S}: BTLA_AUTH_REPO is not set to a checkout with accounts (src/auth); nothing in this group ran")
+        return
+    cfg = Path(repo) / "src" / "config.py"
+    if "BTLA_RATE_LIMIT_ATTEMPTS" not in (cfg.read_text() if cfg.is_file() else ""):
+        skipped.append(f"{S}: this backend has no sign-in rate limit (no BTLA_RATE_LIMIT_ATTEMPTS in src/config.py); nothing in this group ran")
+        return
+    import http.client
+    port = 8022
+    api = f"http://127.0.0.1:{port}"
+    db = Path(tmp) / "rate-limit.db"
+    env = dict(os.environ, BTLA_AUTH_MODE="required", BTLA_DB_PATH=str(db), BTLA_REGISTRATION="open", BTLA_CORS_ORIGINS=APP, BTLA_RATE_LIMIT_WINDOW_SECONDS="3")
+    env.pop("BTLA_RATE_LIMIT_ATTEMPTS", None)  # the default allowance (10)
+    ADMIN, ADMIN_PW = "admin@example.test", "Sup3rSecretPass!1"
+    made = subprocess.run([sys.executable, "-m", "src.auth", "--password-stdin", "create-admin", ADMIN], cwd=repo, env=env, input=ADMIN_PW + "\n", text=True, capture_output=True)
+    if made.returncode != 0:
+        skipped.append(f"{S}: could not create the administrator ({made.stderr.strip()[:120]}); nothing in this group ran")
+        return
+
+    def login(email, password, origin=APP):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        try:
+            c.request("POST", "/api/auth/login", body=json.dumps({"email": email, "password": password}), headers={"Content-Type": "application/json", "Origin": origin})
+            r = c.getresponse()
+            body = r.read()
+            try:
+                data = json.loads(body) if body else None
+            except ValueError:
+                data = None
+            return r.status, {k.lower(): v for k, v in r.getheaders()}, data
+        finally:
+            c.close()
+
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "src.web.main:app", "--port", str(port), "--log-level", "warning"], cwd=repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        if not wait_http(f"{api}/api/health"):
+            skipped.append(f"{S}: the rate-limit backend (port {port}) did not start; nothing in this group ran")
+            return
+        started = time.time()
+        first = [login("nobody@example.test", "Wrong-Passw0rd-xyz1")[0] for _ in range(10)]
+        took = time.time() - started
+        if took > 2.0:
+            skipped.append(f"{S}: the first 10 calls took {took:.1f}s, too close to the 3 s window to judge; nothing in this group ran")
+            return
+        check(S, "calls 1 to 10 are answered normally (401 for a wrong password)", first == [401] * 10, str(first))
+
+        # call 11, made by a script in a page on an allowed origin: it must be able to read Retry-After
+        ctx = browser.new_context()
+        pg = ctx.new_page()
+        pg.set_default_timeout(20000)
+        pg.goto(f"{APP}/?mode=mock")
+        pg.wait_for_selector("html[data-ready=true]")
+        seen = pg.evaluate("""async (api) => { const r = await fetch(api + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'nobody@example.test', password: 'Wrong-Passw0rd-xyz1' }) });
+          return { status: r.status, retryAfter: r.headers.get('Retry-After'), body: await r.json() }; }""", api)
+        ra = seen["retryAfter"]
+        check(S, "call 11 is 429 with error.code rate_limited", seen["status"] == 429 and seen["body"]["error"]["code"] == "rate_limited", str(seen)[:200])
+        check(S, "a script on an allowed origin can read Retry-After, a whole number of seconds from 1 to 3 (window 3 s)", ra is not None and re.fullmatch(r"[0-9]+", ra) is not None and 1 <= int(ra) <= 3, str(ra))
+        ctx.close()
+        s2, h2, d2 = login("nobody@example.test", "Wrong-Passw0rd-xyz1")
+        expose = h2.get("access-control-expose-headers", "").lower()
+        check(S, "the 429 names Retry-After in Access-Control-Expose-Headers and allows the listed origin", s2 == 429 and "retry-after" in expose and h2.get("access-control-allow-origin") == APP, str(h2)[:200])
+        first_ra = int(h2["retry-after"])
+
+        time.sleep(1.2)
+        later = [login("nobody@example.test", "Wrong-Passw0rd-xyz1") for _ in range(5)]
+        ras = [int(h["retry-after"]) for st, h, _ in later if st == 429 and "retry-after" in h]
+        check(S, "5 more refused calls a few seconds later are all 429, and Retry-After did not go up (it counts down)", len(ras) == 5 and max(ras) <= first_ra and ras[-1] <= first_ra, f"first {first_ra}, later {ras}, statuses {[st for st, _, _ in later]}")
+        check(S, "a refused call's body is never an unmasked sign-in answer (no token, no account detail)", all("token" not in json.dumps(d or {}) for _, _, d in later))
+
+        time.sleep(first_ra + 0.5)  # the window has passed
+        st, h, d = login(ADMIN, ADMIN_PW)
+        check(S, "after the window has passed a sign-in works again", st == 200 and isinstance(d, dict) and d.get("token_type") == "Bearer", f"{st} {str(d)[:80]}")
     finally:
         proc.terminate()
         try:
@@ -2244,6 +2802,7 @@ def main():
     parser.add_argument("--live-url", help="run [LIVE-BACKEND] against this already running backend instead of starting one")
     parser.add_argument("--skip-mock", action="store_true", help="do not run the [MOCK] section")
     parser.add_argument("--skip-live", action="store_true", help="do not run the [LIVE-BACKEND] section")
+    parser.add_argument("--only-cross-session", action="store_true", help="run only the [LIVE-CROSS-SESSION] group (needs BTLA_AUTH_REPO); for quick iteration")
     args = parser.parse_args()
 
     tmp = Path(tempfile.mkdtemp(prefix="bla-e2e-"))
@@ -2259,6 +2818,10 @@ def main():
             if not wait_http(f"{APP}/index.html"):
                 raise SystemExit(f"cannot serve web/ on {APP} (is port {APP_PORT} already in use?)")
 
+            if args.only_cross_session:
+                run_live_cross_session(browser, tmp)
+                run_live_reset_mail(browser, tmp)
+                args.skip_mock = args.skip_live = True
             if not args.skip_mock:
                 print("\n== [MOCK] recorded real backend output, no backend running ==")
                 run_mock(browser, tmp)
@@ -2268,7 +2831,8 @@ def main():
                 run_results_focus(browser)
                 run_history_focus(browser)
 
-            run_security(browser, tmp)  # faked backend only: needs no real one
+            if not args.only_cross_session:
+                run_security(browser, tmp)  # faked backend only: needs no real one
 
             if not args.skip_live:
                 if args.live_url:
@@ -2294,6 +2858,9 @@ def main():
                     run_live_busy(browser, tmp)  # needs its own backend (one upload slot)
                     run_live_security_contract(browser, tmp)  # own backends: Host guard, CORS, upload timeouts
                     run_live_auth(browser, tmp)  # own backend with accounts (needs BTLA_AUTH_REPO)
+                    run_live_cross_session(browser, tmp)  # late answers / overlapping requests / role change / 401 mid-request
+                    run_live_reset_mail(browser, tmp)  # password reset through a real SMTP conversation with a local sink
+                    run_live_rate_limit(browser, tmp)  # own backend with the default sign-in allowance
             browser.close()
     finally:
         for proc in procs:

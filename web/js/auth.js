@@ -112,8 +112,8 @@ export function renderLogin(container) {
   if (liveOnlyNotice(container)) return;
   const settings = getAuthSettings();
   if (notice) {
+    // Kept (not consumed) until the next sign-in: a redraw of this page must not make the explanation vanish.
     appendNodes(container, h('p', { class: 'notice', id: 'signin-notice', role: 'status', text: notice }));
-    notice = null;
   }
   const fields = {
     email: field('email', 'Email', { type: 'email', autocomplete: 'username', maxLength: 320 }),
@@ -128,6 +128,7 @@ export function renderLogin(container) {
     onSubmit: async (v) => {
       const result = await login(v.email.trim(), v.password);
       fields.password.input.value = '';
+      notice = null;
       startSession({ token: result.token, expiresAt: result.expiresAt, user: result.user }, new URL(getConfig().apiBase || location.origin, location.origin).origin);
       location.hash = '#/dashboard';
     },

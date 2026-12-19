@@ -4,6 +4,7 @@
 import { analyze } from './api.js';
 import { COMMON_EXTENSIONS, getConfig } from './config.js';
 import { adoptResult, maxUploadBytes } from './state.js';
+import { sessionGeneration } from './session.js';
 import { displayName } from './safe.js';
 import { appendNodes, button, clear, describeError, formatBytes, h, originBadge, stateBox } from './ui.js';
 
@@ -35,20 +36,30 @@ export function validateFile(file, limits) {
 }
 
 // Module-level so the screen survives navigating away and back mid-upload.
-const local = { file: null, validation: null, phase: 'idle', error: null, redact: true, origin: null };
+const freshLocal = () => ({ file: null, validation: null, phase: 'idle', error: null, redact: true, origin: null });
+const local = freshLocal();
 let rerender = () => {};
+
+/** Forget the chosen file and any upload outcome (called when someone signs in or out). */
+export function resetUpload() {
+  Object.assign(local, freshLocal());
+}
 
 async function startAnalysis() {
   if (!local.file || local.phase === 'uploading') return;
   local.phase = 'uploading';
   local.error = null;
+  const generation = sessionGeneration();
   rerender();
   try {
     const result = await analyze(local.file, { redact: local.redact });
+    // Signed out (or someone else signed in) while this uploaded: the answer is not theirs. Drop it.
+    if (generation !== sessionGeneration()) return;
     adoptResult(result);
     local.origin = result.origin;
     local.phase = 'done';
   } catch (error) {
+    if (generation !== sessionGeneration()) return;
     local.phase = 'error';
     local.error = error;
   }

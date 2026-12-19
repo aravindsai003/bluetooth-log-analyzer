@@ -5,7 +5,7 @@
 // never present mock data as a real result.
 
 import { getConfig, TIMEOUTS_MS } from './config.js';
-import { endSession, tokenFor } from './session.js';
+import { endSession, sessionGeneration, tokenFor } from './session.js';
 import { messageText, safeDownloadName } from './safe.js';
 
 export class ApiError extends Error {
@@ -58,6 +58,7 @@ async function request(path, { method = 'GET', body, json, timeoutMs, expect = '
   const url = joinUrl(apiBase, path);
   // The session token goes only to the API origin that issued it, and never to the public endpoints.
   const token = auth ? tokenFor(apiOrigin(apiBase)) : null;
+  const generation = sessionGeneration(); // whose request this is, in case the person changes while it is on its way
   const headers = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   if (json !== undefined) {
@@ -89,7 +90,8 @@ async function request(path, { method = 'GET', body, json, timeoutMs, expect = '
   if (!response.ok) {
     const error = await httpError(response, url, notFoundMeansExpired);
     // The backend no longer accepts our token (expired, logged out elsewhere, account disabled).
-    if (token && error.status === 401 && error.code === 'unauthorized') endSession('expired');
+    // ...but only if that sign-in is still the current one: a late 401 for the PREVIOUS person's token must not end the next person's session.
+    if (token && error.status === 401 && error.code === 'unauthorized' && generation === sessionGeneration()) endSession('expired');
     throw error;
   }
 

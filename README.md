@@ -312,21 +312,45 @@ python -m src.web
   read other users' analyses, and no endpoint, metric or log line ever contains a
   password, token or reset code.
 - Passwords use scrypt, sessions are random 256-bit tokens stored only as hashes, every
-  sign-in failure looks the same, and accounts lock after repeated wrong passwords.
+  sign-in failure looks the same, accounts lock after repeated wrong passwords, and
+  sign-in, registration and password-reset calls are rate limited per client address
+  (`BTLA_RATE_LIMIT_ATTEMPTS`, `BTLA_RATE_LIMIT_WINDOW_SECONDS`; `429` with `Retry-After`).
 - `BTLA_REGISTRATION=open` lets anyone create a plain `user` account; the default `closed`
   leaves that to administrators.
 - Analyses saved before accounts were enabled belong to nobody and stay hidden;
   `python -m src.auth adopt-old-analyses` assigns them to a user.
 
-**Implemented and tested:** everything above, plus the password-reset flow. **Not
-implemented / provider-dependent:** no email provider ships with the project, so
-password reset answers `501 email_not_configured` until you connect one; there is no
+**Implemented and tested:** everything above, plus the password-reset flow and email
+delivery over SMTP (`src/auth/smtp_mailer.py`).
+
+**Password-reset email (optional).** Set these in the environment of the server, never in a
+file in the repository:
+
+```bash
+export BTLA_SMTP_HOST=smtp.example.com
+export BTLA_SMTP_FROM=noreply@example.com        # required with the host
+export BTLA_SMTP_USERNAME=your-mail-account      # optional, but set together with the password
+export BTLA_SMTP_PASSWORD=...                    # environment only; never printed or logged
+# BTLA_SMTP_SECURITY=starttls (default, port 587) | ssl (port 465) | none (this machine only)
+# BTLA_SMTP_PORT, BTLA_SMTP_TIMEOUT_SECONDS (default 10) are optional
+```
+
+The connection is always encrypted with the server's certificate checked, and it is never
+downgraded to plain text. `none` is accepted only for a mail server on the same machine.
+Without `BTLA_SMTP_HOST`, password reset answers `501 email_not_configured`. **Tested against a
+fake and a local mail server, not against a real provider:** try it with yours. There is no
 email one-time-code second factor.
 
-**Honest limits:** retention applies per user (so total storage can reach users × the cap; keep registration closed), stop older copies of the program before upgrading a database to accounts, no TLS, no rate limit beyond the lockout and upload limits, the
+Sending is deliberately limited: one reset email per account per minute, at most 4 sent at once
+with 100 waiting (more are dropped and logged by count), ASCII addresses only, and an email that
+the mail server delays past the code's lifetime arrives with an expired code. Details are in
+`docs/api-contract.md`, section 3.7.
+
+**Honest limits:** retention applies per user (so total storage can reach users × the cap; keep registration closed), stop older copies of the program before upgrading a database to accounts, no TLS, only a basic per-process rate limit on sign-in, registration and password reset (10 calls a minute per client address by default; `python -m src.web` ignores proxy headers, so behind a reverse proxy all clients share the proxy's address), the
 database is not encrypted, and whoever controls the server can read the database. A
 database used with accounts cannot be opened by an older version of the program (back it
 up first). Do not expose this to the internet without TLS and a trusted reverse proxy.
+Running it for other people (proxy requirements, backups, secrets, a checklist): `docs/deployment.md`.
 Endpoints and examples: [docs/api-contract.md](docs/api-contract.md), section 3.7.
 
 ## Web app
@@ -409,7 +433,7 @@ permissions. CI also starts a real server and uploads a log to it.
 
 This is a tool for one person on their own computer. By default it has **no authentication,
 no authorization, no TLS and no rate limit**; the optional [accounts](#accounts-optional) add
-sign-in and per-user history but still no TLS, and it is not a secure service to run on
+sign-in, per-user history and a basic rate limit but still no TLS, and it is not a secure service to run on
 a network or on the internet. What it does protect:
 
 | Risk | Protection |
@@ -508,6 +532,8 @@ are synthetic.
 - [x] One-command run (`python -m src.web`) and optional saved results
 - [x] Persistent analysis history (SQLite): list, reload and delete saved analyses
 - [x] Accounts foundation: users, roles, admin API, per-user history, usage metrics (opt-in)
-- [ ] Email delivery for password reset, email one-time codes, TLS and rate limiting
+- [x] Rate limiting of sign-in, registration and password reset (basic, in memory)
+- [x] Email delivery for password reset over SMTP (not yet tried against a real provider)
+- [ ] Email one-time codes (second factor) and TLS for the web server itself
 - [ ] Intelligent log classification
 - [ ] AI-assisted troubleshooting

@@ -2,6 +2,7 @@
 // Stubbed fetch and storage; no real backend (the real one is covered by the LIVE-AUTH browser group).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 const store = () => {
   const m = new Map();
@@ -192,4 +193,55 @@ test('mock mode: every account call refuses, nothing is simulated', async () => 
   assert.equal((await api.getAuthConfig()).mode, 'off');
   assert.equal(called, false);
   globalThis.location = { search: '?mode=live&api=http://127.0.0.1:9000', origin: PAGE, href: `${PAGE}/` };
+});
+
+test('session generation: changes on every sign-in and sign-out, not on a no-op sign-out', () => {
+  reset();
+  const g0 = session.sessionGeneration();
+  session.endSession('signed-out'); // nobody signed in
+  assert.equal(session.sessionGeneration(), g0);
+  signIn();
+  const g1 = session.sessionGeneration();
+  assert.notEqual(g1, g0);
+  session.endSession('signed-out');
+  assert.notEqual(session.sessionGeneration(), g1);
+});
+
+test('loadAnalysis: an answer that arrives after sign-out is discarded and not remembered', async () => {
+  reset();
+  signIn();
+  const stateMod = await import('../../js/state.js');
+  stateMod.forgetLast();
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const fixture = JSON.parse(readFileSync(new URL('../../mock/mock-dmesg.json', import.meta.url), 'utf8'));
+  globalThis.fetch = async () => { await held; return json(200, fixture); };
+  const pending = stateMod.loadAnalysis('a'.repeat(32)).catch((e) => e);
+  session.endSession('signed-out'); // someone signs out while it is loading
+  release();
+  const outcome = await pending;
+  assert.ok(!(outcome instanceof Error), String(outcome));
+  assert.equal(stateMod.state.current, null);
+  assert.equal(stateMod.lastAnalysisId(), null);
+});
+
+test('request: a late 401 for the PREVIOUS person\'s token does not end the next person\'s session', async () => {
+  reset();
+  signIn();
+  const reasons = [];
+  session.onSessionChange((_s, reason) => reasons.push(reason));
+  let answer;
+  globalThis.fetch = () => new Promise((resolve) => { answer = resolve; }); // the request is on its way, carrying the first token
+  const pending = api.listResults();
+  const settled = assert.rejects(pending, (e) => e.status === 401);
+  session.endSession('signed-out');
+  session.startSession({ token: 'another-persons-token-0123456789abcdefghij', expiresAt: Date.now() + 3600_000, user: { ...USER, email: 'bob@example.com' } }, API);
+  answer(envelope(401, 'unauthorized', 'Sign in to use this endpoint.')); // the server no longer knows the first token
+  await settled;
+  assert.equal(session.currentUser()?.email, 'bob@example.com');
+  assert.deepEqual(reasons, ['signed-out', 'signed-in']);
+  // and the normal case still works: a 401 for the CURRENT token ends the session
+  globalThis.fetch = async () => envelope(401, 'unauthorized', 'Sign in to use this endpoint.');
+  await assert.rejects(api.listResults(), (e) => e.status === 401);
+  assert.equal(session.currentUser(), null);
 });

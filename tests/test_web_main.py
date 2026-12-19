@@ -112,3 +112,17 @@ def test_the_storage_line_is_shown_before_any_warning():
     assert lines.index("STORAGE LINE") < len(lines) - 1
     assert lines[-1].startswith("WARNING")
     assert "list, read and delete every saved analysis" in lines[-1]
+
+
+def test_the_launcher_makes_uvicorn_ignore_proxy_headers(monkeypatch):
+    """The rate limiter needs the real TCP peer; uvicorn would otherwise believe X-Forwarded-For."""
+    import uvicorn
+
+    from src.web.__main__ import main
+
+    calls = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: calls.append(kwargs))
+
+    assert main(["--in-memory", "--api-only"]) == 0
+
+    assert calls and calls[0]["proxy_headers"] is False
