@@ -42,3 +42,8 @@
   .nav-link.is-active { outline: 2px solid Highlight; outline-offset: -2px; }
   .stat-card { border-top-width: 3px; border-top-color: CanvasText; }
 }
+
+/* 2.5.8 Target size (WCAG 2.2 AA, minimum 24px): the account screens' stand-alone links ("Create an account",
+   "Already have an account? Sign in") were one line tall (16px). Padding enlarges the hit area; the equal negative
+   margin cancels the layout growth, so nothing on the page moves. */
+.auth-links a { display: inline-block; padding: .25rem 0; margin: -.25rem 0; }
