@@ -366,6 +366,15 @@ python -m src.web
 ```
 
 It listens on this computer only (`--port` changes the port; `--api-only` skips the pages).
+
+**Which files are public.** The server does not serve the whole `web/` folder, only what the page
+loads: `index.html`, `css/*.css`, `js/**/*.js`, the vendored chart library and font (with their
+licences), and the demo fixtures in `mock/` (the page starts in demo mode). Everything else in
+`web/` (tests, hand-off notes, the component-kit demo pages, the fixture generator, READMEs)
+answers `404 not_found`, exactly like a file that does not exist. The list is
+`PUBLIC_SITE_PATTERNS` in `src/web/site.py`; if the page gains a new kind of file (an image, an
+icon), add its pattern there. `tests/test_site_exposure.py` fails if the page loads a file that is
+not public, and fails if a file the page does not load is.
 `--host` refuses any address other computers can reach unless you add `--allow-remote`,
 and **even then there is no login**: see [Security and privacy](#security-and-privacy).
 

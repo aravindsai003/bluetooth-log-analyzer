@@ -84,6 +84,17 @@ Also set at the proxy:
 * **Do not expose** `/docs`, `/redoc` and `/openapi.json` publicly if you do not want the API listed
   (they answer 200 on the app); `/docs` loads scripts from a public CDN.
 
+### Static files
+
+`python -m src.web` serves only the files the page loads (the list is `PUBLIC_SITE_PATTERNS` in
+`src/web/site.py`); the rest of the repository's `web/` folder (tests, notes, the component-kit demo,
+the fixture generator) gets a `404`. Before this was added, all of it was served; if you ran an older
+version on a shared host, assume those files were readable by anyone who could reach it. They hold no
+secrets or user data, but they describe the application's internals.
+
+If your proxy serves `web/` itself instead of passing those paths to the app, it bypasses this list:
+copy only `index.html`, `css/*.css`, `js/`, `vendor/` and `mock/` to the folder it serves.
+
 ## 4. Starting it
 
 Example systemd unit, checked with `systemd-analyze verify` (the only complaint was that the

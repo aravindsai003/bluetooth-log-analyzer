@@ -169,6 +169,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         from src.config import ConfigError
         from src.detectors import RuleConfigError
         from src.web.app import create_app
+        from src.web.site import PUBLIC_SITE_RULES
     except ImportError as exc:
         print(f"error: missing a dependency ({exc}). Run: pip install -r requirements.txt",
               file=sys.stderr)
@@ -178,7 +179,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         settings = build_settings(args.in_memory)
         if args.allow_remote:
             settings = allow_remote_settings(settings, args.host)
-        app = create_app(settings=settings, web_dir=None if args.api_only else default_web_dir())
+        app = create_app(
+            settings=settings,
+            web_dir=None if args.api_only else default_web_dir(),
+            # Only the files the app loads; not web/tests, web/docs, web/dev or the kit demo.
+            site_rules=PUBLIC_SITE_RULES,
+        )
     except (ConfigError, RuleConfigError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
