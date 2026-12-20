@@ -151,12 +151,23 @@ database created by root is not readable by the service.
   accounts) is changed in a way an older version cannot read, and the change is not reversible except
   by restoring the backup. Stop the old copy before starting the new one: two versions on one file is
   not supported.
+* **Upgrading to schema version 3 (storage accounting).** The first start of this version adds a
+  `stored_bytes` column and fills it in for every existing analysis with one statement, in one
+  all-or-nothing transaction. Nothing is deleted. It rewrites each analysis row once, so the
+  write-ahead log grows by about the size of the `analyses` table while it runs. Measured on a
+  321 MB database: 1.3 seconds, peak log 312 MB, final file size unchanged. Have at least that much
+  free disk, take a backup first, and stop every older copy of the program before starting the new
+  one: a row written by an older copy has no `stored_bytes` (it reads `0`) until
+  `python -m src.storage recount` repairs it. Run `python -m src.storage report` first if you want to
+  see the database before upgrading: it opens the file read-only and works on version 2.
 * **Turning accounts on for an existing database.** Analyses made before accounts existed have no
   owner, so nobody sees them in History. Give them to an account with
   `python -m src.auth --db PATH adopt-old-analyses EMAIL` (tested: `0` became `1 analyses` for the
   account), or leave them to expire with retention.
 * **Disk.** Retention deletes rows, but SQLite does not shrink the file. With accounts the cap is per
-  user, so total size can reach users × the cap.
+  user, so total size can reach users × the cap. `python -m src.storage report` shows the sizes
+  that differ: logical data, pages in use, free pages, the file, the write-ahead log and the free
+  space on the volume. This release measures; it does not yet limit.
 
 ## 6. Secrets
 
@@ -193,6 +204,7 @@ database created by root is not readable by the service.
       eleven sign-in attempts in a minute (with an address that has no account, so no real account is
       locked) get the "try again later" message.
 - [ ] A backup was taken and a restore was tried on another machine.
+- [ ] After the upgrade, `python -m src.storage report` says every row matches its recomputed value.
 - [ ] The environment file and the backups are readable only by the people who should read them.
 - [ ] You know who gets told when a log line is missed or wrongly classified: the detection rules come
       from real kernel and BlueZ message formats, not from captured hardware logs.

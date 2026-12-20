@@ -333,6 +333,34 @@ def _int_setting(
     return value
 
 
+_BYTE_UNITS = {"b": 1, "kib": 1024, "mib": 1024 ** 2, "gib": 1024 ** 3, "tib": 1024 ** 4}
+_BYTE_SIZE_PATTERN = re.compile(r"^\s*(\d{1,19})\s*([A-Za-z]*)\s*$")
+
+
+def parse_byte_size(text: str) -> int:
+    """Read a size in bytes: a whole number, optionally with a binary unit.
+
+    ``1048576``, ``1024KiB``, ``512 MiB``, ``2GiB`` and ``1TiB`` are accepted (units in any case).
+    Decimal units (``MB``, ``GB``) are refused on purpose: ``512MB`` could mean 512,000,000 or
+    536,870,912 bytes, and a quota should not depend on which one the reader assumed.
+
+    Raises:
+        ValueError: If the text is not a size, with a message that says what is accepted.
+    """
+    match = _BYTE_SIZE_PATTERN.match(text or "")
+    if not match:
+        raise ValueError(
+            f"{text!r} is not a size; use a whole number of bytes, or a number with KiB, MiB, GiB or TiB"
+        )
+    number, unit = int(match.group(1)), (match.group(2) or "b").lower()
+    if unit not in _BYTE_UNITS:
+        raise ValueError(
+            f"unknown unit {match.group(2)!r} in {text!r}; use B, KiB, MiB, GiB or TiB "
+            "(decimal units such as MB and GB are not accepted)"
+        )
+    return number * _BYTE_UNITS[unit]
+
+
 def _parse_origins(
     raw: Optional[str], default: Tuple[str, ...], allow_any: bool = False
 ) -> Tuple[str, ...]:

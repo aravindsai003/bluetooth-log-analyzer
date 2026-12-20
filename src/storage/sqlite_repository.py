@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, List, Optional, Union
 
 from src.service import AnalysisRecord, is_valid_analysis_id
+from src.storage.accounting import stored_bytes as count_stored_bytes
 from src.storage.base import (
     ListedAnalysis,
     ResultPage,
@@ -128,6 +129,13 @@ class SqliteAnalysisRepository:
         ]
 
         def work(conn: sqlite3.Connection) -> None:
+            # What this analysis counts against a quota (not the upload size). Worked out before
+            # the transaction opens, so a value that cannot be stored fails as before: a
+            # UnicodeError becomes a StorageError in _run.
+            counted = count_stored_bytes(
+                result_json, record.report_markdown, record.report_filename, facts.source,
+                facts.findings,
+            )
             with self._write(conn):
                 now_ms = self._now_ms()
                 self._purge_expired(conn, now_ms)
@@ -144,8 +152,8 @@ class SqliteAnalysisRepository:
                     "INSERT INTO analyses (analysis_id, saved_at_ms, created_at, schema_version, "
                     "source_name, redacted, size_bytes, total_entries, error_count, warning_count, "
                     "info_count, finding_count, first_timestamp, last_timestamp, result_json, "
-                    "report_filename, report_markdown, owner_id) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "report_filename, report_markdown, owner_id, stored_bytes) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         record.analysis_id, saved_ms, record.created_at, facts.schema_version,
                         facts.source, 1 if facts.redacted else 0, facts.size_bytes,
@@ -153,6 +161,7 @@ class SqliteAnalysisRepository:
                         facts.severity_counts["WARNING"], facts.severity_counts["INFO"],
                         facts.finding_count, facts.first_timestamp, facts.last_timestamp,
                         result_json, record.report_filename, record.report_markdown, owner_id,
+                        counted,
                     ),
                 )
                 conn.executemany(

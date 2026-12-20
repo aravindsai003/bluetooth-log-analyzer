@@ -68,6 +68,7 @@ Only `src/web/app.py`, `site.py` and `__main__.py` import a web framework direct
 | How many uploads run at once | `src/web/admission.py`, `src/config.py` (`BTLA_MAX_CONCURRENT_UPLOADS`) | `test_security.py`, `test_api.py` |
 | Which hosts and websites may call the API | `src/web/guard.py`, `src/config.py` (`BTLA_ALLOWED_HOSTS`, `BTLA_CORS_ORIGINS`) | `test_security.py`, `test_api.py` |
 | Where results are stored | `src/store.py` (memory, store choice), `src/file_store.py` (files), `src/storage/` (SQLite repository, migrations, shared types) | `test_store.py`, `test_file_store.py`, `test_sqlite_repository.py`, `test_storage_base.py` |
+| Storage accounting and the size report | `src/storage/accounting.py`, `src/storage/sqlite_accounting.py`, `src/storage/__main__.py` | `test_storage_accounting.py` |
 | Accounts, sign-in, admin endpoints, per-user history | `src/auth/`, `src/storage/sqlite_users.py`, `src/web/auth_gate.py`, `src/web/auth_routes.py` | `test_auth_core.py`, `test_auth_api.py` |
 | The history list and delete endpoints | `src/web/app.py`, `src/contract.py` (pagination, list body) | `test_api.py`, `test_contract.py` |
 | Serving the pages, `python -m src.web` | `src/web/site.py`, `src/web/__main__.py` | `test_web_main.py`, `test_api.py` |
@@ -280,6 +281,16 @@ The database folder is created owner-only (0700) and the file is 0600. The uploa
 log itself is never written to disk; the stored result holds the analysis, the findings,
 up to `BTLA_MAX_RESULT_ENTRIES` parsed entries and the Markdown report.
 
+**Storage accounting.** Each saved analysis records how much it counts against a storage
+quota (`stored_bytes`): its stored result, report and findings text, plus a fixed allowance
+for database overhead (2,048 bytes per analysis and 128 per finding). It is not the upload
+size, which can be a third of what is stored. This release only *measures*; nothing is limited
+yet. To see what a database holds, in each sense (logical data, pages in use, free pages, the
+file, the write-ahead log, free disk), run `python -m src.storage report` (read-only; add
+`--json` for scripts, or `--quota 512MiB` to see how many accounts a per-user limit would
+hit). `python -m src.storage recount` repairs rows that are out of date. The report shows
+sizes and counts only, never contents, emails or account IDs.
+
 **Security note.** The app has no login, so the history list lets anyone who can reach
 the API see, download and delete every saved analysis. That is fine for the default
 `127.0.0.1`. The protections and their limits are listed in
@@ -404,6 +415,9 @@ bluetooth-log-analyzer/
 │   ├── file_store.py   # optional on-disk result store (BTLA_STORE_DIR)
 │   ├── storage/        # database-independent storage layer
 │   │   ├── base.py               # repository interface, shared types, StorageError
+│   │   ├── accounting.py         # what an analysis counts against a quota (no SQL)
+│   │   ├── sqlite_accounting.py  # SQL twin of that, read-only size report, recount
+│   │   ├── __main__.py           # python -m src.storage report | recount
 │   │   ├── sqlite_migrations.py  # versioned schema
 │   │   └── sqlite_repository.py  # SQLite repository (all SQL lives here)
 │   └── web/            # FastAPI layer: app, upload size limiter, error mapping,
