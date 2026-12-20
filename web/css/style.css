@@ -184,7 +184,7 @@ td.msg { overflow-wrap: anywhere; min-width: 16rem; font-family: var(--font-mono
 
 /* Diagnostics */
 .category-group { margin-bottom: 1.5rem; }
-.finding-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: .75rem; }
+.finding-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: .75rem; } /* NEXUS audit fix: min() lets one column fit viewports under 320px+padding */
 .finding { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: .9rem 1rem; }
 .finding:has(.sev-error) { border-left: 3px solid var(--error); }
 .finding:has(.sev-warning) { border-left: 3px solid var(--warning); }
@@ -196,8 +196,8 @@ td.msg { overflow-wrap: anywhere; min-width: 16rem; font-family: var(--font-mono
 .advice p { margin: .2rem 0 0; }
 
 /* Charts */
-.chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 1rem; }
-.chart-card { margin: 0; }
+.chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: 1rem; } /* NEXUS audit fix: see .finding-grid */
+.chart-card { margin: 0; min-width: 0; } /* NEXUS audit fix: a canvas's intrinsic width must not widen the grid track */
 .chart-card.wide { grid-column: 1 / -1; }
 .chart-body { position: relative; height: 300px; }
 
@@ -222,7 +222,7 @@ dialog .input { width: 100%; }
              transition: transform .18s ease; box-shadow: var(--shadow-sidebar); }
   .nav-open .sidebar { transform: none; }
   .btn.menu-btn { display: inline-block; }
-  .chart-grid { grid-template-columns: 1fr; }
+  .chart-grid { grid-template-columns: minmax(0, 1fr); }
   main { padding: 1rem; }
   .topbar { flex-wrap: wrap; padding: .6rem 1rem; }
   .current-label { flex-basis: 100%; order: 5; }
@@ -232,7 +232,7 @@ dialog .input { width: 100%; }
 /* Notices from the backend (warnings, truncation) and redaction state */
 .notice-warn { background: color-mix(in srgb, var(--warning) 10%, transparent); border-color: color-mix(in srgb, var(--warning) 40%, transparent); }
 .notice ul { margin: .35rem 0 0; padding-left: 1.2rem; }
-.badges { display: inline-flex; gap: .4rem; align-items: center; }
+.badges { display: inline-flex; flex-wrap: wrap; gap: .4rem; align-items: center; } /* NEXUS audit fix: wrap so two badges fit a 320px panel head */
 .redact-on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: color-mix(in srgb, var(--ok) 10%, transparent); }
 .redact-off { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 50%, transparent); background: color-mix(in srgb, var(--warning) 12%, transparent); }
 
