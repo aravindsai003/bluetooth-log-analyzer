@@ -10,6 +10,8 @@ pin down the allowlist (``src.web.site.PUBLIC_SITE_RULES``) from both sides:
 * the real launcher serves the real folder that way, over HTTP, including odd spellings of paths.
 """
 
+import asyncio
+import json
 import re
 from pathlib import Path, PurePosixPath
 
@@ -23,8 +25,9 @@ from src.web.site import PUBLIC_SITE_RULES, SiteRules
 WEB = Path(__file__).resolve().parents[1] / "web"
 
 # Files that are public although no script, page or style sheet names them directly.
-#  - web/mock/*: the demo fixtures, read by api.js by name (`${name}.json`) when the app is in demo
-#    mode, which is its default;
+#  - the demo fixtures named by web/mock/index.json, which api.js reads by name when the app is in
+#    demo mode (its default). Only the files that index names count: an extra file dropped into
+#    web/mock/ is not "a fixture", so the tests below flag it instead of waving it through;
 #  - the two licence files that travel with the vendored chart library and font.
 LICENCES = {"vendor/chart.js-LICENSE.md", "vendor/fonts/LICENSE-Inter.txt"}
 
@@ -82,7 +85,48 @@ def files_the_app_loads():
 
 
 def mock_files():
-    return {name for name in all_files() if name.startswith("mock/")}
+    """``mock/index.json`` and every file it names (health, each fixture and its report)."""
+    index = json.loads((WEB / "mock" / "index.json").read_text(encoding="utf-8"))
+    named = {"index.json", index["health"]}
+    for name, fixture in index["fixtures"].items():
+        named |= {f"{name}.json", fixture["report_file"]}
+    return {f"mock/{name}" for name in named}
+
+
+def unexpected_public(files):
+    """Public files among ``files`` that the app does not need."""
+    expected = files_the_app_loads() | mock_files() | LICENCES
+    return sorted(f for f in files if PUBLIC_SITE_RULES.allows(url_of(f)) and f not in expected)
+
+
+def asgi_status(app, path, root_path=""):
+    """Status of one GET sent straight to the ASGI app, with the path exactly as written.
+
+    (An HTTP test client rewrites a path such as ``//x`` into a host name, so it cannot send one.)
+    """
+
+    async def run():
+        sent, asked = [], []
+
+        async def receive():
+            if not asked:
+                asked.append(True)
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await asyncio.sleep(3600)  # a client that stays connected until the response is done
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {
+            "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
+            "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": root_path,
+            "query_string": b"", "headers": [(b"host", b"localhost")],
+            "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8000),
+        }
+        await asyncio.wait_for(app(scope, receive, send), 10)
+        return sent[0]["status"]
+
+    return asyncio.run(run())
 
 
 # --- the rules themselves ------------------------------------------------------
@@ -151,13 +195,18 @@ def test_nothing_is_public_except_what_the_app_needs():
     public = {f for f in all_files() if PUBLIC_SITE_RULES.allows(url_of(f))}
     expected = files_the_app_loads() | mock_files() | LICENCES
 
-    assert public - expected == set(), f"public but not needed by the app: {sorted(public - expected)}"
+    assert unexpected_public(all_files()) == [], "public but not needed by the app"
     assert expected - public == set(), f"needed but not public: {sorted(expected - public)}"
 
 
-def test_the_demo_fixtures_named_by_the_index_exist_and_are_public():
-    import json
+def test_an_extra_file_in_the_demo_folder_is_flagged_not_waved_through():
+    """The check above must notice a stray file that the patterns would happily serve."""
+    stray = ["mock/internal-notes.md", "mock/dump.json", "js/scratch.js", "css/old.css"]
 
+    assert unexpected_public(all_files() + stray) == sorted(stray)
+
+
+def test_the_demo_fixtures_named_by_the_index_exist_and_are_public():
     index = json.loads((WEB / "mock" / "index.json").read_text(encoding="utf-8"))
     named = {index["health"]} | {f["report_file"] for f in index["fixtures"].values()}
     named |= {f"{name}.json" for name in index["fixtures"]}
@@ -259,8 +308,6 @@ def test_internal_paths_look_exactly_like_missing_ones(real_site, path):
         "/CSS/kit/index.html",
         "/css/KIT/index.html",
         "/TESTS/e2e/run_e2e.py",
-        "//tests/e2e/run_e2e.py",
-        "/css//kit/kit.js",
         "/tests/e2e/run_e2e.py/",
         "/.git/config",
         "/js/.hidden.js",
@@ -272,6 +319,31 @@ def test_odd_spellings_do_not_reach_internal_files(real_site, path):
     assert response.status_code in (400, 404), path
     assert "run_e2e" not in response.text and "make_mock_fixtures" not in response.text
     assert "BTLA" not in response.text
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["//tests/e2e/run_e2e.py", "//js/app.js", "/js//app.js", "/css//kit/kit.js", "/tests//e2e/run_e2e.py"],
+)
+def test_double_slash_paths_are_not_public(path):
+    app = create_app(Settings(), web_dir=WEB, site_rules=PUBLIC_SITE_RULES)
+
+    assert asgi_status(app, path) == 404
+
+
+def test_the_rules_apply_to_the_path_below_a_root_path_prefix():
+    """Behind a URL prefix the page's files must still be served, and the hidden ones still not."""
+    app = create_app(Settings(), web_dir=WEB, site_rules=PUBLIC_SITE_RULES)
+
+    assert asgi_status(app, "/btla/js/app.js", root_path="/btla") == 200
+    assert asgi_status(app, "/btla/", root_path="/btla") == 200
+    # The bare prefix is the home page; the file server answers it with its usual redirect to the
+    # trailing-slash form rather than a 404.
+    assert asgi_status(app, "/btla", root_path="/btla") in (200, 307)
+    assert asgi_status(app, "/btla/tests/e2e/run_e2e.py", root_path="/btla") == 404
+    assert asgi_status(app, "/btla/css/kit/index.html", root_path="/btla") == 404
+    # A path that only looks like it starts with the prefix is not under it.
+    assert asgi_status(app, "/btlaX/js/app.js", root_path="/btla") == 404
 
 
 def test_other_methods_on_internal_paths_do_not_reveal_them(real_site):

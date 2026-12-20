@@ -62,6 +62,22 @@ class SiteRules:
         return any(pattern.fullmatch(path) for pattern in self._patterns)
 
 
+def route_path(scope: Scope) -> str:
+    """The request path below ``root_path``, read the way ``StaticFiles`` reads it.
+
+    A server started with a ``root_path`` (the app mounted under a URL prefix) reports the full
+    path, prefix included. The rules are written for the path inside the app, so strip the prefix
+    first; otherwise every file would look "not public" under a prefix.
+    """
+    path = scope["path"]
+    root = scope.get("root_path", "")
+    if not root or not path.startswith(root):
+        return path
+    if path == root:
+        return "/"
+    return path[len(root):] if path[len(root)] == "/" else path
+
+
 # One file name: letters, digits, dot, underscore, hyphen; never a leading dot (no hidden files)
 # and never a slash, so a pattern built from it cannot match a path that leaves its folder.
 _NAME = r"(?!\.)[A-Za-z0-9._-]+"
@@ -107,7 +123,7 @@ class SiteMiddleware:
             await self.app(scope, receive, send)
             return
         try:
-            if self._rules is not None and not self._rules.allows(scope["path"]):
+            if self._rules is not None and not self._rules.allows(route_path(scope)):
                 raise StarletteHTTPException(404)
             await self._files(scope, receive, send)
         except StarletteHTTPException as exc:
