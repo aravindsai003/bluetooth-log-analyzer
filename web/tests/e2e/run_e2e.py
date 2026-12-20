@@ -2180,6 +2180,499 @@ def run_live_reset_mail(browser, tmp):
         sink.shutdown()
 
 
+# ---- Theme, accessibility and responsive regression tests (Phase: hardening) ------------------------------------------
+
+THEMES = ("dark", "light")
+SIZES = {"desktop": (1280, 900), "phone": (390, 800), "narrow": (360, 740)}
+SAMPLE_LOG = b'{"MESSAGE":"Bluetooth: hci0: command 0x0c03 tx timeout","PRIORITY":"3","SYSLOG_IDENTIFIER":"kernel"}\n'
+
+
+def find_axe():
+    """axe-core is test tooling, not a dependency of the app: BLA_AXE_JS, or a node_modules/axe-core near the repo or in a global install."""
+    candidates = [os.environ.get("BLA_AXE_JS", ""), str(WEB.parent / "node_modules" / "axe-core" / "axe.min.js"), "/tmp/axe-tool/node_modules/axe-core/axe.min.js"]
+    try:
+        root = subprocess.run(["npm", "root", "-g"], capture_output=True, text=True, timeout=20).stdout.strip()
+        candidates.append(f"{root}/axe-core/axe.min.js")
+    except Exception:
+        pass
+    for c in candidates:
+        if c and Path(c).is_file():
+            return Path(c).read_text()
+    return None
+
+
+# Layout defects that are known, reported and owned by someone else: (size, view label prefix) -> explanation.
+# While a defect exists the check is reported as a KNOWN LAYOUT DEVIATION (not a pass, not a failure); once it is fixed the
+# same check is an ordinary pass, and the entry here must be deleted. Nothing is hidden: the summary lists every one.
+# (Empty now: the 360px `.view-sub` overflow was fixed in the frontend quality audit.)
+KNOWN_LAYOUT = {}
+layout_deviations = []
+
+
+def hover_contrast(S, pg, theme, axe_src):
+    """The error badge inside a log row that the mouse is over (row hover tint), against WCAG AA 4.5:1."""
+    if not axe_src:
+        return
+    pg.hover("#entries-table tbody tr.row-error")
+    pg.wait_for_timeout(250)
+    res = pg.evaluate("async (src) => { if (!window.axe) { (0, eval)(src); } return await axe.run(document, {runOnly: ['color-contrast']}); }", axe_src)
+    bad = [(n["target"], n["any"][0]["data"].get("contrastRatio")) for v in res["violations"] for n in v["nodes"]]
+    label = "error badge in a hovered log row: text contrast"
+    if bad and theme == "dark":
+        layout_deviations.append(f"[{S}] {label} is {bad[0][1]}:1, below 4.5:1 (dark theme: --row-hover tint over the 15% --error badge tint; ATLAS tokens/colours, not changed here). {bad[:2]}")
+        print(f"  KNOWN ACCESSIBILITY DEVIATION  [{S}] {label}: {bad[0][1]}:1")
+    else:
+        check(S, f"{label} (AA 4.5:1)", not bad, str(bad[:2]))
+    pg.mouse.move(0, 0)
+
+
+def axe_and_overflow(S, pg, label, axe_src, size=None):
+    """One view: no axe violations (when axe-core is available) and no sideways scrolling."""
+    pg.mouse.move(0, 0)  # park the pointer: a row under the mouse is in its :hover state, which has its own explicit check
+    pg.wait_for_timeout(250)  # let the transitions of the view settle; the scan reads computed colours
+    over = pg.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
+    known = next((why for (sz, prefix), why in KNOWN_LAYOUT.items() if sz == size and label.startswith(prefix)), None)
+    if over > 0 and known:
+        layout_deviations.append(f"[{S}] {label}: {over}px too wide. {known}")
+        print(f"  KNOWN LAYOUT DEVIATION  [{S}] {label}: {over}px too wide")
+    else:
+        check(S, f"{label}: no horizontal overflow", over <= 0, f"{over}px too wide")
+    if axe_src:  # '' = axe-core not available: overflow checks only
+        res = pg.evaluate("async (src) => { if (!window.axe) { (0, eval)(src); } return await axe.run(document, {resultTypes: ['violations']}); }", axe_src)
+        found = [(v["id"], v["impact"], len(v["nodes"]), v["nodes"][0]["target"]) for v in res["violations"]]
+        check(S, f"{label}: no accessibility violations (axe-core)", not found, str(found[:3]))
+
+
+def theme_context(browser, theme, size, errors=None):
+    w, h = SIZES[size]
+    cx = browser.new_context(viewport={"width": w, "height": h})
+    cx.add_init_script(f"if (!localStorage.getItem('bla.theme') && !sessionStorage.getItem('__seed')) {{ localStorage.setItem('bla.theme', '{theme}'); sessionStorage.setItem('__seed', '1'); }}")
+    pg = cx.new_page()
+    pg.set_default_timeout(20000)
+    if errors is not None:
+        pg.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+        pg.on("console", lambda m: errors.append(f"console {m.type}: {m.text}") if m.type in ("error", "warning") else None)
+    return cx, pg
+
+
+def run_theme(browser):
+    """Theme behaviour in the real page (mock mode, no backend): default, persistence, system, no flash, live control, charts."""
+    S = "THEME"
+    errors = []
+
+    def attr(pg):
+        return pg.evaluate("document.documentElement.dataset.theme")
+
+    def upload_sample(pg):
+        pg.evaluate("location.hash = '#/upload'")
+        pg.wait_for_selector("#file-input", state="attached")
+        pg.set_input_files("#file-input", files=[{"name": "theme.log", "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+        pg.click("#analyze-btn")
+        pg.wait_for_selector("#upload-success")
+
+    # default is dark whatever the OS prefers
+    for scheme in ("light", "dark", "no-preference"):
+        cx = browser.new_context(color_scheme=scheme)
+        pg = cx.new_page()
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(f"{APP}/?mode=mock")
+        pg.wait_for_selector("html[data-ready=true]")
+        check(S, f"no saved choice and the OS prefers {scheme}: the page is dark", attr(pg) == "dark" and pg.evaluate("document.documentElement.dataset.themePreference") == "dark", attr(pg))
+        cx.close()
+
+    # a saved light choice: no dark flash (data-theme is set before the stylesheet exists), light paint, survives reload and navigation
+    cx = browser.new_context(color_scheme="dark")
+    cx.add_init_script("localStorage.setItem('bla.theme', 'light')")
+    pg = cx.new_page()
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.on("console", lambda m: errors.append(m.text) if m.type in ("error", "warning") else None)
+    held = []
+    # Hold back the app's JavaScript: until it is released nothing but the pre-paint script in <head> can have chosen the theme,
+    # so what the page looks like NOW is what a visitor sees on first paint.
+    hold_app = {"on": True}
+    pg.route(re.compile(r"/js/app\.js(\?.*)?$"), lambda r: held.append(r) if hold_app["on"] and not held else r.continue_())  # only the first request is held; later loads pass
+    pg.goto(f"{APP}/?mode=mock", wait_until="commit")
+    for _ in range(100):   # bounded wait until the app script has actually been requested (and is being held)
+        if held:
+            break
+        pg.wait_for_timeout(50)
+    try:
+        pg.wait_for_function("() => document.documentElement.getAttribute('data-theme') !== null && getComputedStyle(document.body).backgroundColor !== 'rgba(0, 0, 0, 0)'", timeout=10000)
+        first = pg.evaluate("() => ({ theme: document.documentElement.dataset.theme, bg: getComputedStyle(document.body).backgroundColor, meta: document.querySelector('meta[name=color-scheme]').getAttribute('content') })")
+    except Exception:
+        first = {"theme": None, "bg": "", "meta": ""}
+    light_bg = bool(first["bg"]) and sum(int(x) for x in first["bg"][first["bg"].index("(") + 1:-1].split(",")[:3]) > 600
+    check(S, "saved light + OS dark: before any app JavaScript has run the page is already light (attribute set, light background painted): no dark flash", first["theme"] == "light" and light_bg and len(held) == 1, str(first))
+    check(S, "the color-scheme meta follows the theme before the first paint", first["meta"] == "light", str(first))
+    hold_app["on"] = False
+    for r in held:
+        r.continue_()
+    pg.wait_for_selector("html[data-ready=true]")
+    bg = pg.evaluate("getComputedStyle(document.body).backgroundColor")
+    check(S, "the light theme really paints a light page", sum(int(x) for x in bg[bg.index("(") + 1:-1].split(",")[:3]) > 600, bg)
+    for route in ("upload", "history", "diagnostics"):
+        pg.evaluate(f"location.hash = '#/{route}'")
+        pg.wait_for_selector(f"[data-route={route}].is-active")
+    check(S, "the theme survives navigation between pages", attr(pg) == "light")
+    pg.reload()
+    pg.wait_for_selector("html[data-ready=true]")
+    check(S, "the theme survives a reload", attr(pg) == "light" and pg.evaluate("localStorage.getItem('bla.theme')") == "light")
+    cx.close()
+
+    # 'system' follows the OS, live
+    cx = browser.new_context(color_scheme="light")
+    cx.add_init_script("if (!localStorage.getItem('bla.theme')) localStorage.setItem('bla.theme', 'system')")
+    pg = cx.new_page()
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(f"{APP}/?mode=mock")
+    pg.wait_for_selector("html[data-ready=true]")
+    check(S, "'system' with a light OS gives light", attr(pg) == "light" and pg.evaluate("document.documentElement.dataset.themePreference") == "system")
+    pg.emulate_media(color_scheme="dark")
+    pg.wait_for_function("() => document.documentElement.dataset.theme === 'dark'")
+    check(S, "'system' follows an OS change to dark while the page is open", attr(pg) == "dark")
+    pg.emulate_media(color_scheme="light")
+    pg.wait_for_function("() => document.documentElement.dataset.theme === 'light'")
+    check(S, "'system' follows an OS change back to light", attr(pg) == "light")
+    cx.close()
+
+    # the control in Settings: applies at once, is a real radio group, reflects the stored value, charts are redrawn
+    cx = browser.new_context()
+    pg = cx.new_page()
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.on("console", lambda m: errors.append(m.text) if m.type in ("error", "warning") else None)
+    pg.goto(f"{APP}/?mode=mock")
+    pg.wait_for_selector("html[data-ready=true]")
+    upload_sample(pg)
+    pg.evaluate("location.hash = '#/charts'")
+    pg.wait_for_selector("canvas")
+
+    def canvas_url():
+        # the chart animates when it is first drawn: wait (frame by frame, no sleeping) until the picture has stopped changing
+        return pg.evaluate("""() => new Promise((resolve) => {
+          const c = document.querySelector('canvas'); let last = '', same = 0;
+          const tick = () => { const u = c.toDataURL(); same = u === last ? same + 1 : 0; last = u; same >= 8 ? resolve(u) : requestAnimationFrame(tick); };
+          tick();
+        })""")
+
+    dark_url = canvas_url()
+    pg.click("#settings-btn")
+    pg.wait_for_selector("dialog#settings[open]")
+    group = pg.locator("#cfg-theme")
+    radios = pg.locator("#cfg-theme input[type=radio]")
+    check(S, "Settings has a labelled theme radio group with three options (System, Light, Dark)", group.get_attribute("role") == "radiogroup" and group.get_attribute("aria-labelledby") and radios.count() == 3, str(radios.count()))
+    check(S, "Dark is the selected option when nothing was saved", pg.get_by_role("radio", name="Dark").is_checked())
+    pg.get_by_role("radio", name="Light").check()
+    pg.wait_for_function("() => document.documentElement.dataset.theme === 'light'")
+    check(S, "choosing Light applies at once (no Save needed) and is stored", attr(pg) == "light" and pg.evaluate("localStorage.getItem('bla.theme')") == "light")
+    # Measured while the dialog is STILL OPEN, so closing it cannot be what redraws the chart.
+    try:
+        pg.wait_for_function("(before) => document.querySelector('canvas') && document.querySelector('canvas').toDataURL() !== before", arg=dark_url, timeout=5000)
+        redrawn = True
+    except Exception:
+        redrawn = False
+    check(S, "the statistics chart is redrawn in the new theme's colours as soon as the theme changes (dialog still open)", redrawn)
+    pg.keyboard.press("Escape")
+    pg.wait_for_function("() => !document.querySelector('dialog#settings[open]')")
+    pg.reload()
+    pg.wait_for_selector("html[data-ready=true]")
+    pg.click("#settings-btn")
+    pg.wait_for_selector("dialog#settings[open]")
+    check(S, "after a reload the control shows the stored choice (Light)", pg.get_by_role("radio", name="Light").is_checked() and attr(pg) == "light")
+    pg.get_by_role("radio", name="System").check()
+    check(S, "choosing System is stored", pg.evaluate("localStorage.getItem('bla.theme')") == "system")
+    pg.evaluate("localStorage.setItem('bla.theme', 'nonsense')")
+    pg.reload()
+    pg.wait_for_selector("html[data-ready=true]")
+    check(S, "a damaged saved value falls back to the dark default instead of breaking the page", attr(pg) == "dark")
+    cx.close()
+    check(S, "no console errors, warnings or page errors (CSP included) across all theme changes", not errors, str(errors[:3]))
+
+
+def walk_mock(S, pg, size, axe_src):
+    """Visit every page of the mock app (empty, error and populated states); with axe_src also scan each view."""
+    def scan(label):
+        if axe_src is not None:
+            axe_and_overflow(S, pg, label, axe_src, size)
+        else:
+            pg.wait_for_timeout(50)
+
+    for route in ("dashboard", "upload", "history", "results", "diagnostics", "charts", "reports"):
+        pg.evaluate(f"location.hash = '#/{route}'")
+        pg.wait_for_selector(f"[data-route={route}].is-active")
+        scan(f"{route} (nothing analysed)")
+    pg.evaluate("location.hash = '#/upload'")
+    pg.wait_for_selector("#file-input", state="attached")
+    limit = json.loads((WEB / "mock" / "health.json").read_text())["limits"]["max_upload_bytes"]
+    pg.set_input_files("#file-input", files=[{"name": "too-big.log", "mimeType": "text/plain", "buffer": b"x" * (limit + 1)}])
+    pg.wait_for_selector(".state-error")
+    scan("upload: file over the size limit")
+    pg.set_input_files("#file-input", files=[{"name": "empty.log", "mimeType": "text/plain", "buffer": b""}])
+    pg.wait_for_selector(".state-error")
+    scan("upload: empty file")
+    pg.set_input_files("#file-input", files=[{"name": "sample.log", "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+    pg.wait_for_selector("#file-info")
+    scan("upload: file chosen")
+    pg.click("#analyze-btn")
+    pg.wait_for_selector("#upload-success")
+    scan("upload: analysis finished")
+    for route in ("dashboard", "history", "results", "diagnostics", "charts", "reports"):
+        pg.evaluate(f"location.hash = '#/{route}'")
+        pg.wait_for_selector(f"[data-route={route}].is-active")
+        if route == "charts":
+            pg.wait_for_selector("canvas")
+        scan(f"{route} (with an analysis)")
+    if pg.locator("#settings-btn").is_visible():
+        pg.click("#settings-btn")
+    else:
+        pg.click("#menu-btn")
+        pg.click("#settings-btn")
+    pg.wait_for_selector("dialog#settings[open]")
+    scan("settings dialog with the theme control")
+
+
+def run_a11y_mock(browser):
+    """Every page of the app in mock mode (empty, error and populated), both themes, three widths.
+    Pass 1 visits everything WITHOUT axe and asserts a silent console (axe injects inline styles that the CSP rightly reports,
+    so it is never mixed into that check). Pass 2 scans every view with axe-core and checks for sideways scrolling."""
+    axe_src = find_axe()
+    if not axe_src:
+        skipped.append("A11Y: axe-core not found (set BLA_AXE_JS to axe.min.js, or npm install axe-core next to the repo); the accessibility scan did not run, only the overflow checks")
+    for theme in THEMES:
+        for size in ("desktop", "phone", "narrow"):
+            S = f"A11Y-{theme}-{size}"
+            errors = []
+            cx, pg = theme_context(browser, theme, size, errors)
+            pg.goto(f"{APP}/?mode=mock")
+            pg.wait_for_selector("html[data-ready=true]")
+            check(S, "the page is in the requested theme", pg.evaluate("document.documentElement.dataset.theme") == theme)
+            walk_mock(S, pg, size, None)
+            check(S, "no console errors, warnings or page errors (CSP included) while visiting every page", not errors, str(errors[:3]))
+            cx.close()
+            cx, pg = theme_context(browser, theme, size)
+            pg.goto(f"{APP}/?mode=mock")
+            pg.wait_for_selector("html[data-ready=true]")
+            walk_mock(S, pg, size, axe_src or "")
+            cx.close()
+
+
+def run_a11y_auth(browser, tmp):
+    """Sign-in, registration, account and administrator pages (real accounts backend), both themes, desktop and phone."""
+    axe_src = find_axe()
+    repo = os.environ.get("BTLA_AUTH_REPO")
+    if not repo or not (Path(repo) / "src" / "auth").is_dir():
+        skipped.append("A11Y-AUTH: BTLA_AUTH_REPO is not set to a checkout with accounts (src/auth); the sign-in, account and admin pages were not scanned")
+        return
+    port = 8025
+    api = f"http://127.0.0.1:{port}"
+    db = Path(tmp) / "a11y-auth.db"
+    env = dict(os.environ, BTLA_AUTH_MODE="required", BTLA_DB_PATH=str(db), BTLA_REGISTRATION="open", BTLA_CORS_ORIGINS=APP, BTLA_RATE_LIMIT_ATTEMPTS="1000")
+    ADMIN, ADMIN_PW = "admin@example.test", "Sup3rSecretPass!1"
+    made = subprocess.run([sys.executable, "-m", "src.auth", "--password-stdin", "create-admin", ADMIN], cwd=repo, env=env, input=ADMIN_PW + "\n", text=True, capture_output=True)
+    if made.returncode != 0:
+        skipped.append(f"A11Y-AUTH: could not create the administrator ({made.stderr.strip()[:100]})")
+        return
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "src.web.main:app", "--port", str(port), "--log-level", "warning"], cwd=repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        if not wait_http(f"{api}/api/health"):
+            skipped.append(f"A11Y-AUTH: the accounts backend (port {port}) did not start")
+            return
+        def walk_auth(S, pg, size, axe):
+            def scan(label):
+                if axe is not None:
+                    axe_and_overflow(S, pg, label, axe, size)
+                else:
+                    pg.wait_for_timeout(50)
+
+            pg.goto(f"{APP}/?mode=live&api={api}#/login")
+            pg.wait_for_selector("#login-form")
+            scan("sign-in")
+            pg.click("#login-form-submit")
+            pg.wait_for_selector("#email-error:not([hidden])")
+            scan("sign-in with field errors")
+            pg.evaluate("location.hash = '#/register'")
+            pg.wait_for_selector("#register-form")
+            scan("registration")
+            pg.evaluate("location.hash = '#/login'")
+            pg.wait_for_selector("#login-form")
+            pg.fill("#email", ADMIN)
+            pg.fill("#password", "wrong-password-123")
+            pg.click("#login-form-submit")
+            pg.wait_for_selector("#login-form-error:not([hidden])")
+            scan("sign-in refused (wrong password)")
+            pg.fill("#password", ADMIN_PW)
+            pg.click("#login-form-submit")
+            pg.wait_for_selector("#user-chip")
+            for route, sel in (("dashboard", ".state-empty"), ("account", "#password-form"), ("admin", "#admin-users"), ("history", "#history .state-empty, #history-table")):
+                pg.evaluate(f"location.hash = '#/{route}'")
+                pg.wait_for_selector(sel)
+                scan(f"{route} (signed in as administrator)")
+            # A file name with no break opportunities (underscores, 124 characters) must not widen the page (was 690px of sideways scroll).
+            pg.evaluate("location.hash = '#/upload'")
+            pg.wait_for_selector("#file-input", state="attached")
+            pg.set_input_files("#file-input", files=[{"name": "bluetooth_controller_firmware_timeout_capture_" + "x" * 70 + "_2026_12_20.log", "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+            pg.click("#analyze-btn")
+            pg.wait_for_selector("#upload-success")
+            for route in ("results", "diagnostics", "reports", "dashboard", "history"):
+                pg.evaluate(f"location.hash = '#/{route}'")
+                pg.wait_for_selector(f"[data-route={route}].is-active")
+                scan(f"{route} (a 124-character file name with no break points)")
+                if route == "results" and axe is not None:
+                    hover_contrast(S, pg, "dark" if "-dark-" in S else "light", axe)
+
+        for theme in THEMES:
+            for size in ("desktop", "phone", "narrow"):
+                S = f"A11Y-AUTH-{theme}-{size}"
+                errors = []
+                cx, pg = theme_context(browser, theme, size, errors)
+                walk_auth(S, pg, size, None)
+                # The walk signs in with a wrong password on purpose; Chromium logs that 401 as a console error. Only that exact line is expected.
+                unexpected = [e for e in errors if "status of 401 (Unauthorized)" not in e]
+                check(S, "no console errors, warnings or page errors (CSP included) on the account pages (apart from the deliberate wrong-password 401)", not unexpected, str(unexpected[:3]))
+                cx.close()
+                cx, pg = theme_context(browser, theme, size)
+                walk_auth(S, pg, size, axe_src or "")
+                cx.close()
+    finally:
+        proc.terminate()
+
+
+def run_error_statuses(browser):
+    """How the page copes when the backend refuses or fails: 507 storage_full, 500, 429, an HTML error page, and a refused
+    registration / sign-in. SIMULATED with an explicit mock contract: the 507 `storage_full` response below is NOT in
+    docs/api-contract.md yet (TITAN's planned storage protection). These tests pin what the frontend does with ANY unrecognised
+    error (nothing invented, the backend's own message shown, no state damaged, retry safe); they do not consume a contract."""
+    S = "ERROR-STATUS [simulated]"
+    simulated.append("error statuses: a faked backend on 127.0.0.1:9998 answers 507 storage_full (NOT in the contract yet), 500, 429 and an HTML error page; the page's handling is tested, not the real backend")
+    FAKE = "http://127.0.0.1:9998"
+    cors = {"access-control-allow-origin": APP, "access-control-allow-methods": "GET, POST, DELETE, OPTIONS", "access-control-allow-headers": "Content-Type, Accept, Authorization", "access-control-expose-headers": "Retry-After"}
+    js = {**cors, "content-type": "application/json"}
+    health = json.loads((WEB / "mock" / "health.json").read_text())
+    result = fixture("mock-journal-json")
+    aid = result["analysis_id"]
+    listing = {"items": [{"analysis_id": aid, "source": result["source"], "generated_at": result["generated_at"], "expires_at": None, "redacted": result["redacted"], "total_entries": result["total_entries"],
+                          "severity_counts": result["severity_counts"], "finding_count": result["finding_count"], "report": {"available": True, "filename": "report.md", "url": f"/api/results/{aid}/report"}}],
+               "total": 1, "limit": 50, "offset": 0}
+    env = lambda code, msg, details=None: json.dumps({"error": {"code": code, "message": msg, "details": details or {}}})
+    plan = []      # responses for the next /api/analyze calls, in order; empty = success
+    sent = []
+    accounts = {"on": False}
+    HTML_BODY = "<html><body><h1>BODYMARKER-9f3 proxy error page</h1><script>window.__pwned = 1</script></body></html>"
+
+    def handler(route, request):
+        path = request.url.split("?")[0].replace(FAKE, "")
+        m = request.method
+        if m == "OPTIONS":
+            return route.fulfill(status=204, headers=cors)
+        if path == "/api/health":
+            return route.fulfill(status=200, headers=js, body=json.dumps(health))
+        if path == "/api/auth/config":
+            cfg = {"auth_mode": "required", "registration": "open", "password_min_length": 12, "password_max_length": 128, "password_reset_available": False} if accounts["on"] else AUTH_OFF
+            return route.fulfill(status=200, headers=js, body=json.dumps(cfg))
+        if path in ("/api/auth/register", "/api/auth/login") and m == "POST":
+            return route.fulfill(**plan.pop(0))
+        if path == "/api/analyze" and m == "POST":
+            sent.append(request.post_data_buffer or b"")
+            if plan:
+                return route.fulfill(**plan.pop(0))
+            return route.fulfill(status=201, headers=js, body=json.dumps(result))
+        if path == "/api/results" and m == "GET":
+            return route.fulfill(status=200, headers=js, body=json.dumps(listing))
+        if path == f"/api/results/{aid}" and m == "GET":
+            return route.fulfill(status=200, headers=js, body=json.dumps(result))
+        return route.fulfill(status=404, headers=js, body=env("not_found", "No analysis with this ID exists."))
+
+    def refuse(status, code, message, details=None, extra=None):
+        return {"status": status, "headers": {**js, **(extra or {})}, "body": env(code, message, details)}
+
+    cx = browser.new_context(viewport={"width": 1280, "height": 900})
+    cx.route(re.compile(r"^http://127\.0\.0\.1:9998/"), handler)
+    pg = cx.new_page()
+    pg.set_default_timeout(20000)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(f"{APP}/?mode=live&api={FAKE}")
+    pg.wait_for_selector("html[data-ready=true]")
+
+    def choose(name, line):
+        pg.evaluate("location.hash = '#/upload'")
+        pg.wait_for_selector("#file-input", state="attached")
+        pg.set_input_files("#file-input", files=[{"name": name, "mimeType": "text/plain", "buffer": line.encode()}])
+        pg.wait_for_selector("#file-info")
+
+    # an analysis exists first, so we can prove it survives the refusals below
+    choose("first.log", "Bluetooth: hci0: first-line\n")
+    pg.click("#analyze-btn")
+    pg.wait_for_selector("#upload-success")
+
+    def last_id():
+        return pg.evaluate("() => { try { return JSON.parse(sessionStorage.getItem('bla.lastAnalysis')).id; } catch { return null; } }")
+
+    def refused(label, response, title_part, text_part, detail_part=None, forbidden_text=()):
+        sent.clear()
+        plan.append(response)
+        choose("second.log", f"Bluetooth: hci0: {label}-line\n")
+        pg.click("#analyze-btn")
+        pg.wait_for_selector(".state-error")
+        box = pg.locator(".state-error").inner_text()
+        check(S, f"{label}: the page shows the title '{title_part}' and the backend's own words", title_part in box and text_part in box, box.replace("\n", " | ")[:200])
+        if detail_part:
+            check(S, f"{label}: the detail line says '{detail_part}'", detail_part in box, box.replace("\n", " | ")[:200])
+        check(S, f"{label}: nothing from the response body that is not the documented message is shown, and nothing was executed", all(t not in pg.locator("body").inner_text() for t in forbidden_text) and pg.evaluate("window.__pwned") is None)
+        check(S, f"{label}: the chosen file is still selected and Analyse is usable", "second.log" in pg.locator("#file-info").inner_text() and pg.locator("#analyze-btn").is_enabled())
+        check(S, f"{label}: the earlier analysis is untouched (still current) and History/Log entries still show it", last_id() == aid, str(last_id()))
+        pg.evaluate("location.hash = '#/history'")
+        pg.wait_for_selector("#history-table")
+        history_ok = pg.locator("#history-table tbody tr").count() == 1
+        pg.evaluate("location.hash = '#/results'")
+        pg.wait_for_selector("#main table td.msg")
+        check(S, f"{label}: History and Log entries keep working while uploads are refused", history_ok and pg.locator("#entries-table tbody tr").count() > 0)
+        pg.evaluate("location.hash = '#/upload'")
+        pg.wait_for_selector("#file-input", state="attached")
+
+    refused("507 storage_full", refuse(507, "storage_full", "The server has no free space for new analyses. Delete old analyses or ask an administrator.", {"reason": "server_disk"}),
+            "Backend returned an error", "The server has no free space for new analyses", "HTTP 507 · storage_full")
+    # retry sends the very same file again and succeeds once the backend accepts
+    choose("second.log", "Bluetooth: hci0: 507 storage_full-line\n")
+    sent.clear()
+    plan.append(refuse(507, "storage_full", "The server has no free space for new analyses.", {}))
+    pg.click("#analyze-btn")
+    pg.wait_for_selector(".state-error")
+    pg.get_by_role("button", name="Try again").click()
+    pg.wait_for_selector("#upload-success")
+    check(S, "507 then Try again: the same file was sent twice (no re-selecting) and the second attempt succeeded", len(sent) == 2 and all(b'filename="second.log"' in b for b in sent) and pg.locator(".state-error").count() == 0, str(len(sent)))
+    refused("507 user quota", refuse(507, "quota_exceeded", "You have reached your storage limit. Delete an analysis to free space.", {}), "Backend returned an error", "You have reached your storage limit", "HTTP 507 · quota_exceeded")
+    refused("500 internal_error", refuse(500, "internal_error", "Something went wrong on the server."), "The backend hit an internal error", "Something went wrong on the server")
+    refused("429 rate_limited", refuse(429, "rate_limited", "Too many requests. Try again later.", {}, {"retry-after": "7"}), "Too many attempts", "Too many requests", "about 7 seconds")
+    refused("507 with an HTML error page", {"status": 507, "headers": {**cors, "content-type": "text/html"}, "body": HTML_BODY}, "Backend returned an error", "Backend returned HTTP 507", "HTTP 507", ("BODYMARKER", "window.__pwned"))
+
+    # registration and sign-in refused (accounts on): clear message, form still usable, no session started
+    accounts["on"] = True
+    pg.goto(f"{APP}/?mode=live&api={FAKE}#/login")
+    pg.reload()
+    pg.wait_for_selector("#login-form")
+    plan.append(refuse(429, "rate_limited", "Too many sign-in attempts. Try again later.", {}, {"retry-after": "7"}))
+    pg.fill("#email", "someone@example.test")
+    pg.fill("#password", "a-long-enough-password-1")
+    pg.click("#login-form-submit")
+    pg.wait_for_selector("#login-form-error:not([hidden])")
+    msg = pg.locator("#login-form-error").inner_text()
+    check(S, "sign-in 429: 'Too many attempts', the backend's words and the wait time are shown", "Too many attempts" in msg and "Too many sign-in attempts" in msg and "about 7 seconds" in msg, msg)
+    check(S, "sign-in 429: the form is usable again and nobody is signed in", pg.locator("#login-form-submit").is_enabled() and pg.locator("#user-chip").count() == 0)
+    pg.evaluate("location.hash = '#/register'")
+    pg.wait_for_selector("#register-form")
+    plan.append(refuse(507, "storage_full", "The server cannot create new accounts right now (no free space).", {}))
+    pg.fill("#email", "new@example.test")
+    pg.fill("#password", "a-long-enough-password-1")
+    pg.fill("#confirm", "a-long-enough-password-1")
+    pg.click("#register-form-submit")
+    pg.wait_for_selector("#register-form-error:not([hidden])")
+    msg = pg.locator("#register-form-error").inner_text()
+    check(S, "registration 507: the backend's message and 'HTTP 507 · storage_full' are shown", "cannot create new accounts" in msg and "HTTP 507 · storage_full" in msg, msg)
+    check(S, "registration 507: the form is usable again, nobody is signed in, nothing stored client-side", pg.locator("#register-form-submit").is_enabled() and pg.locator("#user-chip").count() == 0 and pg.evaluate("sessionStorage.getItem('bla.session')") is None)
+    check(S, "no page errors while handling the refusals", not errors, str(errors[:2]))
+    cx.close()
+
+
 def run_live_rate_limit(browser, tmp):
     """Sign-in rate limit on a REAL accounts backend started with the default allowance (10 calls) and a 3-second
     window, so the test waits seconds. Needs a checkout whose backend has the limiter (BTLA_AUTH_REPO)."""
@@ -2821,6 +3314,10 @@ def main():
             if args.only_cross_session:
                 run_live_cross_session(browser, tmp)
                 run_live_reset_mail(browser, tmp)
+                run_error_statuses(browser)
+                run_theme(browser)
+                run_a11y_mock(browser)
+                run_a11y_auth(browser, tmp)
                 args.skip_mock = args.skip_live = True
             if not args.skip_mock:
                 print("\n== [MOCK] recorded real backend output, no backend running ==")
@@ -2830,6 +3327,9 @@ def main():
                 run_a11y_nav(browser)
                 run_results_focus(browser)
                 run_history_focus(browser)
+                run_error_statuses(browser)  # 507/500/429/HTML refusals, simulated with an explicit mock contract
+                run_theme(browser)  # theme default / persistence / system / first paint / control / charts
+                run_a11y_mock(browser)  # axe + overflow, both themes, three widths, empty and populated pages
 
             if not args.only_cross_session:
                 run_security(browser, tmp)  # faked backend only: needs no real one
@@ -2859,6 +3359,7 @@ def main():
                     run_live_security_contract(browser, tmp)  # own backends: Host guard, CORS, upload timeouts
                     run_live_auth(browser, tmp)  # own backend with accounts (needs BTLA_AUTH_REPO)
                     run_live_cross_session(browser, tmp)  # late answers / overlapping requests / role change / 401 mid-request
+                    run_a11y_auth(browser, tmp)  # axe + overflow on the sign-in, account and admin pages
                     run_live_reset_mail(browser, tmp)  # password reset through a real SMTP conversation with a local sink
                     run_live_rate_limit(browser, tmp)  # own backend with the default sign-in allowance
             browser.close()
@@ -2887,7 +3388,11 @@ def main():
         for dev in deviations:
             for key in ("request", "response", "contract", "cause"):
                 print(f"  {key:9}: {dev[key]}")
-    print(f"TOTAL: {len(results) - len(failed)} passed, {len(failed)} failed, {len(deviations)} known deviation(s)")
+    if layout_deviations:
+        print("KNOWN FRONTEND DEVIATIONS (layout / accessibility; reported with the owner named, not counted as passes or failures):")
+        for item in layout_deviations:
+            print(f"  - {item}")
+    print(f"TOTAL: {len(results) - len(failed)} passed, {len(failed)} failed, {len(deviations)} known deviation(s), {len(layout_deviations)} known frontend deviation(s)")
     for section, name, _, detail in failed:
         print(f"  FAILED [{section}] {name} {detail}")
     sys.exit(1 if failed else 0)

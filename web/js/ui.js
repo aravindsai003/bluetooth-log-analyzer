@@ -91,6 +91,7 @@ const CODE_TITLES = {
   unauthorized: 'Sign in required',
   invalid_credentials: 'Sign-in failed',
   conflict: 'That change is not allowed',
+  rate_limited: 'Too many attempts', // 429 (contract section 5)
   invalid_token: 'The reset code is not valid',
   email_not_configured: 'Password reset is not set up',
   accounts_unavailable_in_mock: 'Accounts need a real backend',
@@ -125,6 +126,11 @@ export function describeError(error) {
       const wait = Number.isFinite(error.retryAfter) ? error.retryAfter : 2;
       const limit = Number.isFinite(error.details?.max_concurrent_uploads) ? ` (the backend handles ${error.details.max_concurrent_uploads} at a time)` : '';
       detail = `Other uploads are being handled${limit}. Your file is still selected and nothing was stored. Try again in about ${wait} second${wait === 1 ? '' : 's'}.`;
+    }
+    if (error.code === 'rate_limited') {
+      // 429: nothing was tried. Retry-After (whole seconds) is shown when the browser may read it (the backend exposes it to allowed origins).
+      const wait = Number.isFinite(error.retryAfter) && error.retryAfter > 0 ? Math.round(error.retryAfter) : null;
+      detail = wait ? `Too many attempts from this address. Try again in about ${wait} second${wait === 1 ? '' : 's'}.` : 'Too many attempts from this address. Wait a little and try again.';
     }
     if (error.code === 'forbidden') {
       // details.reason is 'host' or 'origin' (contract section 5). Fixed texts; nothing from the response is echoed.
