@@ -333,6 +333,27 @@ def _int_setting(
     return value
 
 
+def maintenance_database(env: Optional[Mapping[str, str]] = None) -> Tuple[Optional[str], int]:
+    """The database file and the retention (seconds) a maintenance command should assume.
+
+    A maintenance command needs two settings, not the whole application configuration, so this
+    reads only those two and an unrelated invalid setting cannot stop it. It mirrors
+    ``Settings.from_env``: the database is ``BTLA_DB_PATH``, else the standard location unless
+    ``BTLA_STORE_DIR`` selects file storage (then there is no database: ``None``). The retention
+    is always the *database* retention (``BTLA_STORE_TTL_SECONDS``, else 30 days), because a
+    database was named: the one-hour memory and file-store default must not apply to it.
+
+    Raises:
+        ConfigError: If ``BTLA_STORE_TTL_SECONDS`` is invalid.
+    """
+    source = os.environ if env is None else env
+    db_path = (source.get("BTLA_DB_PATH") or "").strip() or None
+    if db_path is None and not (source.get("BTLA_STORE_DIR") or "").strip():
+        db_path = DEFAULT_DB_PATH
+    ttl = _int_setting(source, "BTLA_STORE_TTL_SECONDS", DB_DEFAULT_TTL_SECONDS, 1, MAX_TTL_SECONDS)
+    return db_path, ttl
+
+
 _BYTE_UNITS = {"b": 1, "kib": 1024, "mib": 1024 ** 2, "gib": 1024 ** 3, "tib": 1024 ** 4}
 _BYTE_SIZE_PATTERN = re.compile(r"^\s*(\d{1,19})\s*([A-Za-z]*)\s*$")
 

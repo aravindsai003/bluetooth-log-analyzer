@@ -22,8 +22,9 @@ How good the allowance is. Measured with SQLite's default 4 KiB pages, the real 
 analysis ranged from about 0.2 KB (a tiny record) to about 2.6 KB (a record of hundreds of KB, which
 is mostly the page rounding of its large values), and about 110 to 150 bytes per finding. The
 allowances below (2048 and 128) sit at the upper end of that. They are an approximation by design:
-this number is what makes quotas fair between users. It is not the size of the file. The server-wide
-limit (``BTLA_MAX_STORED_BYTES``) is checked on the database's real pages in use instead.
+this number is what makes quotas fair between users. It is not the size of the file. A server-wide
+limit would be measured differently, on the database's real pages in use; none exists yet, and
+nothing in this module limits anything.
 
 Changing either allowance changes the stored bytes of every analysis, so the existing rows must be
 recounted afterwards (``python -m src.storage recount``).

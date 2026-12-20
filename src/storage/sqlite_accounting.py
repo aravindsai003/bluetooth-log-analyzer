@@ -7,6 +7,8 @@ Part of the storage layer (the only place SQL lives). Two things are here:
 * a **read-only** report: what is in the file, per user, and how big the file is in each of the
   senses that matter (see the ``StorageReport`` fields). It never changes the database: it opens
   it with ``mode=ro``, does not create it, does not run migrations and does not purge expired rows.
+  Everything it reads from the database comes from one read transaction, so the figures agree with
+  each other even while the server saves and deletes.
 
 Maintenance connections here deliberately do not go through ``SqliteAnalysisRepository``: that
 class purges expired analyses when it opens, using the retention it was given, which a maintenance
@@ -60,9 +62,15 @@ _SQL_TOTALS_WITH_COLUMN = (
 _SQL_TOTALS_NO_COLUMN = (
     "SELECT COUNT(*), COALESCE(SUM(" + _EXPECTED_BYTES_SQL + "), 0) FROM analyses"
 )
+# Per account, counting only analyses that are still served: an expired row is hidden already and
+# is purged by the next save, before any quota check, so it must not count towards a quota.
 _SQL_OWNERS = (
     "SELECT owner_id, COUNT(*), COALESCE(SUM(" + _EXPECTED_BYTES_SQL + "), 0) "
-    "FROM analyses GROUP BY owner_id"
+    "FROM analyses WHERE saved_at_ms > ? GROUP BY owner_id"
+)
+_SQL_LIVE_TOTAL_NO_OWNER = (
+    "SELECT NULL, COUNT(*), COALESCE(SUM(" + _EXPECTED_BYTES_SQL + "), 0) "
+    "FROM analyses WHERE saved_at_ms > ?"
 )
 
 
@@ -85,12 +93,18 @@ class StorageReport:
     The sizes answer different questions and are not interchangeable:
 
     * ``expected_bytes``: the *logical* data (stored text plus the fixed allowances), recomputed
-      from the rows. This is what per-user quotas count.
+      from the rows. This is what a per-user quota would count.
     * ``pages_in_use_bytes``: SQLite pages that hold something (``page_count - freelist_count``).
-      This is what the server-wide budget counts.
-    * ``file_bytes``: every page of the file, in use or free. A file never shrinks by itself.
+      This is what a server-wide budget would count.
+    * ``file_bytes``: the size of the main database file on disk. A file never shrinks by itself.
+    * ``pages_total_bytes``: every page SQLite counts (in use or free), including growth that
+      is still only in the write-ahead log. It equals ``file_bytes`` once the log is checkpointed
+      and is larger while some growth is still in the log.
     * ``wal_bytes``: the write-ahead log beside it. It is extra disk, and it grows while readers
       hold old snapshots.
+
+    Per-account figures (``owner_stats``, ``ownerless_*``) count only analyses that are still
+    served; ``analyses`` and ``expected_bytes`` count every row in the file.
     * ``filesystem_free_bytes``: free space for this user on the volume, now. A snapshot only.
     """
 
@@ -101,6 +115,7 @@ class StorageReport:
     page_count: int
     freelist_count: int
     file_bytes: int
+    pages_total_bytes: int
     pages_in_use_bytes: int
     free_pages_bytes: int
     wal_bytes: int
@@ -119,28 +134,43 @@ class StorageReport:
         return asdict(self)
 
 
+def resolve_database_path(path: Union[str, "os.PathLike[str]"]) -> Path:
+    """The real location of a database file: ``~`` expanded and symlinks followed.
+
+    SQLite names the ``-wal`` file after the real path and the free space that matters is the one
+    of the volume that holds the real file, so everything here uses this one resolved path.
+
+    Raises:
+        StorageError: If the path cannot be worked out (for example ``~`` with no home directory).
+    """
+    try:
+        return Path(path).expanduser().resolve()
+    except (RuntimeError, OSError) as exc:
+        raise StorageError(f"cannot work out where {str(path)!r} is: {exc}") from exc
+
+
 def open_maintenance_connection(
     path: Union[str, "os.PathLike[str]"], read_only: bool
 ) -> sqlite3.Connection:
     """Open an existing database for a maintenance command.
 
-    The file is never created. ``read_only`` opens it with ``mode=ro`` and ``query_only``.
+    The file is never created, even if it disappears between the check and the open: both modes
+    are opened with an explicit ``mode`` that cannot create. ``read_only`` also sets ``query_only``.
 
     Raises:
         StorageError: If the file does not exist or cannot be opened.
     """
-    target = Path(path).expanduser()
+    target = resolve_database_path(path)
     if not target.is_file():
         raise StorageError(f"there is no database file at {str(target)!r}")
+    mode = "ro" if read_only else "rw"
     try:
+        conn = sqlite3.connect(
+            f"{target.as_uri()}?mode={mode}", uri=True,
+            timeout=_BUSY_TIMEOUT_SECONDS, isolation_level=None,
+        )
         if read_only:
-            conn = sqlite3.connect(
-                f"{target.resolve().as_uri()}?mode=ro", uri=True,
-                timeout=_BUSY_TIMEOUT_SECONDS, isolation_level=None,
-            )
             conn.execute("PRAGMA query_only = ON")
-        else:
-            conn = sqlite3.connect(target, timeout=_BUSY_TIMEOUT_SECONDS, isolation_level=None)
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
     except sqlite3.Error as exc:
@@ -190,9 +220,12 @@ def collect_report(
     Raises:
         StorageError: If the file is missing or is not a database of this program.
     """
-    target = Path(path).expanduser()
+    target = resolve_database_path(path)
     conn = open_maintenance_connection(target, read_only=True)
     try:
+        # One read transaction for everything read from the database, so the counts and the sizes
+        # describe the same moment even while the server saves and deletes.
+        conn.execute("BEGIN")
         version = schema_version(conn)
         columns = {row[1] for row in conn.execute("PRAGMA table_info(analyses)")}
         has_owner = "owner_id" in columns
@@ -217,19 +250,21 @@ def collect_report(
                 _SQL_TOTALS_NO_COLUMN, EXPECTED_BYTES_ARGS
             ).fetchone()
 
-        ownerless_count, ownerless_bytes = count, expected
-        stats: Optional[OwnerStats] = None
-        if has_owner:
-            per_owner: List[int] = []
-            ownerless_count = ownerless_bytes = 0
-            for owner_id, owned_count, owned_bytes in conn.execute(
-                _SQL_OWNERS, EXPECTED_BYTES_ARGS
-            ):
-                if owner_id is None:
-                    ownerless_count, ownerless_bytes = owned_count, owned_bytes
-                else:
-                    per_owner.append(owned_bytes)
-            stats = _owner_stats(per_owner, quota)
+        # Per-account figures count only analyses that are still served (see _SQL_OWNERS).
+        per_owner: List[int] = []
+        ownerless_count = ownerless_bytes = 0
+        owner_sql = _SQL_OWNERS if has_owner else _SQL_LIVE_TOTAL_NO_OWNER
+        for owner_id, owned_count, owned_bytes in conn.execute(
+            owner_sql, EXPECTED_BYTES_ARGS + (cutoff_ms,)
+        ):
+            if owner_id is None:
+                ownerless_count, ownerless_bytes = owned_count, owned_bytes
+            else:
+                per_owner.append(owned_bytes)
+        stats = _owner_stats(per_owner, quota) if has_owner else None
+        conn.execute("COMMIT")
+
+        # Files next to the *real* database (see resolve_database_path).
         try:
             wal_bytes = os.stat(str(target) + "-wal").st_size
         except OSError:  # no log file (the database is idle and checkpointed)
@@ -241,7 +276,8 @@ def collect_report(
             page_size=page_size,
             page_count=page_count,
             freelist_count=freelist,
-            file_bytes=page_count * page_size,
+            file_bytes=target.stat().st_size,
+            pages_total_bytes=page_count * page_size,
             pages_in_use_bytes=(page_count - freelist) * page_size,
             free_pages_bytes=freelist * page_size,
             wal_bytes=wal_bytes,

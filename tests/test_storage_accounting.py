@@ -8,9 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from src.config import Settings, parse_byte_size
+from src.config import ConfigError, Settings, maintenance_database, parse_byte_size, DEFAULT_DB_PATH
 from src.service import AnalysisRecord, analyze_upload
 from src.storage import __main__ as storage_cli
+from src.storage import sqlite_accounting
 from src.storage import sqlite_migrations as mig
 from src.storage.accounting import (
     ANALYSIS_OVERHEAD_BYTES,
@@ -24,6 +25,7 @@ from src.storage.sqlite_accounting import (
     _EXPECTED_BYTES_SQL,
     _owner_stats,
     collect_report,
+    open_maintenance_connection,
 )
 from src.storage.sqlite_repository import SqliteAnalysisRepository
 
@@ -334,7 +336,8 @@ def test_the_report_describes_a_current_database(repo):
     assert report.rows_out_of_date == 0
     assert report.owner_stats.owners == 1
     assert report.ownerless_analyses == 1
-    assert report.pages_in_use_bytes + report.free_pages_bytes == report.file_bytes
+    assert report.pages_in_use_bytes + report.free_pages_bytes == report.pages_total_bytes
+    assert report.file_bytes == os.stat(repo.path).st_size  # the file on disk, not SQLite's page count
     assert report.expected_bytes == sum(python_value(hand_record(i + 1, pad=1000 * (i + 1)))
                                         for i in range(4)) + python_value(hand_record(9))
 
@@ -513,3 +516,214 @@ def test_parse_byte_size_accepts_whole_numbers_with_binary_units(text, value):
 def test_parse_byte_size_refuses_everything_else(text):
     with pytest.raises(ValueError):
         parse_byte_size(text)
+
+
+# --- review fixes: snapshot, symlinks, file size, retention, paths ----------------------------
+
+def test_the_report_reads_the_database_in_one_snapshot(repo, monkeypatch):
+    """A save that commits in the middle of the report must not show up in half of it."""
+    repo.save(hand_record(1))
+    repo.save(hand_record(2))
+    real_open = sqlite_accounting.open_maintenance_connection
+    fired = []
+
+    def spying_open(path, read_only):
+        conn = real_open(path, read_only)
+
+        def trace(statement):
+            if statement.startswith("PRAGMA freelist_count") and not fired:
+                fired.append(True)
+                repo.save(hand_record(99))  # another process commits while the report is running
+
+        conn.set_trace_callback(trace)
+        return conn
+
+    monkeypatch.setattr(sqlite_accounting, "open_maintenance_connection", spying_open)
+
+    report = collect_report(repo.path, 10 ** 9, now=NOW)
+
+    assert fired, "the interleaved save did not happen, so this test proved nothing"
+    assert (report.analyses, report.findings) == (2, 6)  # both from the moment the report began
+    assert collect_report(repo.path, 10 ** 9, now=NOW).analyses == 3  # a new report sees the save
+
+
+def test_a_symlinked_database_is_reported_from_its_real_location(tmp_path):
+    real_dir, link_dir = tmp_path / "real", tmp_path / "other"
+    real_dir.mkdir()
+    link_dir.mkdir()
+    real = real_dir / "data.db"
+    repo = SqliteAnalysisRepository(real, max_items=100, ttl_seconds=10 ** 9, clock=lambda: NOW)
+    link = link_dir / "link.db"
+    link.symlink_to(real)
+    holder = sqlite3.connect(real)  # keeps the write-ahead log alive and unchecked
+    holder.execute("SELECT 1")
+    try:
+        repo.save(hand_record(1, findings=0, pad=600_000))
+
+        report = collect_report(link, 10 ** 9, now=NOW)
+
+        assert report.database_path == str(real.resolve())
+        assert report.wal_bytes == os.stat(str(real) + "-wal").st_size > 0
+        assert not os.path.exists(str(link) + "-wal")  # SQLite names it after the real file
+        assert report.file_bytes == os.stat(real).st_size
+        assert report.filesystem_free_bytes is not None
+    finally:
+        holder.close()
+
+
+def test_file_bytes_is_the_file_on_disk_and_the_log_growth_is_not_counted_twice(tmp_path):
+    path = tmp_path / "w.db"
+    repo = SqliteAnalysisRepository(path, max_items=100, ttl_seconds=10 ** 9, clock=lambda: NOW)
+    holder = sqlite3.connect(path)
+    holder.execute("SELECT 1")
+    try:
+        repo.save(hand_record(1, findings=0, pad=600_000))
+
+        report = collect_report(path, 10 ** 9, now=NOW)
+
+        assert report.pages_total_bytes > report.file_bytes  # growth still only in the log
+        assert report.file_bytes == os.stat(path).st_size
+        assert report.wal_bytes > 0
+        text = storage_cli.format_report(report, None)
+        assert "of growth that is not in the file yet" in text
+    finally:
+        holder.close()
+
+
+def test_expired_analyses_do_not_count_towards_a_per_account_quota(repo):
+    for user in ("user-a", "user-b"):
+        add_user(repo.path, user)
+    repo.save(hand_record(1, pad=1000), owner_id="user-a")
+    repo.save(hand_record(2, pad=500_000), owner_id="user-b")
+    repo.save(hand_record(3, pad=500_000), owner_id=None)
+    conn = sqlite3.connect(repo.path)
+    conn.execute("UPDATE analyses SET saved_at_ms = 1 WHERE analysis_id IN (?, ?)", (_id(2), _id(3)))
+    conn.commit()
+    conn.close()
+
+    report = collect_report(repo.path, ttl_seconds=3600, quota=100_000, now=NOW)
+
+    assert report.analyses == 3 and report.expired_not_yet_purged == 2  # the file still holds them
+    assert report.owner_stats.owners == 1  # only user-a still has a served analysis
+    assert report.owner_stats.over_quota == 0  # user-b's expired row will be purged before any check
+    assert report.ownerless_analyses == 0 and report.ownerless_bytes == 0
+
+
+def test_a_version_2_report_counts_only_served_analyses_per_account(db_path):
+    make_v2_database(db_path)  # records 1, 3, 5, 7 belong to user-a; 2, 4, 6 have no owner
+    conn = sqlite3.connect(db_path)
+    conn.execute("UPDATE analyses SET saved_at_ms = 1 WHERE analysis_id = ?", (_id(1),))
+    conn.commit()
+    conn.close()
+
+    report = collect_report(db_path, ttl_seconds=3600, now=NOW)
+
+    assert report.analyses == 7 and report.expired_not_yet_purged == 1
+    assert report.ownerless_analyses == 3  # records 2, 4, 6
+    assert report.owner_stats.owners == 1  # user-a, with 3, 5 and 7: record 1 is expired
+
+
+def test_the_all_ownerless_query_for_a_database_with_no_owner_column_agrees_with_the_normal_one(repo):
+    add_user(repo.path, "user-a")
+    repo.save(hand_record(1, pad=1000), owner_id="user-a")
+    repo.save(hand_record(2, pad=2000), owner_id=None)
+    conn = sqlite3.connect(repo.path)
+    try:
+        args = EXPECTED_BYTES_ARGS + (1,)  # everything saved after "time 1 ms" is served
+        owner, count, size = conn.execute(sqlite_accounting._SQL_LIVE_TOTAL_NO_OWNER, args).fetchone()
+        per_owner = conn.execute(sqlite_accounting._SQL_OWNERS, args).fetchall()
+    finally:
+        conn.close()
+
+    assert owner is None and count == 2
+    assert size == sum(row[2] for row in per_owner)
+
+
+# --- maintenance settings -----------------------------------------------------------------
+
+DAY = 86400
+
+
+@pytest.mark.parametrize("env, expected", [
+    ({}, (DEFAULT_DB_PATH, 30 * DAY)),
+    ({"BTLA_DB_PATH": "/data/a.db"}, ("/data/a.db", 30 * DAY)),
+    ({"BTLA_STORE_DIR": "/data/files"}, (None, 30 * DAY)),            # file storage: no database
+    ({"BTLA_STORE_DIR": "/data/files", "BTLA_DB_PATH": "/data/a.db"}, ("/data/a.db", 30 * DAY)),
+    ({"BTLA_DB_PATH": "/data/a.db", "BTLA_STORE_TTL_SECONDS": str(90 * DAY)}, ("/data/a.db", 90 * DAY)),
+    ({"BTLA_MAX_UPLOAD_BYTES": "not a number"}, (DEFAULT_DB_PATH, 30 * DAY)),  # unrelated, ignored
+])
+def test_maintenance_settings_read_only_what_a_maintenance_command_needs(env, expected):
+    assert maintenance_database(env) == expected
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "-5", str(400 * DAY)])
+def test_an_invalid_retention_is_still_refused(value):
+    with pytest.raises(ConfigError):
+        maintenance_database({"BTLA_STORE_TTL_SECONDS": value})
+
+
+def test_the_cli_works_with_an_explicit_database_whatever_else_is_misconfigured(repo, capsys, monkeypatch):
+    monkeypatch.setenv("BTLA_MAX_UPLOAD_BYTES", "not a number")
+    monkeypatch.setenv("BTLA_AUTH_MODE", "required")
+    monkeypatch.delenv("BTLA_DB_PATH", raising=False)
+    monkeypatch.setenv("BTLA_STORE_DIR", "/nonexistent/files")
+    repo.save(hand_record(1))
+
+    assert storage_cli.main(["--db", str(repo.path), "report"]) == 0
+    assert storage_cli.main(["--db", str(repo.path), "recount"]) == 0
+    capsys.readouterr()
+
+
+def test_an_explicit_database_gets_the_database_retention_not_the_file_store_default(repo, capsys, monkeypatch):
+    import time as time_module
+    monkeypatch.setenv("BTLA_STORE_DIR", "/nonexistent/files")  # would imply a one-hour retention
+    monkeypatch.delenv("BTLA_DB_PATH", raising=False)
+    monkeypatch.delenv("BTLA_STORE_TTL_SECONDS", raising=False)
+    repo.save(hand_record(1))
+    ten_days_ago_ms = int((time_module.time() - 10 * DAY) * 1000)
+    conn = sqlite3.connect(repo.path)
+    conn.execute("UPDATE analyses SET saved_at_ms = ?", (ten_days_ago_ms,))
+    conn.commit()
+    conn.close()
+
+    assert storage_cli.main(["--db", str(repo.path), "report", "--json"]) == 0
+
+    assert json.loads(capsys.readouterr().out)["expired_not_yet_purged"] == 0  # 10 days < 30 days
+
+
+# --- paths ----------------------------------------------------------------------------------
+
+def test_a_file_name_cannot_drive_the_terminal(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("BTLA_STORE_DIR", raising=False)
+    evil = tmp_path / "evil\x1b[2Jdir" / "a.db"
+    SqliteAnalysisRepository(evil)
+
+    assert storage_cli.main(["--db", str(evil), "report"]) == 0
+
+    out = capsys.readouterr().out
+    assert "\x1b" not in out
+    assert "evil?[2Jdir" in out
+
+
+def test_a_database_that_vanishes_after_the_check_is_not_created_by_recount(tmp_path, monkeypatch):
+    missing = tmp_path / "gone.db"
+    monkeypatch.setattr(Path, "is_file", lambda self: True)  # the check passed, then the file vanished
+
+    with pytest.raises(StorageError):
+        open_maintenance_connection(missing, read_only=False)
+    with pytest.raises(StorageError):
+        open_maintenance_connection(missing, read_only=True)
+
+    assert not missing.exists()
+
+
+def test_an_unknown_home_directory_is_a_clean_error_not_a_traceback(monkeypatch, capsys):
+    def no_home(self):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "expanduser", no_home)
+
+    with pytest.raises(StorageError, match="cannot work out where"):
+        collect_report("~/x.db", ttl_seconds=60)
+    assert storage_cli.main(["--db", "~/x.db", "report"]) == 2
+    assert "cannot work out where" in capsys.readouterr().err

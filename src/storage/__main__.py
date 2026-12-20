@@ -18,7 +18,7 @@ import sqlite3
 import sys
 from typing import List, Optional
 
-from src.config import DEFAULT_DB_PATH, ConfigError, Settings, parse_byte_size
+from src.config import ConfigError, maintenance_database, parse_byte_size
 from src.storage.base import StorageError
 from src.storage.sqlite_accounting import (
     StorageReport,
@@ -56,27 +56,39 @@ def _mib(value: int) -> str:
     raise AssertionError("unreachable")
 
 
+def _printable(text: str) -> str:
+    """``text`` with control characters replaced, so a file name cannot drive the terminal."""
+    return "".join(ch if ch.isprintable() else "?" for ch in text)
+
+
 def format_report(report: StorageReport, quota: Optional[int]) -> str:
     """The report as text for people (``--json`` gives the same facts for scripts)."""
     lines = [
-        f"Database: {report.database_path}",
+        f"Database: {_printable(report.database_path)}",
         f"Schema version {report.schema_version} (this program: {report.latest_schema_version})"
         + ("" if report.schema_version == report.latest_schema_version
            else "  <- not upgraded yet; start the server once to upgrade it"),
         "",
         "Size, in the senses that differ:",
         f"  logical data          {_mib(report.expected_bytes):>14}   stored text plus the fixed "
-        "allowances; what per-user quotas count",
+        "allowances; what a per-user quota would count (none is enforced yet)",
         f"  pages in use          {_mib(report.pages_in_use_bytes):>14}   what the server-wide "
-        "budget counts",
+        "budget would count (none is enforced yet)",
         f"  free pages in file    {_mib(report.free_pages_bytes):>14}   reusable by the database, "
         "never returned to the disk",
-        f"  database file         {_mib(report.file_bytes):>14}   every page, in use or free",
+        f"  database file         {_mib(report.file_bytes):>14}   on disk; every page, in use or free",
         f"  write-ahead log       {_mib(report.wal_bytes):>14}   extra disk beside the file",
         "  filesystem free       "
         + (f"{_mib(report.filesystem_free_bytes):>14}   a snapshot; it changes, and some file "
            "systems report it wrongly"
            if report.filesystem_free_bytes is not None else f"{'unknown':>14}"),
+    ]
+    if report.pages_total_bytes > report.file_bytes:
+        lines.append(
+            f"  (the log holds {_mib(report.pages_total_bytes - report.file_bytes)} of growth "
+            "that is not in the file yet)"
+        )
+    lines += [
         "",
         f"Analyses: {report.analyses:,} ({report.findings:,} findings)",
         f"  expired, not yet purged: {report.expired_not_yet_purged:,} "
@@ -115,8 +127,11 @@ def format_report(report: StorageReport, quota: Optional[int]) -> str:
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        settings = Settings.from_env(default_db_path=DEFAULT_DB_PATH)
-        path = args.db or settings.db_path
+        # Only the two settings a maintenance command needs, so an unrelated invalid setting in
+        # the environment cannot stop it, and --db gets the database retention (not the one-hour
+        # file-store default that BTLA_STORE_DIR would imply).
+        env_path, ttl_seconds = maintenance_database()
+        path = args.db or env_path
         if path is None:
             raise StorageError(
                 "no database is selected: BTLA_STORE_DIR is set, which keeps results as files; "
@@ -130,7 +145,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 except ValueError as exc:
                     print(f"Error: --quota: {exc}", file=sys.stderr)
                     return 2
-            report = collect_report(path, settings.store_ttl_seconds, quota=quota)
+            report = collect_report(path, ttl_seconds, quota=quota)
             if args.json:
                 print(json.dumps(report.as_dict(), indent=2, sort_keys=True))
             else:
