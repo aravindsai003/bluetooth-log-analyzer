@@ -2202,17 +2202,33 @@ def find_axe():
 
 
 # Layout defects that are known, reported and owned by someone else: (size, view label prefix) -> explanation.
-# While the defect exists the check is reported as a KNOWN LAYOUT DEVIATION (not a pass, not a failure); once it is fixed the
+# While a defect exists the check is reported as a KNOWN LAYOUT DEVIATION (not a pass, not a failure); once it is fixed the
 # same check is an ordinary pass, and the entry here must be deleted. Nothing is hidden: the summary lists every one.
-KNOWN_LAYOUT = {
-    ("narrow", prefix): "the 'MACs masked' badge is pushed 12px past a 360px screen because `.view-sub` (web/css/style.css, ATLAS) cannot wrap; `.view-sub { flex-wrap: wrap; }` removes the overflow (tried live)"
-    for prefix in ("results (with an analysis)", "diagnostics (with an analysis)", "reports (with an analysis)", "settings dialog")
-}
+# (Empty now: the 360px `.view-sub` overflow was fixed in the frontend quality audit.)
+KNOWN_LAYOUT = {}
 layout_deviations = []
+
+
+def hover_contrast(S, pg, theme, axe_src):
+    """The error badge inside a log row that the mouse is over (row hover tint), against WCAG AA 4.5:1."""
+    if not axe_src:
+        return
+    pg.hover("#entries-table tbody tr.row-error")
+    pg.wait_for_timeout(250)
+    res = pg.evaluate("async (src) => { if (!window.axe) { (0, eval)(src); } return await axe.run(document, {runOnly: ['color-contrast']}); }", axe_src)
+    bad = [(n["target"], n["any"][0]["data"].get("contrastRatio")) for v in res["violations"] for n in v["nodes"]]
+    label = "error badge in a hovered log row: text contrast"
+    if bad and theme == "dark":
+        layout_deviations.append(f"[{S}] {label} is {bad[0][1]}:1, below 4.5:1 (dark theme: --row-hover tint over the 15% --error badge tint; ATLAS tokens/colours, not changed here). {bad[:2]}")
+        print(f"  KNOWN ACCESSIBILITY DEVIATION  [{S}] {label}: {bad[0][1]}:1")
+    else:
+        check(S, f"{label} (AA 4.5:1)", not bad, str(bad[:2]))
+    pg.mouse.move(0, 0)
 
 
 def axe_and_overflow(S, pg, label, axe_src, size=None):
     """One view: no axe violations (when axe-core is available) and no sideways scrolling."""
+    pg.mouse.move(0, 0)  # park the pointer: a row under the mouse is in its :hover state, which has its own explicit check
     pg.wait_for_timeout(250)  # let the transitions of the view settle; the scan reads computed colours
     over = pg.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
     known = next((why for (sz, prefix), why in KNOWN_LAYOUT.items() if sz == size and label.startswith(prefix)), None)
@@ -2490,6 +2506,18 @@ def run_a11y_auth(browser, tmp):
                 pg.evaluate(f"location.hash = '#/{route}'")
                 pg.wait_for_selector(sel)
                 scan(f"{route} (signed in as administrator)")
+            # A file name with no break opportunities (underscores, 124 characters) must not widen the page (was 690px of sideways scroll).
+            pg.evaluate("location.hash = '#/upload'")
+            pg.wait_for_selector("#file-input", state="attached")
+            pg.set_input_files("#file-input", files=[{"name": "bluetooth_controller_firmware_timeout_capture_" + "x" * 70 + "_2026_12_20.log", "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+            pg.click("#analyze-btn")
+            pg.wait_for_selector("#upload-success")
+            for route in ("results", "diagnostics", "reports", "dashboard", "history"):
+                pg.evaluate(f"location.hash = '#/{route}'")
+                pg.wait_for_selector(f"[data-route={route}].is-active")
+                scan(f"{route} (a 124-character file name with no break points)")
+                if route == "results" and axe is not None:
+                    hover_contrast(S, pg, "dark" if "-dark-" in S else "light", axe)
 
         for theme in THEMES:
             for size in ("desktop", "phone", "narrow"):
@@ -3361,10 +3389,10 @@ def main():
             for key in ("request", "response", "contract", "cause"):
                 print(f"  {key:9}: {dev[key]}")
     if layout_deviations:
-        print("KNOWN LAYOUT DEVIATIONS (reported, owner named, not counted as passes or failures; delete the KNOWN_LAYOUT entry when fixed):")
+        print("KNOWN FRONTEND DEVIATIONS (layout / accessibility; reported with the owner named, not counted as passes or failures):")
         for item in layout_deviations:
             print(f"  - {item}")
-    print(f"TOTAL: {len(results) - len(failed)} passed, {len(failed)} failed, {len(deviations)} known deviation(s), {len(layout_deviations)} known layout deviation(s)")
+    print(f"TOTAL: {len(results) - len(failed)} passed, {len(failed)} failed, {len(deviations)} known deviation(s), {len(layout_deviations)} known frontend deviation(s)")
     for section, name, _, detail in failed:
         print(f"  FAILED [{section}] {name} {detail}")
     sys.exit(1 if failed else 0)

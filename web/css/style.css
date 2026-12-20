@@ -75,7 +75,11 @@ code, .mono, pre { font-family: var(--font-mono); font-size: .86em; }
 main { padding: 1.25rem; max-width: 1200px; width: 100%; }
 main:focus { outline: none; }
 .view-title { margin-bottom: 1rem; }
-.view-sub { display: flex; gap: .75rem; align-items: center; margin: -.5rem 0 1rem; }
+.view-sub { display: flex; flex-wrap: wrap; gap: .25rem .75rem; align-items: center; margin: -.5rem 0 1rem; }
+/* NEXUS audit fix (layout only): the line under a page title holds the file name and the badges. It must wrap, and a file name with
+   no break opportunities (underscores, 120+ characters) must break instead of widening the whole page (was 690px of sideways scroll). */
+.view-sub > * { min-width: 0; }
+.view-sub .muted { overflow-wrap: anywhere; }
 
 /* Panels and cards */
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem 1.1rem; margin-bottom: 1rem; }
