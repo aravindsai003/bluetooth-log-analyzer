@@ -520,6 +520,20 @@ def test_parse_byte_size_refuses_everything_else(text):
 
 # --- review fixes: snapshot, symlinks, file size, retention, paths ----------------------------
 
+def hold_log_open(path):
+    """Keep the write-ahead log from being folded into the file while a test writes.
+
+    An open read transaction pins a snapshot, and SQLite may not checkpoint past the oldest reader,
+    so growth written afterwards must stay in the log. (A second idle connection is not enough: whether
+    it keeps the log depends on the SQLite version, which is what made an earlier version of these
+    tests pass locally and fail in CI.)
+    """
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("BEGIN")
+    holder.execute("SELECT COUNT(*) FROM analyses").fetchall()
+    return holder
+
+
 def test_the_report_reads_the_database_in_one_snapshot(repo, monkeypatch):
     """A save that commits in the middle of the report must not show up in half of it."""
     repo.save(hand_record(1))
@@ -555,10 +569,10 @@ def test_a_symlinked_database_is_reported_from_its_real_location(tmp_path):
     repo = SqliteAnalysisRepository(real, max_items=100, ttl_seconds=10 ** 9, clock=lambda: NOW)
     link = link_dir / "link.db"
     link.symlink_to(real)
-    holder = sqlite3.connect(real)  # keeps the write-ahead log alive and unchecked
-    holder.execute("SELECT 1")
+    holder = hold_log_open(real)
     try:
         repo.save(hand_record(1, findings=0, pad=600_000))
+        assert os.stat(str(real) + "-wal").st_size > 0, "setup failed: the log was already folded in"
 
         report = collect_report(link, 10 ** 9, now=NOW)
 
@@ -574,10 +588,10 @@ def test_a_symlinked_database_is_reported_from_its_real_location(tmp_path):
 def test_file_bytes_is_the_file_on_disk_and_the_log_growth_is_not_counted_twice(tmp_path):
     path = tmp_path / "w.db"
     repo = SqliteAnalysisRepository(path, max_items=100, ttl_seconds=10 ** 9, clock=lambda: NOW)
-    holder = sqlite3.connect(path)
-    holder.execute("SELECT 1")
+    holder = hold_log_open(path)
     try:
         repo.save(hand_record(1, findings=0, pad=600_000))
+        assert os.stat(str(path) + "-wal").st_size > 0, "setup failed: the log was already folded in"
 
         report = collect_report(path, 10 ** 9, now=NOW)
 
