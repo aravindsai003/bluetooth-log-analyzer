@@ -2183,7 +2183,7 @@ def run_live_reset_mail(browser, tmp):
 # ---- Theme, accessibility and responsive regression tests (Phase: hardening) ------------------------------------------
 
 THEMES = ("dark", "light")
-SIZES = {"desktop": (1280, 900), "phone": (390, 800), "narrow": (360, 740)}
+SIZES = {"desktop": (1280, 900), "phone": (390, 800), "narrow": (360, 740), "tiny": (320, 700)}
 SAMPLE_LOG = b'{"MESSAGE":"Bluetooth: hci0: command 0x0c03 tx timeout","PRIORITY":"3","SYSLOG_IDENTIFIER":"kernel"}\n'
 
 
@@ -2438,7 +2438,7 @@ def run_a11y_mock(browser):
     if not axe_src:
         skipped.append("A11Y: axe-core not found (set BLA_AXE_JS to axe.min.js, or npm install axe-core next to the repo); the accessibility scan did not run, only the overflow checks")
     for theme in THEMES:
-        for size in ("desktop", "phone", "narrow"):
+        for size in ("desktop", "phone", "narrow", "tiny"):
             S = f"A11Y-{theme}-{size}"
             errors = []
             cx, pg = theme_context(browser, theme, size, errors)
@@ -2520,7 +2520,7 @@ def run_a11y_auth(browser, tmp):
                     hover_contrast(S, pg, "dark" if "-dark-" in S else "light", axe)
 
         for theme in THEMES:
-            for size in ("desktop", "phone", "narrow"):
+            for size in ("desktop", "phone", "narrow", "tiny"):
                 S = f"A11Y-AUTH-{theme}-{size}"
                 errors = []
                 cx, pg = theme_context(browser, theme, size, errors)
