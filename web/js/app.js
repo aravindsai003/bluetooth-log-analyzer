@@ -11,7 +11,7 @@ import { approvedRemoteOrigin, getConfig, parseApiBase, setConfig } from './conf
 import { renderDashboard } from './dashboard.js';
 import { renderDiagnostics } from './diagnostics.js';
 import { renderHistory, resetHistory } from './history.js';
-import { renderReports } from './reports.js';
+import { renderReports, resetReports } from './reports.js';
 import { renderResults } from './results.js';
 import { accountsRequired, currentUser, endSession, getAuthSettings, onSessionChange, resetAuthSettings, setAuthSettings, updateUser } from './session.js';
 import { forgetLast, refreshLimits, resetFilters, restoreLast, state, subscribe } from './state.js';
@@ -345,6 +345,7 @@ function boot() {
     forgetLast();
     resetFilters();
     resetUpload(); // a file one person chose must not be offered to the next
+    resetReports(); // nor a report text kept from their last analysis
     resetHistory(); // nor their saved-analysis list, page, notices or a list still being fetched
     if (reason === 'expired') setSignInNotice('Your sign-in ended. Please sign in again.');
     renderHeader();

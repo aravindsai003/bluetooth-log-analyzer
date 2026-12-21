@@ -2039,6 +2039,26 @@ def run_live_cross_session(browser, tmp):
         body = px.locator("body").inner_text()
         check(S, "D. Results: a 401 while the analysis loads gives the sign-in page, with no results, stored analysis id, canary or misleading error", px.evaluate("location.hash") == "#/login" and "Your sign-in ended" in body
               and not ever_seen() and last_id() is None and px.locator("table").count() == 0 and "could not" not in body.lower() and "Backend returned" not in body, f"hash={px.evaluate('location.hash')} watched={ever_seen()} last={last_id()} tables={px.locator('table').count()} main={px.locator('main').inner_text()[:200]!r}")
+        # ---- F. the report text kept for the last analysis is forgotten when the person changes ------------------------
+        report_calls = []
+        px.on("request", lambda r: report_calls.append(r.url) if r.url.endswith("/report") else None)
+        sign_in("alice-x@example.test")
+        analyse_now("f-report.log", '{"MESSAGE":"Bluetooth: hci0: command 0x0c03 tx timeout","PRIORITY":"3"}\n')
+        px.evaluate("location.hash = '#/reports'")
+        px.wait_for_selector("#download-report")
+        px.evaluate("location.hash = '#/dashboard'")
+        px.evaluate("location.hash = '#/reports'")
+        px.wait_for_selector("#download-report")
+        check(S, "F. the report text is cached while the same person stays (the second visit asks the backend nothing)", len(report_calls) == 1, str(report_calls))
+        sign_out()
+        sign_in("alice-x@example.test")
+        px.evaluate("location.hash = '#/history'")
+        px.wait_for_selector("#history-table tbody tr")
+        px.locator("#history-table tbody tr", has_text="f-report.log").locator("[data-action=open]").click()
+        px.wait_for_function("() => !!sessionStorage.getItem('bla.lastAnalysis') && location.hash !== '#/history'")
+        px.evaluate("location.hash = '#/reports'")
+        px.wait_for_selector("#download-report")
+        check(S, "F. after sign-out and sign-in the report is fetched again, not shown from the earlier session's memory", len(report_calls) == 2, str(report_calls))
         check(S, "no script errors in the page during the cross-session tests", not errors, str(errors[:2]))
         cx.close()
     finally:
