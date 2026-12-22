@@ -103,7 +103,8 @@ def _parse_time(value: Any) -> Optional[datetime]:
     if not match:
         return None
     day, clock, fraction, zone = match.groups()
-    zone = zone or "+00:00"
+    if zone is None:  # no time zone: two machines' wall clocks cannot be ordered
+        return None
     if zone == "Z":
         zone = "+00:00"
     elif ":" not in zone:
@@ -284,17 +285,58 @@ def _unmatched_errors(result: Mapping[str, Any]) -> Optional[int]:
     return sum(1 for e in errors if not e.get("rules"))
 
 
+def _complete_entries(result: Mapping[str, Any]) -> Optional[List[Mapping[str, Any]]]:
+    """The entries of a result when it carries every one of them, otherwise None."""
+    entries = result.get("entries")
+    if not isinstance(entries, list) or result.get("entries_truncated"):
+        return None
+    return [e for e in entries if isinstance(e, Mapping)]
+
+
+def _same_lines(baseline: Mapping[str, Any], candidate: Mapping[str, Any]) -> bool:
+    """False only when both results carry all their entries and the lines differ.
+
+    Timestamps are left out (two runs never share them); severity, source and message count.
+    When the entries are not available the summaries have to decide, so this answers True.
+    """
+    first, second = _complete_entries(baseline), _complete_entries(candidate)
+    if first is None or second is None:
+        return True
+
+    def key(entries):
+        return [(e.get("severity"), e.get("source"), e.get("message")) for e in entries]
+
+    return key(first) == key(second)
+
+
+def _time_range(result: Mapping[str, Any], side: Mapping[str, Any]):
+    """Earliest and latest time-zone-aware timestamp of a log, or None when unknown.
+
+    ``time_span`` holds the first and last line *as read*, which is not the earliest and latest
+    when a log is out of order, so every entry is used when they are all available.
+    """
+    stamps = [t for t in (_parse_time(e.get("timestamp")) for e in _complete_entries(result) or [])
+              if t is not None]
+    if not stamps:
+        stamps = [t for t in (_parse_time(side["time_span"]["first"]),
+                              _parse_time(side["time_span"]["last"])) if t is not None]
+    return (min(stamps), max(stamps)) if stamps else None
+
+
 def _warnings(
     baseline: Mapping[str, Any],
     candidate: Mapping[str, Any],
     problems: List[Mapping[str, Any]],
     unmatched: Mapping[str, Optional[int]],
+    baseline_result: Mapping[str, Any],
+    candidate_result: Mapping[str, Any],
 ) -> List[Dict[str, str]]:
     notes: List[Dict[str, str]] = []
     nothing_differs = all(p["status"] == STATUS_STILL_PRESENT and p["trend"] == TREND_SAME
                           for p in problems)
     if (nothing_differs and baseline["total_entries"] == candidate["total_entries"]
-            and baseline["severity_counts"] == candidate["severity_counts"]):
+            and baseline["severity_counts"] == candidate["severity_counts"]
+            and _same_lines(baseline_result, candidate_result)):
         notes.append({
             "code": WARN_IDENTICAL,
             "message": "The two analyses look identical. Check that you picked two different builds.",
@@ -309,9 +351,9 @@ def _warnings(
                 "comparable. Use the rate per 1,000 entries, or compare logs from the same test."
             ),
         })
-    base_start = _parse_time(baseline["time_span"]["first"])
-    cand_end = _parse_time(candidate["time_span"]["last"])
-    if base_start is not None and cand_end is not None and cand_end < base_start:
+    base_range = _time_range(baseline_result, baseline)
+    cand_range = _time_range(candidate_result, candidate)
+    if base_range is not None and cand_range is not None and cand_range[1] < base_range[0]:
         notes.append({
             "code": WARN_ORDER,
             "message": "The candidate log is entirely older than the baseline log. "
@@ -406,7 +448,7 @@ def compare_results(
             "comparable": ratio is not None and ratio <= SIZE_RATIO_WARNING,
         },
         "unmatched_errors": unmatched,
-        "warnings": _warnings(base, cand, problems, unmatched),
+        "warnings": _warnings(base, cand, problems, unmatched, baseline, candidate),
     }
 
 
@@ -417,7 +459,8 @@ def _text(value: Any) -> str:
     """Plain text made safe inside a Markdown table cell: no pipes, line breaks or HTML."""
     text = " ".join(str(value).split())
     return (text.replace("\\", "\\\\").replace("|", "\\|").replace("<", "&lt;")
-            .replace(">", "&gt;").replace("*", "\\*").replace("_", "\\_").replace("`", "'"))
+            .replace(">", "&gt;").replace("*", "\\*").replace("_", "\\_").replace("`", "'")
+            .replace("[", "\\[").replace("]", "\\]"))
 
 
 def _code(value: Any) -> str:
