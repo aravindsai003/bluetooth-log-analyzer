@@ -1213,7 +1213,7 @@ A row of `problems`:
 | `rule` | string | Detection rule id (see the rule table in section 4) |
 | `title` | string | Human title |
 | `category` | string | Area, for example `hci`, `firmware`, `pairing` |
-| `severity` | string | `ERROR` or `WARNING` |
+| `severity` | string | `ERROR` or `WARNING` for the built-in rules (`INFO` only for a custom rule). Only `ERROR` can fail the verdict |
 | `advice` | string | Suggested first step |
 | `status` | string | `new` (only in the candidate), `fixed` (only in the baseline) or `still_present` |
 | `trend` | string \| null | `worse`, `better` or `same` for `still_present`; `null` otherwise |

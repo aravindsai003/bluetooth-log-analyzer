@@ -10,7 +10,9 @@ regression), 1 = ``--fail-on-regression`` and the verdict is fail, 2 = usage or 
 
 import argparse
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import List, Optional, Sequence
 
@@ -44,6 +46,36 @@ def _text_summary(comparison: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _read_limited(path: str, limit: int) -> bytes:
+    """Read at most ``limit + 1`` bytes: one more than allowed is enough for the size check."""
+    with open(path, "rb") as handle:
+        return handle.read(limit + 1)
+
+
+def _same_file(first: str, second: str) -> bool:
+    try:
+        return os.path.samefile(first, second)
+    except OSError:  # one of them does not exist yet
+        return os.path.abspath(first) == os.path.abspath(second)
+
+
+def _write_atomically(path: str, text: str) -> None:
+    """Write next to the target, then replace it, so a failure never leaves a cut-off report."""
+    directory = os.path.dirname(os.path.abspath(path))
+    handle = tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=directory, prefix=".compare-", suffix=".tmp", delete=False)
+    try:
+        with handle:
+            handle.write(text)
+        os.replace(handle.name, path)
+    except BaseException:
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+        raise
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m src.compare_cli",
@@ -59,12 +91,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         help="exit with status 1 when an error-level problem is new or worse")
     args = parser.parse_args(argv)
 
+    if args.output and any(_same_file(args.output, path) for path in (args.baseline, args.candidate)):
+        print("error: the output file is one of the input logs; choose another name",
+              file=sys.stderr)
+        return EXIT_ERROR
     try:
         settings = Settings.from_env()
         rules = load_configured_rules(settings)
         results: List[dict] = []
         for path in (args.baseline, args.candidate):
-            data = Path(path).read_bytes()
+            data = _read_limited(path, settings.max_upload_bytes)
             results.append(analyze_upload(data, Path(path).name, settings, rules).result)
         comparison = compare_results(
             results[0], results[1], args.baseline_label, args.candidate_label
@@ -81,7 +117,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         output = _text_summary(comparison)
     try:
         if args.output:
-            Path(args.output).write_text(output, encoding="utf-8")
+            _write_atomically(args.output, output)
         else:
             sys.stdout.write(output)
     except OSError as exc:

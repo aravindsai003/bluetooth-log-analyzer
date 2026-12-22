@@ -144,7 +144,8 @@ def test_swapping_the_logs_swaps_the_statuses():
     forward, backward = compare(old, new), compare(new, old)
     for rule, problem in by_rule(forward).items():
         other = by_rule(backward)[rule]
-        assert {"new": "fixed", "fixed": "new"}.get(problem["status"]) in (None, other["status"])
+        assert other["status"] == {
+            "new": "fixed", "fixed": "new", "still_present": "still_present"}[problem["status"]]
         assert other["delta"] == -problem["delta"]
         if problem["trend"] in ("worse", "better"):
             assert other["trend"] == {"worse": "better", "better": "worse"}[problem["trend"]]
@@ -227,6 +228,41 @@ def test_swapped_iso_logs_warn_that_the_candidate_is_older():
     c = compare_results({**analyse(TIMEOUT), **new}, {**analyse(TIMEOUT), **old}, now=NOW)
     assert "candidate_looks_older" not in [w["code"] for w in c["warnings"]]
     assert journal(1)  # the helper documents the real format; the spans above are what it yields
+
+
+def _with_entries(result, stamps, span=None):
+    entries = [{"severity": "INFO", "source": None, "message": "m", "timestamp": s, "rules": []}
+               for s in stamps]
+    out = {**result, "entries": entries, "entries_truncated": False}
+    if span:
+        out["time_span"] = {"first": span[0], "last": span[1]}
+    return out
+
+
+def test_time_zone_free_timestamps_never_trigger_the_order_warning():
+    """Two machines' wall clocks cannot be ordered, so only zone-aware times are compared."""
+    new = {**analyse(TIMEOUT), "time_span": {"first": "2025-12-10T01:20:00", "last": "2025-12-10T01:30:00"}}
+    old = {**analyse(TIMEOUT), "time_span": {"first": "2025-12-11T01:20:00", "last": "2025-12-11T01:30:00"}}
+    c = compare_results(old, new, now=NOW)
+    assert "candidate_looks_older" not in [w["code"] for w in c["warnings"]]
+
+
+def test_an_out_of_order_log_does_not_cause_a_false_order_warning():
+    """time_span is first/last as read; the earliest and latest entry are what count."""
+    base = _with_entries(analyse(TIMEOUT),
+                         ["2025-12-11T10:00:00+0000", "2025-12-11T08:00:00+0000"],
+                         span=("2025-12-11T10:00:00+0000", "2025-12-11T08:00:00+0000"))
+    cand = _with_entries(analyse(TIMEOUT), ["2025-12-11T09:00:00+0000", "2025-12-11T09:30:00+0000"])
+    assert "candidate_looks_older" not in [w["code"] for w in compare_results(base, cand, now=NOW)["warnings"]]
+    swapped = compare_results(cand, _with_entries(analyse(TIMEOUT), ["2025-12-11T07:00:00+0000"]), now=NOW)
+    assert "candidate_looks_older" in [w["code"] for w in swapped["warnings"]]
+
+
+def test_different_lines_with_the_same_totals_are_not_called_identical():
+    a = "[    1.000000] Bluetooth: Core ver 2.22\n"
+    b = "[    1.000000] Bluetooth: Core ver 2.23\n"
+    assert "identical_logs" not in [w["code"] for w in compare(a, b)["warnings"]]
+    assert "identical_logs" in [w["code"] for w in compare(a, a)["warnings"]]
 
 
 def test_uptime_time_spans_never_trigger_the_order_warning():
@@ -312,6 +348,31 @@ def test_markdown_escapes_titles_and_advice_from_a_custom_rules_file():
     assert row.replace("\\|", "").count("|") == 7  # six cells, no stray separators
 
 
+def test_markdown_rule_text_cannot_become_a_link_or_image():
+    finding = {
+        "rule": "custom", "title": "[click](http://evil.example) ![x](http://evil.example/p.png)",
+        "category": "x", "severity": "ERROR", "advice": "[more](http://evil.example)", "count": 1,
+        "first_seen": None, "last_seen": None,
+    }
+    plain = {"findings": [], "total_entries": 1, "severity_counts": {}}
+    bad = {"findings": [finding], "total_entries": 1, "severity_counts": {"ERROR": 1}}
+    md = render_markdown(compare_results(plain, bad, now=NOW))
+    assert "[click]" not in md.replace("\\[click\\]", "") and "![" not in md.replace("!\\[", "")
+
+
+def test_a_custom_info_rule_is_listed_and_never_fails():
+    finding = {
+        "rule": "custom_info", "title": "Just so you know", "category": "misc", "severity": "INFO",
+        "advice": "", "count": 3, "first_seen": None, "last_seen": None,
+    }
+    plain = {"findings": [], "total_entries": 4, "severity_counts": {}}
+    noted = {"findings": [finding], "total_entries": 4, "severity_counts": {}}
+    c = compare_results(plain, noted, now=NOW)
+    assert by_rule(c)["custom_info"]["severity"] == "INFO"
+    assert c["verdict"]["status"] == "pass"
+    assert "Just so you know" in render_markdown(c)
+
+
 def test_markdown_without_problems_says_so():
     md = render_markdown(compare_results(analyse(INFO), analyse(INFO), now=NOW))
     assert "Neither log contains a problem" in md and "No area has a known problem." in md
@@ -354,3 +415,52 @@ def test_cli_errors_have_no_traceback(tmp_path, capsys):
     assert "Traceback" not in capsys.readouterr().err
     assert run_cli(good, good, "-o", tmp_path / "no" / "dir" / "x.md") == 2
     assert "cannot write" in capsys.readouterr().err
+
+
+def test_cli_never_overwrites_an_input_log(tmp_path, capsys):
+    old = tmp_path / "old.log"
+    new = tmp_path / "new.log"
+    old.write_bytes((SAMPLES / "compare_baseline.log").read_bytes())
+    new.write_bytes((SAMPLES / "compare_candidate.log").read_bytes())
+    before = old.read_bytes()
+    link = tmp_path / "report.md"
+    link.symlink_to(old)
+    for target in (old, new, tmp_path / "." / "old.log", link):
+        assert run_cli(old, new, "-o", target) == 2
+        assert "one of the input logs" in capsys.readouterr().err
+    assert old.read_bytes() == before
+
+
+def test_cli_refuses_an_oversized_input_after_reading_only_a_little(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("BTLA_MAX_UPLOAD_BYTES", "1024")
+    big = tmp_path / "big.log"
+    big.write_bytes(TIMEOUT.encode() * 1000)
+    reads = []
+    real = compare_cli._read_limited
+    monkeypatch.setattr(compare_cli, "_read_limited",
+                        lambda path, limit: reads.append(limit) or real(path, limit))
+    assert run_cli(big, SAMPLES / "compare_baseline.log") == 2
+    assert "error:" in capsys.readouterr().err
+    assert reads == [1024]
+
+
+def test_cli_keeps_the_old_report_when_writing_fails(tmp_path, monkeypatch, capsys):
+    target = tmp_path / "report.md"
+    target.write_text("previous report", encoding="utf-8")
+
+    def broken(source, destination):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(compare_cli.os, "replace", broken)
+    old, new = SAMPLES / "compare_baseline.log", SAMPLES / "compare_candidate.log"
+    assert run_cli(old, new, "--format", "markdown", "-o", target) == 2
+    assert target.read_text(encoding="utf-8") == "previous report"
+    assert [f.name for f in tmp_path.iterdir()] == ["report.md"]  # no stray temporary file
+    assert "cannot write" in capsys.readouterr().err
+
+
+def test_read_limited_reads_one_byte_more_than_the_limit_and_no_more(tmp_path):
+    path = tmp_path / "x.log"
+    path.write_bytes(b"a" * 5000)
+    assert len(compare_cli._read_limited(str(path), 100)) == 101
+    assert len(compare_cli._read_limited(str(path), 10_000)) == 5000
