@@ -6,7 +6,9 @@ document and this module disagree. The FastAPI layer only *uses* them.
 
 import re
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlencode
 
+from src.compare import comparison_filename
 from src.config import Settings
 from src.service import (
     CODE_EMPTY_FILE,
@@ -76,6 +78,10 @@ MESSAGE_MISSING_FILE = (
 MESSAGE_INVALID_REQUEST = "The request could not be understood."
 MESSAGE_NOT_FOUND = "No analysis with this ID exists. It may have expired."
 MESSAGE_ROUTE_NOT_FOUND = "No such endpoint."
+MESSAGE_COMPARE_MISSING = "The '{field}' parameter is required: give the ID of an analysis."
+MESSAGE_COMPARE_INVALID_ID = "The '{field}' parameter must be an analysis ID (32 lowercase hex characters)."
+MESSAGE_COMPARE_SAME = "Choose two different analyses: the baseline and the candidate are the same."
+MESSAGE_COMPARE_NOT_FOUND = "No analysis with the ID in '{field}' exists. It may have expired."
 MESSAGE_INVALID_REDACT = "The 'redact' field must be 'true' or 'false'."
 MESSAGE_METHOD_NOT_ALLOWED = "This endpoint does not support that HTTP method."
 MESSAGE_INTERNAL_ERROR = "An unexpected error occurred. The analysis was not completed."
@@ -114,6 +120,8 @@ PUBLIC_PATHS = frozenset({
 })
 RESULT_PATH = "/api/results/{analysis_id}"
 REPORT_PATH = "/api/results/{analysis_id}/report"
+COMPARE_PATH = "/api/compare"
+COMPARE_REPORT_PATH = "/api/compare/report"
 
 # Extra bytes allowed on top of the file limit for multipart framing
 # (boundaries, part headers); the limit applies to the whole request body.
@@ -214,6 +222,23 @@ def parse_redact(value: Optional[str]) -> bool:
 def error_body(code: str, message: str, details: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Build the JSON error envelope. ``details`` is always present."""
     return {"error": {"code": code, "message": message, "details": details or {}}}
+
+
+def compare_report_link(
+    baseline_id: str, candidate_id: str, baseline_label: str, candidate_label: str
+) -> Dict[str, Any]:
+    """The ``report`` block of a comparison: how to download the same comparison as Markdown."""
+    query = urlencode({
+        "baseline": baseline_id,
+        "candidate": candidate_id,
+        "baseline_label": baseline_label,
+        "candidate_label": candidate_label,
+    })
+    return {
+        "available": True,
+        "filename": comparison_filename(baseline_id, candidate_id),
+        "url": f"{COMPARE_REPORT_PATH}?{query}",
+    }
 
 
 def health_body(settings: Settings, rule_count: int) -> Dict[str, Any]:

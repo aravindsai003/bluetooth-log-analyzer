@@ -1,0 +1,18 @@
+[    3.398842] Bluetooth: Core ver 2.22
+[    3.398860] NET: Registered PF_BLUETOOTH protocol family
+[    3.398862] Bluetooth: HCI device and connection manager initialized
+[    3.398871] Bluetooth: HCI socket layer initialized
+[    3.990231] Bluetooth: hci0: Bootloader revision 0.4 build 0 week 30 2018
+[    4.100412] Bluetooth: hci0: Firmware loaded
+[    7.310987] Bluetooth: hci0: command 0x0c03 tx timeout
+[    8.510114] Bluetooth: hci0: command 0x0c03 tx timeout
+[    9.730402] Bluetooth: hci0: command 0x0c03 tx timeout
+[   11.902211] Bluetooth: hci0: command 0x0c03 tx timeout
+[   13.100875] Bluetooth: hci0: command 0x0c03 tx timeout
+[   13.101333] Bluetooth: hci0: Opcode 0x0c03 failed: -110
+[   15.640021] Bluetooth: hci0: Controller reset complete
+[   16.770456] bluetoothd[812]: Pairing failed with device AA:BB:CC:11:22:33
+[   17.205310] bluetoothd[812]: Retrying pairing with device AA:BB:CC:11:22:33
+[   19.554901] bluetoothd[812]: Connection refused (111) for AA:BB:CC:11:22:33
+[   20.002210] Bluetooth: hci0: unable to read supported features, error -5
+[   30.000003] Bluetooth: MGMT ver 1.22
