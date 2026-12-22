@@ -294,6 +294,24 @@ def test_markdown_cannot_be_broken_by_labels_or_messages():
     assert "\n# heading" not in md
 
 
+def test_markdown_escapes_titles_and_advice_from_a_custom_rules_file():
+    """Rule text comes from a rules file the operator controls; it must not break the tables."""
+    finding = {
+        "rule": "custom", "title": "Odd | <b>title</b> *x*", "category": "a|b", "severity": "ERROR",
+        "advice": "Try | this <i>first</i>", "count": 2,
+        "first_seen": {"timestamp": "1", "source": None, "message": "line | with `tick`"},
+        "last_seen": {"timestamp": "2", "source": None, "message": "line"},
+    }
+    plain = {"findings": [], "total_entries": 5, "severity_counts": {"ERROR": 0}}
+    bad = {"findings": [finding], "total_entries": 5, "severity_counts": {"ERROR": 2}}
+    md = render_markdown(compare_results(plain, bad, now=NOW))
+
+    assert "<b>" not in md and "<i>" not in md
+    assert "Odd \\| &lt;b&gt;title&lt;/b&gt; \\*x\\*" in md
+    row = next(line for line in md.splitlines() if line.startswith("| NEW |"))
+    assert row.replace("\\|", "").count("|") == 7  # six cells, no stray separators
+
+
 def test_markdown_without_problems_says_so():
     md = render_markdown(compare_results(analyse(INFO), analyse(INFO), now=NOW))
     assert "Neither log contains a problem" in md and "No area has a known problem." in md
