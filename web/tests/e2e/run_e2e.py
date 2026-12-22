@@ -2039,6 +2039,31 @@ def run_live_cross_session(browser, tmp):
         body = px.locator("body").inner_text()
         check(S, "D. Results: a 401 while the analysis loads gives the sign-in page, with no results, stored analysis id, canary or misleading error", px.evaluate("location.hash") == "#/login" and "Your sign-in ended" in body
               and not ever_seen() and last_id() is None and px.locator("table").count() == 0 and "could not" not in body.lower() and "Backend returned" not in body, f"hash={px.evaluate('location.hash')} watched={ever_seen()} last={last_id()} tables={px.locator('table').count()} main={px.locator('main').inner_text()[:200]!r}")
+        # ---- G. Compare: one person's two logs and result never reach the next person in the same tab ------------------
+        compare_logs = (SAMPLES / "compare_baseline.log", SAMPLES / "compare_candidate.log")
+        if all(f.is_file() for f in compare_logs) and call("GET", "/api/compare", api_login("alice-x@example.test"))[0] not in (404, 405):
+            sign_in("alice-x@example.test")
+            px.evaluate("location.hash = '#/compare'")
+            px.wait_for_selector("#compare-view")
+            px.set_input_files("#cmp-baseline-file", str(compare_logs[0]))
+            px.set_input_files("#cmp-candidate-file", str(compare_logs[1]))
+            px.fill("#cmp-baseline-label", "ALICE-SECRET-LABEL")
+            px.click("#cmp-run")
+            px.wait_for_selector("#cmp-verdict")
+            alice_token = api_login("alice-x@example.test")
+            mine = {i["source"]: i["analysis_id"] for i in json.loads(call("GET", "/api/results?limit=50&offset=0", alice_token)[1])["items"]}
+            sign_out()
+            sign_in("bob-x@example.test")
+            px.evaluate("location.hash = '#/compare'")
+            px.wait_for_selector("#compare-view")
+            page_text = px.locator("body").inner_text()
+            check(S, "G. Compare: the next person sees an empty Compare page (no result, no chosen files, no uploaded marks, no typed label)", px.locator("#cmp-verdict").count() == 0
+                  and px.locator("#cmp-baseline-info, #cmp-candidate-info, #cmp-baseline-uploaded").count() == 0 and px.input_value("#cmp-baseline-label") == "" and "ALICE-SECRET-LABEL" not in page_text and "compare_baseline.log" not in page_text, page_text[:160])
+            bob_token = api_login("bob-x@example.test")
+            status_b, body_b = call("GET", f"/api/compare?baseline={mine['compare_baseline.log']}&candidate={mine['compare_candidate.log']}", bob_token)
+            check(S, "G. Compare: the backend answers another person's two analyses exactly like missing ones (404 not_found, field baseline)", status_b == 404 and json.loads(body_b)["error"]["code"] == "not_found" and json.loads(body_b)["error"]["details"].get("field") == "baseline", f"{status_b} {body_b[:120]}")
+        else:
+            skipped.append(f"{S}: G. Compare cross-user test not run (the sample logs or GET /api/compare are missing)")
         check(S, "no script errors in the page during the cross-session tests", not errors, str(errors[:2]))
         cx.close()
     finally:
