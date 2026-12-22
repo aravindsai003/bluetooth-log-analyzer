@@ -7,6 +7,7 @@
 import { getConfig, TIMEOUTS_MS } from './config.js';
 import { endSession, sessionGeneration, tokenFor } from './session.js';
 import { messageText, safeDownloadName } from './safe.js';
+import { compareQuery, isCompareReportUrl, validateComparison } from './compare-model.js';
 
 export class ApiError extends Error {
   /**
@@ -475,6 +476,58 @@ export async function getReport(analysisId, { reportUrl = null, fallbackFilename
   }
   if (!text || !text.trim()) throw new ApiError('invalid_response', 'The report is empty.');
   return { origin: mode, text, filename: filename || safeDownloadName(fallbackFilename) };
+}
+
+// ---- Comparing two builds (contract section 3.8) ------------------------------------------------------------
+
+/**
+ * GET /api/compare?baseline=..&candidate=..[&baseline_label=..&candidate_label=..]
+ * Mock mode returns the recorded example (docs/examples/compare-response.json) whatever the ids are.
+ * @returns {{origin: 'live'|'mock', view: object}}  view is the normalised comparison (see compare-model.js)
+ */
+export async function compareBuilds({ baseline, candidate, baselineLabel = null, candidateLabel = null }) {
+  const { mode } = getConfig();
+  let raw;
+  if (mode === 'mock') {
+    await sleep(300);
+    raw = await fetchMockFile('compare-response.json', 'json');
+  } else {
+    for (const id of [baseline, candidate]) {
+      if (!ANALYSIS_ID_RE.test(String(id))) throw new ApiError('bad_request', 'An analysis id is missing, so the comparison cannot be asked for.');
+    }
+    ({ data: raw } = await request(`/api/compare?${compareQuery({ baseline, candidate, baselineLabel, candidateLabel })}`, { timeoutMs: TIMEOUTS_MS.results }));
+  }
+  const checkedView = validateComparison(raw);
+  if (!checkedView.ok) {
+    throw new ApiError('invalid_response', 'The backend answered with a comparison this page does not understand.', { detail: checkedView.problems.slice(0, 3).join('; ') });
+  }
+  return { origin: mode === 'mock' ? 'mock' : 'live', view: checkedView.view };
+}
+
+/**
+ * The Markdown download of a comparison (the same query as the comparison). `report` is view.report.
+ * Only our own /api/compare/report address is followed; when report.url is anything else it is rebuilt from the ids.
+ * @returns {{text: string, filename: string|null}}
+ */
+export async function getCompareReport(view, { labels = {} } = {}) {
+  const { mode } = getConfig();
+  let text;
+  let filename;
+  if (mode === 'mock') {
+    await sleep(150);
+    text = await fetchMockFile('compare-report.md', 'text');
+    filename = safeDownloadName(view.report.filename);
+  } else {
+    const url = isCompareReportUrl(view.report.url)
+      ? view.report.url
+      : `/api/compare/report?${compareQuery({ baseline: view.baseline.analysisId, candidate: view.candidate.analysisId, baselineLabel: labels.baseline, candidateLabel: labels.candidate })}`;
+    if (!isCompareReportUrl(url)) throw new ApiError('invalid_response', 'The comparison did not name two analyses, so its report cannot be fetched.');
+    const res = await request(url, { expect: 'text', timeoutMs: TIMEOUTS_MS.report });
+    text = res.text;
+    filename = filenameFromDisposition(res.headers.get('content-disposition')) || safeDownloadName(view.report.filename);
+  }
+  if (!text || !text.trim()) throw new ApiError('invalid_response', 'The comparison report is empty.');
+  return { text, filename };
 }
 
 // ---- Accounts and administration (contract section 3.7) -------------------------------------------------
