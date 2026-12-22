@@ -1,0 +1,357 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-11T05:30:00Z",
+  "baseline": {
+    "analysis_id": "c0ffee01c0ffee01c0ffee01c0ffee01",
+    "label": "Build 41",
+    "source": "compare_baseline.log",
+    "generated_at": "2026-12-11T03:30:00Z",
+    "total_entries": 14,
+    "severity_counts": {
+      "ERROR": 5,
+      "WARNING": 0,
+      "INFO": 9
+    },
+    "finding_count": 5,
+    "time_span": {
+      "first": "3.401201",
+      "last": "30.000003"
+    },
+    "redacted": true
+  },
+  "candidate": {
+    "analysis_id": "c0ffee02c0ffee02c0ffee02c0ffee02",
+    "label": "Build 42",
+    "source": "compare_candidate.log",
+    "generated_at": "2026-12-11T04:30:00Z",
+    "total_entries": 18,
+    "severity_counts": {
+      "ERROR": 9,
+      "WARNING": 1,
+      "INFO": 8
+    },
+    "finding_count": 5,
+    "time_span": {
+      "first": "3.398842",
+      "last": "30.000003"
+    },
+    "redacted": true
+  },
+  "verdict": {
+    "status": "fail",
+    "outcome": "mixed",
+    "reasons": [
+      "New error-level problem: Connection refused or failed (1x)",
+      "Error-level problem got worse: HCI command timeout (from 2x to 5x)"
+    ]
+  },
+  "summary": {
+    "new": 2,
+    "fixed": 2,
+    "still_present": 3,
+    "worse": 1,
+    "better": 1,
+    "same": 1
+  },
+  "problems": [
+    {
+      "rule": "connection_refused",
+      "title": "Connection refused or failed",
+      "category": "connection",
+      "severity": "ERROR",
+      "advice": "The remote device rejected or dropped the connection. Check it is powered, in range, not connected elsewhere, and still paired.",
+      "status": "new",
+      "trend": null,
+      "delta": 1,
+      "baseline": null,
+      "candidate": {
+        "count": 1,
+        "per_1000": 55.56,
+        "first_seen": {
+          "timestamp": "19.554901",
+          "source": null,
+          "message": "bluetoothd[812]: Connection refused (111) for <MAC>"
+        },
+        "last_seen": {
+          "timestamp": "19.554901",
+          "source": null,
+          "message": "bluetoothd[812]: Connection refused (111) for <MAC>"
+        }
+      }
+    },
+    {
+      "rule": "pairing_problem",
+      "title": "Pairing problem",
+      "category": "pairing",
+      "severity": "WARNING",
+      "advice": "Pairing did not complete. Remove the device from both sides ('bluetoothctl remove <MAC>') and pair again.",
+      "status": "new",
+      "trend": null,
+      "delta": 2,
+      "baseline": null,
+      "candidate": {
+        "count": 2,
+        "per_1000": 111.11,
+        "first_seen": {
+          "timestamp": "16.770456",
+          "source": null,
+          "message": "bluetoothd[812]: Pairing failed with device <MAC>"
+        },
+        "last_seen": {
+          "timestamp": "17.205310",
+          "source": null,
+          "message": "bluetoothd[812]: Retrying pairing with device <MAC>"
+        }
+      }
+    },
+    {
+      "rule": "hci_command_timeout",
+      "title": "HCI command timeout",
+      "category": "hci",
+      "severity": "ERROR",
+      "advice": "The controller stopped answering HCI commands. Check the adapter firmware and USB power management (try a different port, 'usbcore.autosuspend=-1'), then reload the driver.",
+      "status": "still_present",
+      "trend": "worse",
+      "delta": 3,
+      "baseline": {
+        "count": 2,
+        "per_1000": 142.86,
+        "first_seen": {
+          "timestamp": "9.730114",
+          "source": "Bluetooth",
+          "message": "hci0: command 0x0c03 tx timeout"
+        },
+        "last_seen": {
+          "timestamp": "18.903366",
+          "source": "Bluetooth",
+          "message": "hci0: command 0x0c03 tx timeout"
+        }
+      },
+      "candidate": {
+        "count": 5,
+        "per_1000": 277.78,
+        "first_seen": {
+          "timestamp": "7.310987",
+          "source": "Bluetooth",
+          "message": "hci0: command 0x0c03 tx timeout"
+        },
+        "last_seen": {
+          "timestamp": "13.100875",
+          "source": "Bluetooth",
+          "message": "hci0: command 0x0c03 tx timeout"
+        }
+      }
+    },
+    {
+      "rule": "controller_reset",
+      "title": "Controller reset or hardware error",
+      "category": "controller",
+      "severity": "WARNING",
+      "advice": "The controller was reset or reported a hardware error. This is often recovery from an earlier failure: look at the entries just before it.",
+      "status": "still_present",
+      "trend": "same",
+      "delta": 0,
+      "baseline": {
+        "count": 1,
+        "per_1000": 71.43,
+        "first_seen": {
+          "timestamp": "21.114520",
+          "source": "Bluetooth",
+          "message": "hci0: Controller reset complete"
+        },
+        "last_seen": {
+          "timestamp": "21.114520",
+          "source": "Bluetooth",
+          "message": "hci0: Controller reset complete"
+        }
+      },
+      "candidate": {
+        "count": 1,
+        "per_1000": 55.56,
+        "first_seen": {
+          "timestamp": "15.640021",
+          "source": "Bluetooth",
+          "message": "hci0: Controller reset complete"
+        },
+        "last_seen": {
+          "timestamp": "15.640021",
+          "source": "Bluetooth",
+          "message": "hci0: Controller reset complete"
+        }
+      }
+    },
+    {
+      "rule": "hci_opcode_failed",
+      "title": "HCI opcode failed",
+      "category": "hci",
+      "severity": "ERROR",
+      "advice": "A specific HCI command was rejected or timed out (-110 means timeout). Note the opcode and compare it with the Bluetooth specification and the vendor firmware notes.",
+      "status": "still_present",
+      "trend": "better",
+      "delta": -1,
+      "baseline": {
+        "count": 2,
+        "per_1000": 142.86,
+        "first_seen": {
+          "timestamp": "9.730490",
+          "source": "Bluetooth",
+          "message": "hci0: Opcode 0x0c03 failed: -110"
+        },
+        "last_seen": {
+          "timestamp": "18.903701",
+          "source": "Bluetooth",
+          "message": "hci0: Opcode 0x0c03 failed: -110"
+        }
+      },
+      "candidate": {
+        "count": 1,
+        "per_1000": 55.56,
+        "first_seen": {
+          "timestamp": "13.101333",
+          "source": "Bluetooth",
+          "message": "hci0: Opcode 0x0c03 failed: -110"
+        },
+        "last_seen": {
+          "timestamp": "13.101333",
+          "source": "Bluetooth",
+          "message": "hci0: Opcode 0x0c03 failed: -110"
+        }
+      }
+    },
+    {
+      "rule": "firmware_load_failure",
+      "title": "Firmware load failure",
+      "category": "firmware",
+      "severity": "ERROR",
+      "advice": "The kernel could not load adapter firmware. Install or update 'linux-firmware' and check the file named in the message exists under /lib/firmware.",
+      "status": "fixed",
+      "trend": null,
+      "delta": -1,
+      "baseline": {
+        "count": 1,
+        "per_1000": 71.43,
+        "first_seen": {
+          "timestamp": "4.118850",
+          "source": "Bluetooth",
+          "message": "hci0: Direct firmware load for intel/ibt-19-0-4.sfi failed with error -2"
+        },
+        "last_seen": {
+          "timestamp": "4.118850",
+          "source": "Bluetooth",
+          "message": "hci0: Direct firmware load for intel/ibt-19-0-4.sfi failed with error -2"
+        }
+      },
+      "candidate": null
+    },
+    {
+      "rule": "acl_unknown_handle",
+      "title": "Data for an unknown connection",
+      "category": "connection",
+      "severity": "WARNING",
+      "advice": "Data arrived for a connection the kernel no longer knows, usually right after a disconnect. One or two are harmless; many suggest an unstable link or controller.",
+      "status": "fixed",
+      "trend": null,
+      "delta": -2,
+      "baseline": {
+        "count": 2,
+        "per_1000": 142.86,
+        "first_seen": {
+          "timestamp": "14.221007",
+          "source": "Bluetooth",
+          "message": "hci0: ACL packet for unknown connection handle 12"
+        },
+        "last_seen": {
+          "timestamp": "24.500012",
+          "source": "Bluetooth",
+          "message": "hci0: SCO packet for unknown connection handle 7"
+        }
+      },
+      "candidate": null
+    }
+  ],
+  "categories": [
+    {
+      "category": "pairing",
+      "new": 1,
+      "fixed": 0,
+      "still_present": 0,
+      "baseline_count": 0,
+      "candidate_count": 2,
+      "outcome": "regressed"
+    },
+    {
+      "category": "connection",
+      "new": 1,
+      "fixed": 1,
+      "still_present": 0,
+      "baseline_count": 2,
+      "candidate_count": 1,
+      "outcome": "mixed"
+    },
+    {
+      "category": "hci",
+      "new": 0,
+      "fixed": 0,
+      "still_present": 2,
+      "baseline_count": 4,
+      "candidate_count": 6,
+      "outcome": "mixed"
+    },
+    {
+      "category": "controller",
+      "new": 0,
+      "fixed": 0,
+      "still_present": 1,
+      "baseline_count": 1,
+      "candidate_count": 1,
+      "outcome": "unchanged"
+    },
+    {
+      "category": "firmware",
+      "new": 0,
+      "fixed": 1,
+      "still_present": 0,
+      "baseline_count": 1,
+      "candidate_count": 0,
+      "outcome": "improved"
+    }
+  ],
+  "severity_counts": {
+    "ERROR": {
+      "baseline": 5,
+      "candidate": 9,
+      "delta": 4
+    },
+    "WARNING": {
+      "baseline": 0,
+      "candidate": 1,
+      "delta": 1
+    },
+    "INFO": {
+      "baseline": 9,
+      "candidate": 8,
+      "delta": -1
+    }
+  },
+  "log_size": {
+    "baseline_entries": 14,
+    "candidate_entries": 18,
+    "ratio": 1.29,
+    "comparable": true
+  },
+  "unmatched_errors": {
+    "baseline": 0,
+    "candidate": 1
+  },
+  "warnings": [
+    {
+      "code": "more_unmatched_errors",
+      "message": "The candidate has more error lines that no known rule matches (0 before, 1 now). Read them in the candidate's log entries: they may be a new problem this tool does not detect yet."
+    }
+  ],
+  "report": {
+    "available": true,
+    "filename": "bluetooth-compare-c0ffee01-c0ffee02.md",
+    "url": "/api/compare/report?baseline=c0ffee01c0ffee01c0ffee01c0ffee01&candidate=c0ffee02c0ffee02c0ffee02c0ffee02&baseline_label=Build+41&candidate_label=Build+42"
+  }
+}
