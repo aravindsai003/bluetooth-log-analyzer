@@ -21,7 +21,7 @@ engineering: Python, Linux, Git, testing and automation.
   syslog-style lines; unrecognised lines are kept, never silently dropped.
 - Severity (ERROR / WARNING / INFO) comes from the **real log priority** when the log has one
   (`journalctl -o json`, `dmesg -x`, `dmesg -r`), with a keyword fallback for plain text logs.
-- 20 built-in failure rules, with wording checked against the Linux kernel and BlueZ
+- 23 built-in failure rules, with wording checked against the Linux kernel and BlueZ
   source: HCI command and link timeouts, failed opcodes, firmware load failures and
   timeouts, refused connections and failed profile connections, pairing problems,
   adapter mode failures, rfkill blocks, missing adapter, controller resets and
@@ -228,9 +228,9 @@ For the best results when saving logs yourself, use those same options.
 |---|---|
 | `hci_command_timeout` | `command 0x.... tx timeout` (also without the opcode) |
 | `hci_opcode_failed` | `Opcode 0x.... failed` |
-| `firmware_load_failure` | firmware could not be loaded, or timed out (`Firmware loading timeout`, `Device boot timeout`, `FW Download Timeout`) |
+| `firmware_load_failure` | firmware could not be loaded, or timed out (`Firmware loading timeout`, `Device boot timeout`, `FW Download Timeout`), a corrupted or wrong-size patch file, a missing Qualcomm rampatch or NVM file |
 | `connection_refused` | refused / failed connections |
-| `pairing_problem` | pairing retries, timeouts, authentication failures, timeouts and rejections (BlueZ `Authentication Failed` / `Timeout` / `Rejected`) |
+| `pairing_problem` | pairing retries, timeouts, authentication failures, timeouts and rejections (BlueZ `Authentication Failed` / `Timeout` / `Rejected`), and LE pairing (SMP) errors such as `failed to fall back to legacy SMP` |
 | `set_mode_failed` | `Failed to set mode` |
 | `rfkill_blocked` | adapter soft/hard blocked |
 | `no_adapter` | no controller available |
@@ -239,13 +239,16 @@ For the best results when saving logs yourself, use those same options.
 | `hci_frame_reassembly_failed` | `Frame reassembly failed (-84)`: corrupted HCI transport data |
 | `hci_link_tx_timeout` | `link tx timeout`, `killing stalled connection` |
 | `hci_unexpected_event` | `unexpected event for opcode 0x....` |
-| `usb_transport_error` | `urb ... failed to resubmit`: the adapter's USB link failed |
+| `usb_transport_error` | `urb ... failed to resubmit` or `submission failed`, `usb_autopm_get_interface` / `set USB alt` / `set interface` failures: the adapter's USB link failed |
 | `acl_unknown_handle` | ACL / SCO / ISO data for an unknown connection handle |
 | `profile_connect_failed` | BlueZ `<profile> profile connect failed for <MAC>: <reason>` |
 | `l2cap_data_error` | L2CAP data dropped, no credits, oversized packets |
 | `controller_reset_failed` | a controller reset that failed or timed out (error) |
 | `vendor_command_failed` | vendor commands that failed or timed out (MediaTek `wmt`, Intel `d0 move`, ...) |
 | `page_timeout` | BlueZ `Page Timeout` (`ConnectionAttemptFailed`): the remote device never answered the connection attempt |
+| `vendor_setup_failed` | a setup command of an Intel, Broadcom (`BCM:`), CSR, Marvell or Qualcomm adapter driver failed (reset and firmware-file lines are left to their own rules) |
+| `hci_malformed_data` | `Malformed ... Event`, `unexpected cc ... length`, `corrupted ACL/SCO packet`: HCI data the kernel could not parse (warning) |
+| `scan_or_advertising_failed` | the kernel could not change scanning or advertising (`failed to disable LE scan`, `Unable to add to allow list`, `start background scanning failed`, ...) (warning) |
 
 The message wording was checked against the kernel's `net/bluetooth` and
 `drivers/bluetooth` and BlueZ source. The tests build their sample lines from the real

@@ -84,7 +84,7 @@ No parameters. Returns `200`:
 {
   "status": "ok",
   "version": "1.0",
-  "rule_count": 20,
+  "rule_count": 23,
   "limits": {
     "max_upload_bytes": 5242880,
     "max_line_length": 4096,
@@ -1344,6 +1344,9 @@ with a rules file, so treat `rule` and `category` as open sets of strings.
 | `controller_reset_failed` | `controller` | ERROR | Controller reset failed |
 | `vendor_command_failed` | `controller` | ERROR | Vendor control command failed or timed out |
 | `page_timeout` | `connection` | ERROR | Remote device did not answer (page timeout) |
+| `vendor_setup_failed` | `controller` | ERROR | Adapter setup command failed (vendor driver) |
+| `hci_malformed_data` | `hci` | WARNING | Malformed or corrupted HCI data |
+| `scan_or_advertising_failed` | `adapter` | WARNING | Scanning or advertising failed |
 
 ## 5. Errors
 
@@ -1811,6 +1814,7 @@ Optional settings (environment variables):
 | 1.0 | 2026-12-18 | Compatible, accounts only: sign-in, registration and password-reset calls are rate limited per client address (section 3.7). New error code `rate_limited` (429, with `Retry-After`); new settings `BTLA_RATE_LIMIT_ATTEMPTS` and `BTLA_RATE_LIMIT_WINDOW_SECONDS`. `GET /api/auth/config` and `/api/health` are unchanged |
 | 1.0 | 2026-12-19 | Compatible, no response changes: password-reset emails can now be delivered through an SMTP server configured with the new `BTLA_SMTP_*` settings (section 3.7, section 9). Without `BTLA_SMTP_HOST` nothing changes (`501 email_not_configured`). |
 | 1.0 | 2026-12-23 | Compatible, no endpoint or field changed: one new built-in detection rule `page_timeout` (`rule_count` in health is now 20), and the `pairing_problem` rule also matches BlueZ's authentication timeout, rejection and `AuthenticationFailed` wording, so some existing logs report one more finding. Clients must already ignore unknown `rule` names. |
+| 1.0 | 2026-12-23 | Compatible, no endpoint or field changed: three more built-in detection rules (`vendor_setup_failed`, `hci_malformed_data`, `scan_or_advertising_failed`; `rule_count` in health is now 23), and the `firmware_load_failure`, `usb_transport_error`, `pairing_problem` and `vendor_command_failed` rules match more kernel wording, so some existing logs report more findings. Clients must already ignore unknown `rule` names. |
 
 ## 11. Open items to confirm
 
