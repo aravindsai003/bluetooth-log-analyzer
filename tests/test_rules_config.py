@@ -64,6 +64,9 @@ def test_default_categories():
         "controller_reset_failed": "controller",
         "vendor_command_failed": "controller",
         "page_timeout": "connection",
+        "vendor_setup_failed": "controller",
+        "hci_malformed_data": "hci",
+        "scan_or_advertising_failed": "adapter",
     }
 
 
