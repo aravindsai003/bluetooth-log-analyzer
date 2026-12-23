@@ -304,6 +304,7 @@ def test_new_rules_are_appended_so_existing_finding_order_is_unchanged():
 
     assert names[names.index("vendor_command_failed") + 1:] == [
         "page_timeout", "vendor_setup_failed", "hci_malformed_data", "scan_or_advertising_failed",
+        "soc_setup_failed",
     ]
 
 
@@ -337,6 +338,36 @@ def test_vendor_setup_failures_are_detected(message):
     assert _names(findings) == ["vendor_setup_failed"]
     assert findings[0].rule.category == "controller"
     assert findings[0].rule.severity.value == "ERROR"
+
+
+@pytest.mark.parametrize("message", [
+    "Reading QCA version information failed (-110)",
+    "QCA Wrong packet received 3 5",
+    "QCA TLV with error stat 0x1 rtype 0x2",
+    "QCA preshutdown_cmd failed (-110)",
+    "changing Mediatek device address failed (-5)",
+    "Failed to power on data RAM (-110)",
+    "Failed to query CBMCU patch status (-110)",
+    "Failed to download CBMCU section 2 (-5)",
+    "Unexpected CBMCU patch status (0x3)",
+    "Failed to get device id (-5)",
+    "Unsupported hardware variant (0x7922)",
+])
+def test_qualcomm_and_mediatek_setup_failures_are_detected(message):
+    findings = detect_failures(_entries(_kernel(message)))
+
+    assert _names(findings) == ["soc_setup_failed"]
+    assert findings[0].rule.category == "controller"
+    assert findings[0].rule.severity.value == "ERROR"
+
+
+@pytest.mark.parametrize("message", [
+    "QCA Failed to request file: qca/rampatch_00130302.bin (-2)",  # firmware rule's job
+    "QCA setup on UART is completed", "QCA Product ID   :0x00000010",
+    "Mediatek firmware version: 1.2.3",
+])
+def test_soc_rule_ignores_healthy_lines_and_firmware_files(message):
+    assert "soc_setup_failed" not in _names(detect_failures(_entries(_kernel(message))))
 
 
 @pytest.mark.parametrize("message", [
@@ -403,6 +434,11 @@ def test_scan_and_advertising_failures_are_detected(message):
     ("failed to request NVM file: qca/nvm_usb_00130200.bin (-2)", "firmware_load_failure"),
     ("rampatch file version did not match with firmware", "firmware_load_failure"),
     ("BCM: Patch is corrupted", "firmware_load_failure"),
+    ("QCA Failed to request file: qca/rampatch_00130302.bin (-2)", "firmware_load_failure"),
+    ("Firmware too small: 12 bytes, need at least 16", "firmware_load_failure"),
+    ("Firmware declares no sections", "firmware_load_failure"),
+    ("Firmware section 3 out of bounds: offset=9, size=4, fw_size=8", "firmware_load_failure"),
+    ("CBMCU firmware has no Phase 1 section", "firmware_load_failure"),
     ("Invalid size of firmware file (1048577)", "firmware_load_failure"),
     ("Remote and local public keys are identical", "pairing_problem"),
     ("failed to fall back to legacy SMP", "pairing_problem"),
@@ -414,7 +450,7 @@ def test_extended_rules_detect_their_kernel_messages(message, rule):
 
 
 def test_new_rules_do_not_fire_on_the_existing_sample_logs():
-    new = {"vendor_setup_failed", "hci_malformed_data", "scan_or_advertising_failed"}
+    new = {"vendor_setup_failed", "hci_malformed_data", "scan_or_advertising_failed", "soc_setup_failed"}
     for name in ("dmesg_sample.log", "journal_sample.log"):
         findings = detect_failures(read_log_file(SAMPLE_DIR / name))
 

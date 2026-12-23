@@ -118,7 +118,10 @@ DEFAULT_RULES: Tuple[Rule, ...] = (
         r"|(?:failed|error).{0,200}firmware|device boot timeout"
         r"|\bfw\b.{0,100}(?:fail|timeout|timed out|error)|download poll status timeout"
         r"|patch is corrupted|invalid size of firmware file"
-        r"|failed to request (?:rampatch|nvm) file|rampatch file version did not match",
+        r"|failed to request (?:rampatch|nvm) file|rampatch file version did not match"
+        r"|failed to request file"
+        r"|firmware (?:too small|declares no sections|section count too large|truncated"
+        r"|section \d+ out of bounds)|cbmcu firmware has no phase",
         "The kernel could not load adapter firmware. Install or update "
         "'linux-firmware' and check the file named in the message exists "
         "under /lib/firmware.",
@@ -315,7 +318,7 @@ DEFAULT_RULES: Tuple[Rule, ...] = (
         "Adapter setup command failed (vendor driver)",
         # Not for firmware-file or reset lines: firmware_load_failure and
         # controller_reset_failed report those, so one line is never counted twice.
-        r"^(?!.{0,300}(?:firmware|reset)).{0,300}?(?:\bintel\b.{0,80}\bfailed\b"
+        r"^(?!.{0,300}(?:firmware|reset|request file)).{0,300}?(?:\bintel\b.{0,80}\bfailed\b"
         r"|failed to (?:send|load) intel\b"
         r"|(?:entering|exiting) manufacturer mode failed"
         r"|\bbcm\d*:.{0,60}\bfailed\b|\bbcm\d+ command failed"
@@ -362,6 +365,25 @@ DEFAULT_RULES: Tuple[Rule, ...] = (
         "reset or HCI timeout just before.",
         category="adapter",
         severity=Severity.WARNING,
+    ),
+    _rule(
+        "soc_setup_failed",
+        "Qualcomm or MediaTek adapter setup failed",
+        # Qualcomm (QCA) and MediaTek driver wording. Firmware-file lines are left
+        # to firmware_load_failure so one line is never counted twice.
+        r"^(?!.{0,300}(?:firmware|request file|change address)).{0,300}?(?:\bqca\b.{0,60}\b(?:failed|mismatch|wrong packet|error stat)"
+        r"|changing mediatek device address failed"
+        r"|failed to (?:power on data ram|(?:write|read) uhw reg|get (?:device id|fw \w+)"
+        r"|apply iso setting|register coredump|\w+ cbmcu)"
+        r"|cbmcu section query status error|unexpected cbmcu patch status"
+        r"|unsupported hardware variant)",
+        "A setup command that the driver sends to a Qualcomm (QCA) or MediaTek "
+        "adapter while bringing it up failed. The number in brackets is the "
+        "error code (-5 is an I/O error, -110 a timeout). The adapter may only "
+        "be partly initialised: check for a newer kernel and 'linux-firmware', "
+        "power-cycle it, and look at the lines just before for the first failure.",
+        category="controller",
+        severity=Severity.ERROR,
     ),
 )
 
