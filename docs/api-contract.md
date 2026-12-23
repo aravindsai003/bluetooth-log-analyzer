@@ -84,7 +84,7 @@ No parameters. Returns `200`:
 {
   "status": "ok",
   "version": "1.0",
-  "rule_count": 19,
+  "rule_count": 20,
   "limits": {
     "max_upload_bytes": 5242880,
     "max_line_length": 4096,
@@ -1343,6 +1343,7 @@ with a rules file, so treat `rule` and `category` as open sets of strings.
 | `l2cap_data_error` | `connection` | WARNING | L2CAP data dropped or rejected |
 | `controller_reset_failed` | `controller` | ERROR | Controller reset failed |
 | `vendor_command_failed` | `controller` | ERROR | Vendor control command failed or timed out |
+| `page_timeout` | `connection` | ERROR | Remote device did not answer (page timeout) |
 
 ## 5. Errors
 
@@ -1809,6 +1810,7 @@ Optional settings (environment variables):
 | 1.0 | 2026-12-17 | Compatible, **off by default** (`BTLA_AUTH_MODE=off` changes nothing for existing clients): optional accounts (section 3.7). New endpoints under `/api/auth/` and `/api/admin/` (`GET /api/auth/config` is always available); with `BTLA_AUTH_MODE=required` every other `/api/` endpoint needs `Authorization: Bearer <token>`, and analyses and history become per user. New error codes `unauthorized` (401), `invalid_credentials` (401), `conflict` (409), `invalid_token` (400) and `email_not_configured` (501); `403 forbidden` gains `details.reason` values `admin_required` and `registration_closed`; CORS now allows `PATCH` and the `Authorization` header; new settings `BTLA_AUTH_MODE`, `BTLA_REGISTRATION`, `BTLA_SESSION_TTL_SECONDS`, `BTLA_RESET_TTL_SECONDS`, `BTLA_LOGIN_MAX_FAILURES`, `BTLA_LOGIN_LOCKOUT_SECONDS`. The database schema moves to version 2 (forward-only) |
 | 1.0 | 2026-12-18 | Compatible, accounts only: sign-in, registration and password-reset calls are rate limited per client address (section 3.7). New error code `rate_limited` (429, with `Retry-After`); new settings `BTLA_RATE_LIMIT_ATTEMPTS` and `BTLA_RATE_LIMIT_WINDOW_SECONDS`. `GET /api/auth/config` and `/api/health` are unchanged |
 | 1.0 | 2026-12-19 | Compatible, no response changes: password-reset emails can now be delivered through an SMTP server configured with the new `BTLA_SMTP_*` settings (section 3.7, section 9). Without `BTLA_SMTP_HOST` nothing changes (`501 email_not_configured`). |
+| 1.0 | 2026-12-23 | Compatible, no endpoint or field changed: one new built-in detection rule `page_timeout` (`rule_count` in health is now 20), and the `pairing_problem` rule also matches BlueZ's authentication timeout, rejection and `AuthenticationFailed` wording, so some existing logs report one more finding. Clients must already ignore unknown `rule` names. |
 
 ## 11. Open items to confirm
 

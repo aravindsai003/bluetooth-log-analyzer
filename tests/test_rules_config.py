@@ -63,6 +63,7 @@ def test_default_categories():
         "l2cap_data_error": "connection",
         "controller_reset_failed": "controller",
         "vendor_command_failed": "controller",
+        "page_timeout": "connection",
     }
 
 

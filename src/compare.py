@@ -8,7 +8,7 @@ returns), so it needs nothing else: not the uploaded logs, not a web framework, 
 The API, the command line and the tests all call :func:`compare_results`.
 
 How a problem is matched: by the name of the detection rule (``hci_command_timeout``). Only
-problems the 19 built-in rules (or a custom rules file) know about are compared. Error lines that
+problems the built-in rules (or a custom rules file) know about are compared. Error lines that
 no rule matches are not compared line by line; they are only counted (``unmatched_errors``) so a
 tester can see when the newer build has more of them.
 
