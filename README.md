@@ -21,7 +21,7 @@ engineering: Python, Linux, Git, testing and automation.
   syslog-style lines; unrecognised lines are kept, never silently dropped.
 - Severity (ERROR / WARNING / INFO) comes from the **real log priority** when the log has one
   (`journalctl -o json`, `dmesg -x`, `dmesg -r`), with a keyword fallback for plain text logs.
-- 19 built-in failure rules, with wording checked against the Linux kernel and BlueZ
+- 20 built-in failure rules, with wording checked against the Linux kernel and BlueZ
   source: HCI command and link timeouts, failed opcodes, firmware load failures and
   timeouts, refused connections and failed profile connections, pairing problems,
   adapter mode failures, rfkill blocks, missing adapter, controller resets and
@@ -230,7 +230,7 @@ For the best results when saving logs yourself, use those same options.
 | `hci_opcode_failed` | `Opcode 0x.... failed` |
 | `firmware_load_failure` | firmware could not be loaded, or timed out (`Firmware loading timeout`, `Device boot timeout`, `FW Download Timeout`) |
 | `connection_refused` | refused / failed connections |
-| `pairing_problem` | pairing retries, timeouts, authentication failures |
+| `pairing_problem` | pairing retries, timeouts, authentication failures, timeouts and rejections (BlueZ `Authentication Failed` / `Timeout` / `Rejected`) |
 | `set_mode_failed` | `Failed to set mode` |
 | `rfkill_blocked` | adapter soft/hard blocked |
 | `no_adapter` | no controller available |
@@ -245,6 +245,7 @@ For the best results when saving logs yourself, use those same options.
 | `l2cap_data_error` | L2CAP data dropped, no credits, oversized packets |
 | `controller_reset_failed` | a controller reset that failed or timed out (error) |
 | `vendor_command_failed` | vendor commands that failed or timed out (MediaTek `wmt`, Intel `d0 move`, ...) |
+| `page_timeout` | BlueZ `Page Timeout` (`ConnectionAttemptFailed`): the remote device never answered the connection attempt |
 
 The message wording was checked against the kernel's `net/bluetooth` and
 `drivers/bluetooth` and BlueZ source. The tests build their sample lines from the real

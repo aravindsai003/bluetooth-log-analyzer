@@ -256,3 +256,49 @@ def test_new_rules_are_linear_time_on_hostile_input():
     detect_failures(_entries("[ 1.0] Bluetooth: " + nasty[:200_000]))
 
     assert time.perf_counter() - start < 2.0
+
+
+# --- BlueZ pairing and connection results (wording from bluez src/device.c) ---------
+#
+# device.c turns the controller's connect/pair status into these exact D-Bus errors and
+# messages, which end up in the journal of bluetoothd and of desktop applications.
+
+
+@pytest.mark.parametrize("line", [
+    "Dec 09 06:50:00 fedora gnome-shell[1]: GDBus.Error:org.bluez.Error.AuthenticationFailed: Authentication Failed",
+    "Dec 09 06:50:00 fedora bluetoothd[1]: Authentication Timeout",
+    "Dec 09 06:50:00 fedora bluetoothd[1]: Authentication Rejected",
+    "Dec 09 06:50:00 fedora bluetoothd[1]: src/device.c:device_bonding_failed() Failed requesting authentication",
+    "Dec 09 06:50:00 fedora bluetoothd[1]: org.bluez.Error.AuthenticationTimeout",
+])
+def test_pairing_problem_covers_the_bluez_authentication_results(line):
+    assert _names(detect_failures(_entries(line))) == ["pairing_problem"]
+
+
+def test_a_user_cancelled_pairing_is_not_reported_as_a_problem():
+    line = "Dec 09 06:50:00 fedora bluetoothd[1]: Authentication Canceled"
+
+    assert detect_failures(_entries(line)) == []
+
+
+@pytest.mark.parametrize("line", [
+    "Dec 09 06:51:00 fedora gnome-shell[1]: GDBus.Error:org.bluez.Error.ConnectionAttemptFailed: Page Timeout",
+    "Dec 09 06:51:00 fedora bluetoothd[1]: Page Timeout",
+])
+def test_page_timeout_is_detected_as_a_connection_error(line):
+    findings = detect_failures(_entries(line))
+
+    assert _names(findings) == ["page_timeout"]
+    assert findings[0].rule.category == "connection"
+    assert findings[0].rule.severity.value == "ERROR"
+
+
+def test_a_page_timeout_is_not_also_a_pairing_problem():
+    line = "Dec 09 06:51:00 fedora bluetoothd[1]: Page Timeout"
+
+    assert "pairing_problem" not in _names(detect_failures(_entries(line)))
+
+
+def test_the_new_rule_is_last_so_existing_finding_order_is_unchanged():
+    assert DEFAULT_RULES[-1].name == "page_timeout"
+    assert [r.name for r in DEFAULT_RULES][-2] == "vendor_command_failed"

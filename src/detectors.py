@@ -135,7 +135,8 @@ DEFAULT_RULES: Tuple[Rule, ...] = (
     _rule(
         "pairing_problem",
         "Pairing problem",
-        r"retrying pairing|pairing (?:failed|timed out)|authentication failed",
+        r"retrying pairing|pairing (?:failed|timed out)"
+        r"|authentication ?(?:failed|timeout|rejected)|failed requesting authentication",
         "Pairing did not complete. Remove the device from both sides "
         "('bluetoothctl remove <MAC>') and pair again.",
         category="pairing",
@@ -290,6 +291,17 @@ DEFAULT_RULES: Tuple[Rule, ...] = (
         "current, power-cycle the adapter, and review USB, SDIO or PCIe "
         "power management for the device.",
         category="controller",
+        severity=Severity.ERROR,
+    ),
+    _rule(
+        "page_timeout",
+        "Remote device did not answer (page timeout)",
+        r"page timeout|connectionattemptfailed",
+        "The adapter tried to connect and the other device never replied "
+        "(BlueZ reports this as 'Page Timeout'). The device is usually off, "
+        "out of range, asleep, or already connected to another host. Power "
+        "it on, bring it closer, disconnect it from other hosts and retry.",
+        category="connection",
         severity=Severity.ERROR,
     ),
 )
