@@ -53,7 +53,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         settings = Settings.from_env(default_db_path=DEFAULT_DB_PATH)
-        path = args.db or settings.db_path
+        path = args.db or settings.db_path or DEFAULT_DB_PATH
         analyses = SqliteAnalysisRepository(path)
         users = SqliteUserRepository(analyses)
         service = AuthService(
