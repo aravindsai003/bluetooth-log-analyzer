@@ -90,6 +90,8 @@ def mock_files():
     named = {"index.json", index["health"]}
     for name, fixture in index["fixtures"].items():
         named |= {f"{name}.json", fixture["report_file"]}
+    # The Compare tab reads these two by name (web/js/api.js, fetchMockFile), not through index.json.
+    named |= {"compare-response.json", "compare-report.md"}
     return {f"mock/{name}" for name in named}
 
 
