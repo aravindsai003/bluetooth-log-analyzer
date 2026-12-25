@@ -256,3 +256,202 @@ def test_new_rules_are_linear_time_on_hostile_input():
     detect_failures(_entries("[ 1.0] Bluetooth: " + nasty[:200_000]))
 
     assert time.perf_counter() - start < 2.0
+
+
+# --- BlueZ pairing and connection results (wording from bluez src/device.c) ---------
+#
+# device.c turns the controller's connect/pair status into these exact D-Bus errors and
+# messages, which end up in the journal of bluetoothd and of desktop applications.
+
+
+@pytest.mark.parametrize("line", [
+    "Dec 09 06:50:00 fedora gnome-shell[1]: GDBus.Error:org.bluez.Error.AuthenticationFailed: Authentication Failed",
+    "Dec 09 06:50:00 fedora bluetoothd[1]: Authentication Timeout",
+    "Dec 09 06:50:00 fedora bluetoothd[1]: Authentication Rejected",
+    "Dec 09 06:50:00 fedora bluetoothd[1]: src/device.c:device_bonding_failed() Failed requesting authentication",
+    "Dec 09 06:50:00 fedora bluetoothd[1]: org.bluez.Error.AuthenticationTimeout",
+])
+def test_pairing_problem_covers_the_bluez_authentication_results(line):
+    assert _names(detect_failures(_entries(line))) == ["pairing_problem"]
+
+
+def test_a_user_cancelled_pairing_is_not_reported_as_a_problem():
+    line = "Dec 09 06:50:00 fedora bluetoothd[1]: Authentication Canceled"
+
+    assert detect_failures(_entries(line)) == []
+
+
+@pytest.mark.parametrize("line", [
+    "Dec 09 06:51:00 fedora gnome-shell[1]: GDBus.Error:org.bluez.Error.ConnectionAttemptFailed: Page Timeout",
+    "Dec 09 06:51:00 fedora bluetoothd[1]: Page Timeout",
+])
+def test_page_timeout_is_detected_as_a_connection_error(line):
+    findings = detect_failures(_entries(line))
+
+    assert _names(findings) == ["page_timeout"]
+    assert findings[0].rule.category == "connection"
+    assert findings[0].rule.severity.value == "ERROR"
+
+
+def test_a_page_timeout_is_not_also_a_pairing_problem():
+    line = "Dec 09 06:51:00 fedora bluetoothd[1]: Page Timeout"
+
+    assert "pairing_problem" not in _names(detect_failures(_entries(line)))
+
+
+def test_new_rules_are_appended_so_existing_finding_order_is_unchanged():
+    names = [r.name for r in DEFAULT_RULES]
+
+    assert names[names.index("vendor_command_failed") + 1:] == [
+        "page_timeout", "vendor_setup_failed", "hci_malformed_data", "scan_or_advertising_failed",
+        "soc_setup_failed",
+    ]
+
+
+# --- failure families from the kernel source (net/bluetooth, drivers/bluetooth) ------
+#
+# Each line below is a real kernel format string with its placeholders filled in
+# ("Reading Intel device address failed (%d)" -> "... (-5)"). They are not captured logs.
+
+
+def _kernel(message, prefix="[ 9.0] Bluetooth: hci0: "):
+    return prefix + message
+
+
+@pytest.mark.parametrize("message", [
+    "Reading Intel device address failed (-5)",
+    "Entering manufacturer mode failed (-110)",
+    "Intel Read Version command failed (-110)",
+    "sending Intel patch command (0xfc8e) failed (-5)",
+    "Failed to send Intel SAR Enable (-22)",
+    "Failed to load Intel DDC file intel/ibt-19-0-4.ddc (-2)",
+    "BCM: Reading local name failed (-5)",
+    "BCM: Read verbose config info failed (-5)",
+    "BCM92035 command failed (-5)",
+    "CSR: Local version failed (-5)",
+    "changing Marvell device address failed (-5)",
+    "QCA Change address command failed (-110)",
+])
+def test_vendor_setup_failures_are_detected(message):
+    findings = detect_failures(_entries(_kernel(message)))
+
+    assert _names(findings) == ["vendor_setup_failed"]
+    assert findings[0].rule.category == "controller"
+    assert findings[0].rule.severity.value == "ERROR"
+
+
+@pytest.mark.parametrize("message", [
+    "Reading QCA version information failed (-110)",
+    "QCA Wrong packet received 3 5",
+    "QCA TLV with error stat 0x1 rtype 0x2",
+    "QCA preshutdown_cmd failed (-110)",
+    "changing Mediatek device address failed (-5)",
+    "Failed to power on data RAM (-110)",
+    "Failed to query CBMCU patch status (-110)",
+    "Failed to download CBMCU section 2 (-5)",
+    "Unexpected CBMCU patch status (0x3)",
+    "Failed to get device id (-5)",
+    "Unsupported hardware variant (0x7922)",
+])
+def test_qualcomm_and_mediatek_setup_failures_are_detected(message):
+    findings = detect_failures(_entries(_kernel(message)))
+
+    assert _names(findings) == ["soc_setup_failed"]
+    assert findings[0].rule.category == "controller"
+    assert findings[0].rule.severity.value == "ERROR"
+
+
+@pytest.mark.parametrize("message", [
+    "QCA Failed to request file: qca/rampatch_00130302.bin (-2)",  # firmware rule's job
+    "QCA setup on UART is completed", "QCA Product ID   :0x00000010",
+    "Mediatek firmware version: 1.2.3",
+])
+def test_soc_rule_ignores_healthy_lines_and_firmware_files(message):
+    assert "soc_setup_failed" not in _names(detect_failures(_entries(_kernel(message))))
+
+
+@pytest.mark.parametrize("message", [
+    "BCM: Reset failed (-110)", "Intel Soft Reset failed (-110)", "Failed to send Intel Reset command",
+])
+def test_a_failed_reset_is_reported_once_by_the_reset_rule(message):
+    assert _names(detect_failures(_entries(_kernel(message)))) == ["controller_reset_failed"]
+
+
+@pytest.mark.parametrize("message", [
+    "Direct firmware load for intel/ibt-19-0-4.sfi failed with error -2",  # firmware rule's job
+    "Intel firmware version: 0xa1 build 5",
+    "BCM: features 0x2f",
+    "Bluetooth: Intel Bluetooth firmware patch completed",
+    "CSR: Unbranded CSR clone detected; adding workarounds",
+])
+def test_vendor_setup_rule_ignores_healthy_lines_and_leaves_firmware_files_to_their_rule(message):
+    assert "vendor_setup_failed" not in _names(detect_failures(_entries(_kernel(message))))
+
+
+@pytest.mark.parametrize("message", [
+    "Malformed Event: 0x3e",
+    "Malformed LE Event: 0x0a",
+    "Malformed Command Complete: 0x0c03",
+    "unexpected cc 0x0c03 length: 3 < 4",
+    "Unexpected cc 0x0c03 with no status",
+    "unexpected subevent 0x0a length: 2 > 1",
+    "last event is not cmd complete (0x0e)",
+    "Received unexpected HCI Event 0x0e",
+    "Invalid response length for 0x0c03: 2",
+    "corrupted ACL packet",
+    "corrupted SCO packet",
+    "ACL packet too small",
+])
+def test_malformed_hci_data_is_detected(message):
+    findings = detect_failures(_entries(_kernel(message)))
+
+    assert _names(findings) == ["hci_malformed_data"]
+    assert findings[0].rule.severity.value == "WARNING"
+
+
+@pytest.mark.parametrize("message", [
+    "failed to disable LE scan: -110",
+    "failed to reenable ADV: -16",
+    "Unable to disable scanning: -110",
+    "Unable to add to allow list: -22",
+    "Unable to set privacy mode: -22",
+    "Unable to enable LL privacy: -110",
+    "start background scanning failed: -110",
+    "Pause advertising failed: -110",
+    "inquiry failed: status 0x0c",
+    "Failed to cancel inquiry -110",
+])
+def test_scan_and_advertising_failures_are_detected(message):
+    assert _names(detect_failures(_entries(_kernel(message)))) == ["scan_or_advertising_failed"]
+
+
+@pytest.mark.parametrize("message, rule", [
+    ("Failed usb_autopm_get_interface: -19", "usb_transport_error"),
+    ("set USB alt:(1) failed!", "usb_transport_error"),
+    ("failed to set interface 0, alt 0 -110", "usb_transport_error"),
+    ("urb 00000000deadbeef submission failed (-19)", "usb_transport_error"),
+    ("failed to request rampatch file: qca/rampatch_usb_00130200.bin (-2)", "firmware_load_failure"),
+    ("failed to request NVM file: qca/nvm_usb_00130200.bin (-2)", "firmware_load_failure"),
+    ("rampatch file version did not match with firmware", "firmware_load_failure"),
+    ("BCM: Patch is corrupted", "firmware_load_failure"),
+    ("QCA Failed to request file: qca/rampatch_00130302.bin (-2)", "firmware_load_failure"),
+    ("Firmware too small: 12 bytes, need at least 16", "firmware_load_failure"),
+    ("Firmware declares no sections", "firmware_load_failure"),
+    ("Firmware section 3 out of bounds: offset=9, size=4, fw_size=8", "firmware_load_failure"),
+    ("CBMCU firmware has no Phase 1 section", "firmware_load_failure"),
+    ("Invalid size of firmware file (1048577)", "firmware_load_failure"),
+    ("Remote and local public keys are identical", "pairing_problem"),
+    ("failed to fall back to legacy SMP", "pairing_problem"),
+    ("Unexpected SMP Pairing Confirm", "pairing_problem"),
+    ("Timeout (5000 ms)  on alive interrupt, alive context: 1", "vendor_command_failed"),
+])
+def test_extended_rules_detect_their_kernel_messages(message, rule):
+    assert rule in _names(detect_failures(_entries(_kernel(message))))
+
+
+def test_new_rules_do_not_fire_on_the_existing_sample_logs():
+    new = {"vendor_setup_failed", "hci_malformed_data", "scan_or_advertising_failed", "soc_setup_failed"}
+    for name in ("dmesg_sample.log", "journal_sample.log"):
+        findings = detect_failures(read_log_file(SAMPLE_DIR / name))
+
+        assert not new & set(_names(findings)), name

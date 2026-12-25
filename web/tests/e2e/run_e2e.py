@@ -147,7 +147,7 @@ def run_mock(browser, tmp):
     p = Page(browser, APP)
     pg = p.page
     check(S, "page loads with correct title", "Bluetooth Log Analyzer" in pg.title())
-    check(S, "sidebar has 7 navigation links, History between Upload and Log entries", pg.locator("#nav .nav-link").all_inner_texts() == ["Dashboard", "Upload log", "History", "Log entries", "Diagnostics", "Statistics", "Reports"])
+    check(S, "sidebar has 8 navigation links, History between Upload and Log entries, Compare last", pg.locator("#nav .nav-link").all_inner_texts() == ["Dashboard", "Upload log", "History", "Log entries", "Diagnostics", "Statistics", "Reports", "Compare"])
     check(S, "desktop: Menu button hidden, sidebar visible", not pg.locator("#menu-btn").is_visible() and pg.locator("#sidebar").is_visible())
     check(S, "mock banner is visible", pg.locator("#mode-banner").is_visible() and "MOCK MODE" in pg.locator("#mode-banner").inner_text())
     check(S, "dashboard shows empty state, no invented numbers", pg.locator(".state-empty").is_visible() and pg.locator(".stat-card").count() == 0)
@@ -2039,6 +2039,52 @@ def run_live_cross_session(browser, tmp):
         body = px.locator("body").inner_text()
         check(S, "D. Results: a 401 while the analysis loads gives the sign-in page, with no results, stored analysis id, canary or misleading error", px.evaluate("location.hash") == "#/login" and "Your sign-in ended" in body
               and not ever_seen() and last_id() is None and px.locator("table").count() == 0 and "could not" not in body.lower() and "Backend returned" not in body, f"hash={px.evaluate('location.hash')} watched={ever_seen()} last={last_id()} tables={px.locator('table').count()} main={px.locator('main').inner_text()[:200]!r}")
+        # ---- F. the report text kept for the last analysis is forgotten when the person changes ------------------------
+        report_calls = []
+        px.on("request", lambda r: report_calls.append(r.url) if r.url.endswith("/report") else None)
+        sign_in("alice-x@example.test")
+        analyse_now("f-report.log", '{"MESSAGE":"Bluetooth: hci0: command 0x0c03 tx timeout","PRIORITY":"3"}\n')
+        px.evaluate("location.hash = '#/reports'")
+        px.wait_for_selector("#download-report")
+        px.evaluate("location.hash = '#/dashboard'")
+        px.evaluate("location.hash = '#/reports'")
+        px.wait_for_selector("#download-report")
+        check(S, "F. the report text is cached while the same person stays (the second visit asks the backend nothing)", len(report_calls) == 1, str(report_calls))
+        sign_out()
+        sign_in("alice-x@example.test")
+        px.evaluate("location.hash = '#/history'")
+        px.wait_for_selector("#history-table tbody tr")
+        px.locator("#history-table tbody tr", has_text="f-report.log").locator("[data-action=open]").click()
+        px.wait_for_function("() => !!sessionStorage.getItem('bla.lastAnalysis') && location.hash !== '#/history'")
+        px.evaluate("location.hash = '#/reports'")
+        px.wait_for_selector("#download-report")
+        check(S, "F. after sign-out and sign-in the report is fetched again, not shown from the earlier session's memory", len(report_calls) == 2, str(report_calls))
+        # ---- G. Compare: one person's two logs and result never reach the next person in the same tab ------------------
+        compare_logs = (SAMPLES / "compare_baseline.log", SAMPLES / "compare_candidate.log")
+        if all(f.is_file() for f in compare_logs) and call("GET", "/api/compare", api_login("alice-x@example.test"))[0] not in (404, 405):
+            sign_out()
+            sign_in("alice-x@example.test")
+            px.evaluate("location.hash = '#/compare'")
+            px.wait_for_selector("#compare-view")
+            px.set_input_files("#cmp-baseline-file", str(compare_logs[0]))
+            px.set_input_files("#cmp-candidate-file", str(compare_logs[1]))
+            px.fill("#cmp-baseline-label", "ALICE-SECRET-LABEL")
+            px.click("#cmp-run")
+            px.wait_for_selector("#cmp-verdict")
+            alice_token = api_login("alice-x@example.test")
+            mine = {i["source"]: i["analysis_id"] for i in json.loads(call("GET", "/api/results?limit=50&offset=0", alice_token)[1])["items"]}
+            sign_out()
+            sign_in("bob-x@example.test")
+            px.evaluate("location.hash = '#/compare'")
+            px.wait_for_selector("#compare-view")
+            page_text = px.locator("body").inner_text()
+            check(S, "G. Compare: the next person sees an empty Compare page (no result, no chosen files, no uploaded marks, no typed label)", px.locator("#cmp-verdict").count() == 0
+                  and px.locator("#cmp-baseline-info, #cmp-candidate-info, #cmp-baseline-uploaded").count() == 0 and px.input_value("#cmp-baseline-label") == "" and "ALICE-SECRET-LABEL" not in page_text and "compare_baseline.log" not in page_text, page_text[:160])
+            bob_token = api_login("bob-x@example.test")
+            status_b, body_b = call("GET", f"/api/compare?baseline={mine['compare_baseline.log']}&candidate={mine['compare_candidate.log']}", bob_token)
+            check(S, "G. Compare: the backend answers another person's two analyses exactly like missing ones (404 not_found, field baseline)", status_b == 404 and json.loads(body_b)["error"]["code"] == "not_found" and json.loads(body_b)["error"]["details"].get("field") == "baseline", f"{status_b} {body_b[:120]}")
+        else:
+            skipped.append(f"{S}: G. Compare cross-user test not run (the sample logs or GET /api/compare are missing)")
         check(S, "no script errors in the page during the cross-session tests", not errors, str(errors[:2]))
         cx.close()
     finally:
@@ -2183,7 +2229,7 @@ def run_live_reset_mail(browser, tmp):
 # ---- Theme, accessibility and responsive regression tests (Phase: hardening) ------------------------------------------
 
 THEMES = ("dark", "light")
-SIZES = {"desktop": (1280, 900), "phone": (390, 800), "narrow": (360, 740)}
+SIZES = {"desktop": (1280, 900), "phone": (390, 800), "narrow": (360, 740), "tiny": (320, 700)}
 SAMPLE_LOG = b'{"MESSAGE":"Bluetooth: hci0: command 0x0c03 tx timeout","PRIORITY":"3","SYSLOG_IDENTIFIER":"kernel"}\n'
 
 
@@ -2421,6 +2467,22 @@ def walk_mock(S, pg, size, axe_src):
         if route == "charts":
             pg.wait_for_selector("canvas")
         scan(f"{route} (with an analysis)")
+    # the Compare tab: empty, a refused file, both files chosen, and the finished comparison (hostile-looking long file name included)
+    pg.evaluate("location.hash = '#/compare'")
+    pg.wait_for_selector("[data-route=compare].is-active")
+    pg.wait_for_selector("#compare-view")
+    scan("compare (empty)")
+    pg.click("#cmp-run")
+    pg.wait_for_selector("#cmp-error")
+    scan("compare: nothing chosen")
+    long_name = "build-" + "x" * 110 + ".log"
+    pg.set_input_files("#cmp-baseline-file", files=[{"name": long_name, "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+    pg.set_input_files("#cmp-candidate-file", files=[{"name": "candidate.log", "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+    pg.wait_for_selector("#cmp-candidate-info")
+    scan("compare: both files chosen")
+    pg.click("#cmp-run")
+    pg.wait_for_selector("#cmp-verdict")
+    scan("compare: result")
     if pg.locator("#settings-btn").is_visible():
         pg.click("#settings-btn")
     else:
@@ -2438,7 +2500,7 @@ def run_a11y_mock(browser):
     if not axe_src:
         skipped.append("A11Y: axe-core not found (set BLA_AXE_JS to axe.min.js, or npm install axe-core next to the repo); the accessibility scan did not run, only the overflow checks")
     for theme in THEMES:
-        for size in ("desktop", "phone", "narrow"):
+        for size in ("desktop", "phone", "narrow", "tiny"):
             S = f"A11Y-{theme}-{size}"
             errors = []
             cx, pg = theme_context(browser, theme, size, errors)
@@ -2520,7 +2582,7 @@ def run_a11y_auth(browser, tmp):
                     hover_contrast(S, pg, "dark" if "-dark-" in S else "light", axe)
 
         for theme in THEMES:
-            for size in ("desktop", "phone", "narrow"):
+            for size in ("desktop", "phone", "narrow", "tiny"):
                 S = f"A11Y-AUTH-{theme}-{size}"
                 errors = []
                 cx, pg = theme_context(browser, theme, size, errors)
@@ -3290,12 +3352,294 @@ def run_live(browser, api, tmp):
     d.close()
 
 
+# =============================================================================== COMPARE (contract section 3.8)
+
+
+def pick_both(pg, base="baseline.log", cand="candidate.log", data=b'{"MESSAGE":"x"}\n'):
+    pg.wait_for_selector("#compare-view")
+    pg.set_input_files("#cmp-baseline-file", files=[{"name": base, "mimeType": "text/plain", "buffer": data}])
+    pg.set_input_files("#cmp-candidate-file", files=[{"name": cand, "mimeType": "text/plain", "buffer": data}])
+
+
+def run_mock_compare(browser, tmp):
+    """The Compare tab in mock mode: the recorded example (docs/examples/compare-response.json, real backend output) drives the page."""
+    S = "MOCK-COMPARE"
+    example = json.loads((WEB / "mock" / "compare-response.json").read_text())
+    p = Page(browser, APP)
+    pg = p.page
+    p.go("compare")
+    check(S, "the Compare tab is in the menu and its page is titled 'Compare builds'", "Compare" in pg.locator("#nav .nav-link").all_inner_texts() and pg.locator("h1.view-title").inner_text() == "Compare builds")
+    check(S, "two upload slots with the contract's titles, two optional label inputs with the default text as placeholder", pg.locator("#cmp-baseline-title").inner_text() == "Baseline (older build, N-1)" and pg.locator("#cmp-candidate-title").inner_text() == "Candidate (newer build, N)"
+          and pg.locator("#cmp-baseline-label").get_attribute("placeholder") == "Baseline (N-1)" and pg.locator("#cmp-candidate-label").get_attribute("placeholder") == "Candidate (N)" and pg.locator("#cmp-baseline-label").get_attribute("maxlength") == "60")
+    check(S, "mock note says nothing is sent and the comparison is a recorded example", "recorded example" in pg.locator("#cmp-mock-note").inner_text())
+    check(S, "the masking checkbox is on by default", pg.locator("#cmp-redact").is_checked())
+    check(S, "no result is shown before a comparison", pg.locator("#cmp-verdict").count() == 0)
+    pg.click("#cmp-run")
+    check(S, "'Compare builds' with no files says which log to choose first and sends nothing", "Choose the baseline log first" in pg.locator("#cmp-error").inner_text() and pg.locator("#cmp-verdict").count() == 0)
+    pg.set_input_files("#cmp-baseline-file", files=[{"name": "big.log", "mimeType": "text/plain", "buffer": b"x" * (5 * MiB + 10)}])
+    check(S, "a baseline over the size limit is refused with the limit in the message", "Baseline:" in pg.locator("#cmp-error").inner_text() and "5.0 MB" in pg.locator("#cmp-error").inner_text())
+    pg.set_input_files("#cmp-baseline-file", files=[{"name": "empty.log", "mimeType": "text/plain", "buffer": b""}])
+    check(S, "an empty candidate/baseline file is refused", "empty" in pg.locator("#cmp-error").inner_text().lower())
+
+    evil = '<img src=x onerror="window.__pwned=1">.log'
+    pick_both(pg, base=evil, cand="b.txt")
+    pg.fill("#cmp-baseline-label", "TYPED-LABEL")
+    check(S, "a hostile file name is shown as text, never as markup", pg.locator("#cmp-baseline-info img").count() == 0 and "<img" in pg.locator("#cmp-baseline-info .file-name").inner_text() and not pg.evaluate("() => window.__pwned"))
+    pg.click("#cmp-run")
+    pg.wait_for_selector("#cmp-progress")
+    check(S, "progress is shown while the two steps run (one step working)", pg.locator("#cmp-progress li[data-state=working]").count() == 1)
+    pg.wait_for_selector("#cmp-verdict")
+    v = pg.locator("#cmp-verdict")
+    check(S, "verdict banner: fail, with the backend's outcome and both reasons in order", v.get_attribute("data-verdict") == "fail" and "cmp-verdict--fail" in v.get_attribute("class") and "Fail (mixed)" in v.inner_text()
+          and pg.locator("#cmp-reasons li").all_inner_texts() == example["verdict"]["reasons"])
+    check(S, "the labels shown are the response's, not the typed one", "Build 41" in pg.locator("#cmp-names").inner_text() and "Build 42" in pg.locator("#cmp-names").inner_text() and "TYPED-LABEL" not in pg.locator("#compare-view").inner_text())
+    check(S, "result is marked MOCK DATA", "MOCK DATA" in v.inner_text())
+    counts = {k: int(pg.locator(f'[data-stat="{k}"] dd').inner_text()) for k in example["summary"]}
+    check(S, "summary counts equal the example's (2 new, 2 fixed, 3 still present, 1 worse, 1 better, 1 same)", counts == example["summary"], str(counts))
+    check(S, "summary uses the contract class names", all(pg.locator(sel).count() == 1 for sel in (".cmp-stat--new", ".cmp-stat--fixed", ".cmp-stat--still", ".cmp-stat--worse", ".cmp-stat--better", ".cmp-stat--same")) and pg.locator("dl.cmp-summary").count() == 1)
+    rows = pg.locator("#cmp-problems tbody tr")
+    check(S, "problems table: every problem, in exactly the order the API gave (regressions first)", rows.evaluate_all("(r) => r.map((x) => x.dataset.rule)") == [x["rule"] for x in example["problems"]])
+    first = rows.first
+    check(S, "first problem is connection_refused, marked New, not present in the baseline", first.get_attribute("data-rule") == "connection_refused" and first.get_attribute("data-status") == "new" and "New" in first.inner_text() and "not present" in first.inner_text() and first.locator(".cmp-badge--new").count() == 1)
+    check(S, "per-1,000 rates are shown beside the counts", "5 (277.78 per 1,000)" in pg.locator("#cmp-problems").inner_text() and "2 (142.86 per 1,000)" in pg.locator("#cmp-problems").inner_text())
+    check(S, "trend badges: worse, better, same and fixed each appear on the right rows", pg.locator('tr[data-rule=hci_command_timeout] .cmp-badge--worse').count() == 1 and pg.locator('tr[data-rule=hci_opcode_failed] .cmp-badge--better').count() == 1
+          and pg.locator('tr[data-rule=controller_reset] .cmp-badge--same').count() == 1 and pg.locator('tr[data-rule=firmware_load_failure] .cmp-badge--fixed').count() == 1)
+    check(S, "example lines are shown for new and worse problems only (3), as plain text", pg.locator("#cmp-examples .cmp-example").count() == 3 and "Connection refused (111) for <MAC>" in pg.locator("#cmp-examples").inner_text() and pg.locator("#cmp-examples img, #cmp-examples script").count() == 0)
+    check(S, "areas list shows all five areas with their outcome", pg.locator("#cmp-areas li").count() == len(example["categories"]) and "regressed" in pg.locator("#cmp-areas").inner_text())
+    check(S, "severity table shows ERROR/WARNING/INFO with signed differences", pg.locator("#cmp-severity tbody tr").count() == 3 and "+4" in pg.locator('#cmp-severity tr[data-level=ERROR]').inner_text() and "-1" in pg.locator('#cmp-severity tr[data-level=INFO]').inner_text())
+    check(S, "unmatched error lines are shown for both builds", "0 in the baseline, 1 in the candidate" in pg.locator("#cmp-unmatched").inner_text())
+    check(S, "every warnings[] note is shown", pg.locator("#cmp-warnings li").all_inner_texts() == [w["message"] for w in example["warnings"]])
+    with pg.expect_download() as dl:
+        pg.click("#cmp-download")
+    saved = dl.value
+    body = Path(saved.path()).read_text()
+    check(S, "report download: Markdown from the recorded example, file name from report.filename marked MOCK, banner first", saved.suggested_filename == "bluetooth-compare-c0ffee01-c0ffee02-MOCK.md" and body.startswith("> MOCK DATA") and "# Bluetooth regression comparison" in body)
+    pg.set_input_files("#cmp-candidate-file", files=[{"name": "other.log", "mimeType": "text/plain", "buffer": b"z\n"}])
+    check(S, "choosing a different file clears the old result", pg.locator("#cmp-verdict").count() == 0)
+
+    # ---- unusual responses: null baseline/candidate/trend, null unmatched_errors, empty problems, hostile text
+    def serve(mutate, page):
+        doc = json.loads(json.dumps(example))
+        mutate(doc)
+        page.route("**/mock/compare-response.json", lambda route, request: route.fulfill(status=200, content_type="application/json", body=json.dumps(doc)))
+
+    q = Page(browser, APP)
+    qg = q.page
+    q.go("compare")
+    serve(lambda d: d.update(problems=[], summary={k: 0 for k in d["summary"]}, categories=[], unmatched_errors=None, warnings=[], verdict={"status": "pass", "outcome": "unchanged", "reasons": []}), qg)
+    pick_both(qg)
+    qg.click("#cmp-run")
+    qg.wait_for_selector("#cmp-verdict")
+    check(S, "a pass with no problems: pass banner, 'no known problems', unmatched errors 'unknown' (not 0), no warnings", qg.locator("#cmp-verdict").get_attribute("data-verdict") == "pass" and "cmp-verdict--pass" in qg.locator("#cmp-verdict").get_attribute("class")
+          and qg.locator("#cmp-no-problems").count() == 1 and qg.locator(".cmp-empty").count() >= 1 and "unknown" in qg.locator("#cmp-unmatched").inner_text() and qg.locator("#cmp-warnings li").count() == 0)
+    q.close()
+
+    def hostile(d):
+        d["problems"][0]["title"] = '<img src=x onerror="window.__pwned=1">'
+        d["problems"][0]["candidate"]["first_seen"]["message"] = '<script>window.__pwned=1</script> \u202eevil'
+        d["warnings"][0]["message"] = "<b>bold</b> warning"
+        d["problems"][2]["trend"] = None
+        d["problems"][3]["baseline"] = None
+        d["unmatched_errors"] = {"baseline": None, "candidate": 4}
+        d["baseline"]["label"] = '<i>Build</i>'
+
+    q = Page(browser, APP)
+    qg = q.page
+    q.go("compare")
+    serve(hostile, qg)
+    pick_both(qg)
+    qg.click("#cmp-run")
+    qg.wait_for_selector("#cmp-verdict")
+    check(S, "hostile titles, log lines, warnings and labels are text only (no element created, no script run)", qg.locator("#compare-view img, #compare-view script, #compare-view b, #compare-view i").count() == 0 and not qg.evaluate("() => window.__pwned")
+          and "<img" in qg.locator("#cmp-problems").inner_text() and "<b>bold</b>" in qg.locator("#cmp-warnings").inner_text() and "<i>Build</i>" in qg.locator("#cmp-names").inner_text())
+    check(S, "null trend on a problem in both builds shows 'Still present'; null baseline shows 'not present'; a null unmatched count shows 'unknown'", "Still present" in qg.locator("tr[data-rule=hci_command_timeout]").inner_text()
+          and "not present" in qg.locator("tr[data-rule=controller_reset]").inner_text() and "unknown in the baseline, 4 in the candidate" in qg.locator("#cmp-unmatched").inner_text())
+    check(S, "no 'null', 'undefined' or 'NaN' text anywhere on the result", not re.search(r"\b(null|undefined|NaN)\b", qg.locator("#compare-view").inner_text()))
+    q.close()
+
+    def broken(d):
+        d["verdict"]["status"] = "maybe"
+
+    q = Page(browser, APP)
+    qg = q.page
+    q.go("compare")
+    serve(broken, qg)
+    pick_both(qg)
+    qg.click("#cmp-run")
+    qg.wait_for_selector("#cmp-error")
+    check(S, "an answer that breaks the contract (verdict.status 'maybe') is refused with a clear message, not drawn", "does not understand" in qg.locator("#cmp-error").inner_text() and qg.locator("#cmp-verdict").count() == 0)
+    q.close()
+    check(S, "no script or console errors during the mock compare tests", not p.errors, str(p.errors[:2]))
+    p.close()
+
+
+def run_live_compare(browser, api, tmp):
+    """The Compare tab against the REAL backend with the two sample logs written for it."""
+    S = "LIVE-COMPARE"
+    base_log = SAMPLES / "compare_baseline.log"
+    cand_log = SAMPLES / "compare_candidate.log"
+    if not base_log.is_file() or not cand_log.is_file():
+        skipped.append(f"{S}: sample_logs/compare_baseline.log or compare_candidate.log is missing; nothing in this group ran")
+        return
+    st, _, _ = http("GET", f"{api}/api/compare")
+    if st in (404, 405):
+        skipped.append(f"{S}: the backend at {api} has no GET /api/compare (HTTP {st}); nothing in this group ran")
+        return
+
+    # ---- the contract's own errors, straight from the backend
+    def err(url):
+        st_, _, b = http("GET", f"{api}{url}")
+        try:
+            e = json.loads(b)["error"]
+        except Exception:
+            e = {}
+        return st_, e.get("code"), (e.get("details") or {}).get("field")
+
+    made = [json.loads(post_log(api, d, n)[2]) for n, d in (("a.log", base_log.read_bytes()), ("b.log", cand_log.read_bytes()))]
+    ida, idb = made[0]["analysis_id"], made[1]["analysis_id"]
+    check(S, "backend: baseline missing -> 400 invalid_request, field baseline", err(f"/api/compare?candidate={idb}") == (400, "invalid_request", "baseline"))
+    check(S, "backend: the same analysis twice -> 400 invalid_request, field candidate", err(f"/api/compare?baseline={ida}&candidate={ida}") == (400, "invalid_request", "candidate"))
+    check(S, "backend: an unknown analysis -> 404 not_found, field baseline", err(f"/api/compare?baseline={'0' * 32}&candidate={idb}") == (404, "not_found", "baseline"))
+    api_json = json.loads(http("GET", f"{api}/api/compare?baseline={ida}&candidate={idb}")[2])
+
+    p = Page(browser, APP, f"?mode=live&api={api}")
+    pg = p.page
+    p.go("compare")
+    events = []
+    bodies = []
+    pg.on("request", lambda r: (events.append(("start", r.url.split("?")[0].replace(api, ""))), bodies.append(r.post_data_buffer or b"")) if "/api/analyze" in r.url or "/api/compare" in r.url else None)
+    pg.on("requestfinished", lambda r: events.append(("end", r.url.split("?")[0].replace(api, ""))) if "/api/analyze" in r.url or "/api/compare" in r.url else None)
+    redact_sent = []
+    pg.route("**/api/analyze", lambda route, request: (redact_sent.append(request.post_data_buffer or request.post_data or b""), route.continue_())[1])
+    check(S, "live mode: no mock note on the Compare page", pg.locator("#cmp-mock-note").count() == 0)
+    pg.set_input_files("#cmp-baseline-file", str(base_log))
+    pg.set_input_files("#cmp-candidate-file", str(cand_log))
+    pg.fill("#cmp-baseline-label", "Build 41")
+    pg.fill("#cmp-candidate-label", "Build 42")
+    pg.click("#cmp-run")
+    pg.wait_for_selector("#cmp-verdict")
+    names = [e for e in events if e[0] == "start"]
+    check(S, "two uploads then one comparison, in that order", [n[1] for n in names] == ["/api/analyze", "/api/analyze", "/api/compare"], str(names))
+    first_end = events.index(("end", "/api/analyze"))
+    second_start = [i for i, e in enumerate(events) if e == ("start", "/api/analyze")][1]
+    check(S, "the uploads run one after the other, not in parallel (the second starts after the first finished)", first_end < second_start, str(events))
+    check(S, "both uploads carry the same redact value (true)", len(redact_sent) == 2 and all(re.search(rb'name="redact"\r?\n\r?\ntrue', b if isinstance(b, bytes) else b.encode()) for b in redact_sent), str([b[:60] for b in redact_sent]))
+    v = pg.locator("#cmp-verdict")
+    check(S, "verdict is fail, shown as LIVE", v.get_attribute("data-verdict") == "fail" and "LIVE" in v.inner_text() and "MOCK" not in v.inner_text())
+    counts = {k: int(pg.locator(f'[data-stat="{k}"] dd').inner_text()) for k in ("new", "fixed", "still_present")}
+    check(S, "summary: new 2, fixed 2, still present 3", counts == {"new": 2, "fixed": 2, "still_present": 3}, str(counts))
+    first = pg.locator("#cmp-problems tbody tr").first
+    check(S, "first problem is connection_refused, new", first.get_attribute("data-rule") == "connection_refused" and first.get_attribute("data-status") == "new")
+    check(S, "problem order equals the backend's own answer for the same two analyses", pg.locator("#cmp-problems tbody tr").evaluate_all("(r) => r.map((x) => x.dataset.rule)") == [x["rule"] for x in api_json["problems"]])
+    check(S, "the labels shown are Build 41 and Build 42 (cleaned by the server)", "Build 41" in pg.locator("#cmp-names").inner_text() and "Build 42" in pg.locator("#cmp-names").inner_text())
+    with pg.expect_download() as dl:
+        pg.click("#cmp-download")
+    saved = dl.value
+    text = Path(saved.path()).read_text()
+    st_, hd, rep = http("GET", f"{api}/api/compare/report?baseline={ida}&candidate={idb}&baseline_label=Build+41&candidate_label=Build+42")
+    check(S, "the report link downloads Markdown: starts with the report title, a safe file name, same text as the API's report", text.startswith("# Bluetooth regression comparison") and saved.suggested_filename.endswith(".md") and re.fullmatch(r"[A-Za-z0-9._-]+", saved.suggested_filename) is not None
+          and hd.get("content-type", "").startswith("text/markdown") and "Verdict: FAIL" in text, f"{saved.suggested_filename} {text[:60]!r}")
+    # ---- the person's two analyses also exist in History (contract: they are normal analyses)
+    p.go("history")
+    pg.wait_for_selector("#history-table tbody tr")
+    hist = pg.locator("#history-table").inner_text()
+    check(S, "both uploaded logs appear in History as normal analyses", "compare_baseline.log" in hist and "compare_candidate.log" in hist)
+    p.go("compare")
+    check(S, "navigating away and back keeps the result and both chosen files", pg.locator("#cmp-verdict").count() == 1 and pg.locator("#cmp-baseline-info").count() == 1)
+
+    # ---- 404: delete a source analysis, then compare again: the message names the upload to redo; the other upload is kept
+    listing = json.loads(http("GET", f"{api}/api/results?limit=50&offset=0")[2])["items"]
+    id_base = next(i["analysis_id"] for i in listing if i["source"] == "compare_baseline.log")
+    uploads_before = len([e for e in events if e == ("start", "/api/analyze")])
+    st_, _, _ = http("DELETE", f"{api}/api/results/{id_base}", headers={"Origin": APP})
+    pg.click("#cmp-run")
+    pg.wait_for_selector("#cmp-error")
+    msg = pg.locator("#cmp-error").inner_text()
+    check(S, "deleting the baseline analysis then comparing gives the 404 message: it names the baseline and says to upload it again", st_ == 204 and "baseline analysis is gone" in msg.lower() and "no longer exists" in msg and "Upload the baseline log again" in msg, f"{st_} {msg[:200]!r}")
+    check(S, "the 404 did not send any upload (nothing was re-sent behind the person's back)", len([e for e in events if e == ("start", "/api/analyze")]) == uploads_before)
+    pg.click("#cmp-retry")
+    pg.wait_for_selector("#cmp-verdict")
+    sent_now = len([e for e in events if e == ("start", "/api/analyze")]) - uploads_before
+    check(S, "'Try again' uploads only the baseline (one upload; the candidate was kept) and the comparison works again", sent_now == 1 and pg.locator("#cmp-verdict").get_attribute("data-verdict") == "fail", str(sent_now))
+    other = [e for e in p.errors if e != "console: Failed to load resource: the server responded with a status of 404 (Not Found)"]
+    check(S, "no script or console errors in the live compare flow (the one 404 is the deliberate deleted-analysis test)", not other and len(p.errors) - len(other) == 1, str(p.errors[:3]))
+    p.close()
+
+    # ---- failures simulated on top of the real backend (route-faked), each with its message
+    simulated.append("live compare errors: 400/404 naming a field, 429 with Retry-After, 500, a dropped connection and a 503 on the second upload are route-faked on top of the real backend; the page's handling is tested")
+    cors = {"access-control-allow-origin": APP, "access-control-expose-headers": "Retry-After"}
+    envelope = lambda code, msg, details=None: json.dumps({"error": {"code": code, "message": msg, "details": details or {}}})
+
+    def fresh():
+        q = Page(browser, APP, f"?mode=live&api={api}")
+        q.go("compare")
+        pick_both(q.page, base="one.log", cand="two.log", data=base_log.read_bytes())
+        return q
+
+    for status, code, field, expect_text, label in [
+        (400, "invalid_request", "baseline", "Upload the baseline log again", "400 naming the baseline"),
+        (400, "invalid_request", "candidate", "Upload the candidate log again", "400 naming the candidate"),
+        (404, "not_found", "candidate", "candidate (newer build) analysis no longer exists", "404 naming the candidate"),
+    ]:
+        q = fresh()
+        q.page.route("**/api/compare?*", lambda route, request, s=status, c=code, f=field: route.fulfill(status=s, headers={**cors, "content-type": "application/json"}, body=envelope(c, "backend text", {"field": f})))
+        q.page.click("#cmp-run")
+        q.page.wait_for_selector("#cmp-error")
+        t = q.page.locator("#cmp-error").inner_text()
+        check(S, f"[simulated] {label}: the message says which upload to redo", expect_text in t and "Baseline log analysed" not in t, t[:160])
+        q.close()
+
+    q = fresh()
+    q.page.route("**/api/compare?*", lambda route, request: route.fulfill(status=429, headers={**cors, "content-type": "application/json", "retry-after": "7"}, body=envelope("rate_limited", "Too many requests")))
+    q.page.click("#cmp-run")
+    q.page.wait_for_selector("#cmp-error")
+    check(S, "[simulated] 429: the wait from Retry-After is shown", "about 7 seconds" in q.page.locator("#cmp-error").inner_text(), q.page.locator("#cmp-error").inner_text()[:200])
+    q.close()
+
+    q = fresh()
+    q.page.route("**/api/compare?*", lambda route, request: route.fulfill(status=500, headers={**cors, "content-type": "application/json"}, body=envelope("internal_error", "Internal error")))
+    q.page.click("#cmp-run")
+    q.page.wait_for_selector("#cmp-error")
+    check(S, "[simulated] 500: a clear error with Try again, no result drawn", "Try again" in q.page.locator("#cmp-error").inner_text() and q.page.locator("#cmp-verdict").count() == 0)
+    q.close()
+
+    q = fresh()
+    q.page.route("**/api/compare?*", lambda route, request: route.abort())
+    q.page.click("#cmp-run")
+    q.page.wait_for_selector("#cmp-error")
+    check(S, "[simulated] a dropped connection: 'Could not reach the backend'", "Could not reach the backend" in q.page.locator("#cmp-error").inner_text())
+    q.close()
+
+    q = fresh()
+    count = {"n": 0}
+    posts = []
+
+    def second_fails(route, request):
+        count["n"] += 1
+        posts.append(count["n"])
+        if count["n"] == 2:
+            return route.fulfill(status=503, headers={**cors, "content-type": "application/json", "retry-after": "2"}, body=envelope("busy", "The server is busy", {"max_concurrent_uploads": 2}))
+        return route.continue_()
+
+    q.page.route("**/api/analyze", second_fails)
+    q.page.click("#cmp-run")
+    q.page.wait_for_selector("#cmp-error")
+    t = q.page.locator("#cmp-error").inner_text()
+    check(S, "[simulated] the first upload works and the second fails: the message is about the candidate and says the baseline is kept", "candidate upload failed" in t and "baseline log was already analysed and is kept" in t and q.page.locator("#cmp-baseline-uploaded").count() == 1, t[:200])
+    q.page.click("#cmp-retry")
+    q.page.wait_for_selector("#cmp-verdict")
+    check(S, "[simulated] 'Try again' sends only the candidate (3 uploads in all, not 4) and the comparison completes", count["n"] == 3 and q.page.locator("#cmp-verdict").get_attribute("data-verdict") in ("pass", "fail"), str(count))
+    check(S, "no script errors in the compare error tests", not [e for e in q.errors if "pageerror" in e], str(q.errors[:2]))
+    q.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--live-url", help="run [LIVE-BACKEND] against this already running backend instead of starting one")
     parser.add_argument("--skip-mock", action="store_true", help="do not run the [MOCK] section")
     parser.add_argument("--skip-live", action="store_true", help="do not run the [LIVE-BACKEND] section")
     parser.add_argument("--only-cross-session", action="store_true", help="run only the [LIVE-CROSS-SESSION] group (needs BTLA_AUTH_REPO); for quick iteration")
+    parser.add_argument("--only-compare", action="store_true", help="run only the Compare groups ([MOCK-COMPARE] and [LIVE-COMPARE]); for quick iteration")
     args = parser.parse_args()
 
     tmp = Path(tempfile.mkdtemp(prefix="bla-e2e-"))
@@ -3311,7 +3655,17 @@ def main():
             if not wait_http(f"{APP}/index.html"):
                 raise SystemExit(f"cannot serve web/ on {APP} (is port {APP_PORT} already in use?)")
 
-            if args.only_cross_session:
+            if args.only_compare:
+                run_mock_compare(browser, tmp)
+                api = "http://127.0.0.1:8010"
+                backend = subprocess.Popen([sys.executable, "-m", "uvicorn", "src.web.main:app", "--port", "8010", "--log-level", "warning"], cwd=str(REPO), env=dict(os.environ, BTLA_CORS_ORIGINS=APP), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                procs.append(backend)
+                if not wait_http(f"{api}/api/health"):
+                    raise SystemExit("the real backend did not start")
+                run_live_compare(browser, api, tmp)
+                args.skip_mock = args.skip_live = True
+                args.only_cross_session = True
+            if args.only_cross_session and not args.only_compare:
                 run_live_cross_session(browser, tmp)
                 run_live_reset_mail(browser, tmp)
                 run_error_statuses(browser)
@@ -3323,6 +3677,7 @@ def main():
                 print("\n== [MOCK] recorded real backend output, no backend running ==")
                 run_mock(browser, tmp)
                 run_mock_history(browser, tmp)
+                run_mock_compare(browser, tmp)  # the Compare tab with the recorded example
                 run_mobile_nav(browser)
                 run_a11y_nav(browser)
                 run_results_focus(browser)
@@ -3354,6 +3709,7 @@ def main():
                 run_live(browser, api, tmp)
                 run_history_ui_simulated(browser, api)
                 run_live_history(browser, api, tmp)
+                run_live_compare(browser, api, tmp)  # the Compare tab against the real backend (sample_logs/compare_*.log)
                 if not args.live_url:
                     run_live_busy(browser, tmp)  # needs its own backend (one upload slot)
                     run_live_security_contract(browser, tmp)  # own backends: Host guard, CORS, upload timeouts

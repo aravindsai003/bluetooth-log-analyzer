@@ -53,7 +53,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         settings = Settings.from_env(default_db_path=DEFAULT_DB_PATH)
-        path = args.db or settings.db_path
+        path = args.db or settings.db_path or DEFAULT_DB_PATH
         # This program is not the server: it must never delete analyses. Opening the repository
         # purges expired ones with the retention it is given, and this program cannot know the
         # server's (it may run without the service's environment), so purging is off. The settings

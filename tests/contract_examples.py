@@ -22,6 +22,7 @@ from typing import Dict
 
 from src.auth.models import public_user
 from src.auth.service import AuthService
+from src.compare import compare_results
 from src.config import DB_DEFAULT_TTL_SECONDS, Settings
 from src.contract import (
     CODE_CONFLICT,
@@ -53,6 +54,7 @@ from src.contract import (
     MESSAGE_METHOD_NOT_ALLOWED,
     MESSAGE_MISSING_FILE,
     MESSAGE_NOT_FOUND,
+    compare_report_link,
     error_body,
     health_body,
     list_body,
@@ -141,6 +143,27 @@ def _auth_examples(record, earlier) -> Dict[str, dict]:
     }
 
 
+COMPARE_BASELINE_ID = "c0ffee01c0ffee01c0ffee01c0ffee01"
+COMPARE_CANDIDATE_ID = "c0ffee02c0ffee02c0ffee02c0ffee02"
+
+
+def _compare_example(settings: Settings) -> dict:
+    """A real comparison of the two synthetic sample logs (``sample_logs/compare_*.log``)."""
+    ids = (COMPARE_BASELINE_ID, COMPARE_CANDIDATE_ID)
+    results = [
+        analyze_upload(
+            (ROOT / "sample_logs" / name).read_bytes(), name, settings=settings,
+            now=EXAMPLE_TIME - timedelta(hours=hours), analysis_id=analysis_id,
+        ).result
+        for name, analysis_id, hours in (
+            ("compare_baseline.log", ids[0], 2), ("compare_candidate.log", ids[1], 1))
+    ]
+    comparison = compare_results(results[0], results[1], "Build 41", "Build 42", now=EXAMPLE_TIME)
+    comparison["report"] = compare_report_link(
+        ids[0], ids[1], comparison["baseline"]["label"], comparison["candidate"]["label"])
+    return comparison
+
+
 def example_objects() -> Dict[str, dict]:
     """Return ``{example name: JSON object}`` for every documented example."""
     settings = Settings()
@@ -169,6 +192,7 @@ def example_objects() -> Dict[str, dict]:
     auth_examples = _auth_examples(record, earlier)
     return {
         **auth_examples,
+        "compare-response": _compare_example(settings),
         "health": health_body(settings, len(DEFAULT_RULES)),
         "analyze-response": record.result,
         "list-response": list_body(history, limit=50, offset=0),
