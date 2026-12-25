@@ -21,7 +21,7 @@ engineering: Python, Linux, Git, testing and automation.
   syslog-style lines; unrecognised lines are kept, never silently dropped.
 - Severity (ERROR / WARNING / INFO) comes from the **real log priority** when the log has one
   (`journalctl -o json`, `dmesg -x`, `dmesg -r`), with a keyword fallback for plain text logs.
-- 19 built-in failure rules, with wording checked against the Linux kernel and BlueZ
+- 24 built-in failure rules, with wording checked against the Linux kernel and BlueZ
   source: HCI command and link timeouts, failed opcodes, firmware load failures and
   timeouts, refused connections and failed profile connections, pairing problems,
   adapter mode failures, rfkill blocks, missing adapter, controller resets and
@@ -32,6 +32,9 @@ engineering: Python, Linux, Git, testing and automation.
   **MAC addresses are masked by default**.
 - Reads a saved file, or collects live from `journalctl` / `dmesg`.
 - Script-friendly: meaningful exit codes and `--fail-on-findings`.
+- **Build comparison (regression check):** compare the log of an older build with a newer
+  one and see which known problems are new, fixed or still present, and whether they got
+  worse (command line and API; see [Comparing two builds](#comparing-two-builds)).
 - Web app and HTTP API: upload a log in the browser, see findings, statistics and log
   entries, and download the report. One command runs it (`python -m src.web`).
 
@@ -42,7 +45,7 @@ never a bigger one, so you can read the engine without knowing anything about th
 
 | Layer | Files | What it does | Needs |
 |---|---|---|---|
-| 1. Engine | `parser`, `reader`, `collector`, `detectors`, `stats`, `privacy`, `report`, `analyzer` (all in `src/`) | Turn log text into entries, findings, statistics and a report; the command line is `analyzer.py` | standard library |
+| 1. Engine | `parser`, `reader`, `collector`, `detectors`, `stats`, `privacy`, `report`, `analyzer`, `compare`, `compare_cli` (all in `src/`) | Turn log text into entries, findings, statistics and a report; compare two analyses; the command lines are `analyzer.py` and `compare_cli.py` | standard library |
 | 2. Service | `config`, `service`, `contract`, `store`, `file_store`, `storage/` | Settings, "uploaded bytes in, result out", the API's constants, and where results are kept (memory, files or SQLite) | standard library |
 | 2b. Accounts | `src/auth/`, `src/storage/sqlite_users.py` | Optional users, roles, password hashing, sessions, reset codes, usage counts (see [Accounts](#accounts-optional)) | standard library |
 | 3. Web | `src/web/app.py`, `site.py`, `__main__.py`, plus `errors.py`, `limits.py`, `admission.py`, `guard.py`, `auth_gate.py`, `auth_routes.py`, `main.py` | HTTP endpoints, serving the pages, size limit, upload admission, Host/Origin checks, sign-in gate, error format | FastAPI, uvicorn |
@@ -163,6 +166,36 @@ else:
         print(finding.rule.title, finding.count)
 ```
 
+## Comparing two builds
+
+Regression check for testers: give it the log of the older build (N-1) and of the newer
+build (N). It runs the same analysis on both and tells you which known problems are
+**new** in the newer build, which are **fixed**, and which are **still present**, and
+for those whether they got **worse** or **better**.
+
+```bash
+python -m src.compare_cli old_build.log new_build.log                # readable summary
+python -m src.compare_cli old.log new.log --format markdown -o compare.md
+python -m src.compare_cli old.log new.log --fail-on-regression       # exit 1 on a regression
+```
+
+- **Verdict:** `fail` when an error-level problem is new or has more occurrences than before.
+  A new warning alone does not fail. The verdict also says whether the build `regressed`,
+  `improved`, is `mixed` or `unchanged`.
+- **Fair numbers:** counts are matching log lines, so the result also gives the rate per 1,000
+  lines and warns when the two logs differ a lot in length, look swapped or are identical.
+- **Beyond the rules:** problems are matched by detection rule. Error lines that no rule
+  recognises are counted too, and you are warned when the newer build has more of them.
+- **In the web API:** upload both logs with `POST /api/analyze`, then
+  `GET /api/compare?baseline=ID&candidate=ID` (JSON) or `GET /api/compare/report?...`
+  (Markdown). Nothing extra is stored. See `docs/api-contract.md` section 3.8.
+- `sample_logs/compare_baseline.log` and `compare_candidate.log` are **synthetic** examples
+  (written for this feature from real kernel and BlueZ message formats, not captured from
+  hardware) so you can try it straight away.
+
+Limits: it compares by rule, so a failure that no rule knows shows up only as an increase in
+"error lines no rule matched". Add rules (`--rules FILE`) as real logs reveal new failures.
+
 ## Supported log formats
 
 | Source | Example | Severity from |
@@ -196,9 +229,9 @@ For the best results when saving logs yourself, use those same options.
 |---|---|
 | `hci_command_timeout` | `command 0x.... tx timeout` (also without the opcode) |
 | `hci_opcode_failed` | `Opcode 0x.... failed` |
-| `firmware_load_failure` | firmware could not be loaded, or timed out (`Firmware loading timeout`, `Device boot timeout`, `FW Download Timeout`) |
+| `firmware_load_failure` | firmware could not be loaded, or timed out (`Firmware loading timeout`, `Device boot timeout`, `FW Download Timeout`), a corrupted or wrong-size patch file, a missing Qualcomm rampatch or NVM file, a truncated MediaTek firmware image |
 | `connection_refused` | refused / failed connections |
-| `pairing_problem` | pairing retries, timeouts, authentication failures |
+| `pairing_problem` | pairing retries, timeouts, authentication failures, timeouts and rejections (BlueZ `Authentication Failed` / `Timeout` / `Rejected`), and LE pairing (SMP) errors such as `failed to fall back to legacy SMP` |
 | `set_mode_failed` | `Failed to set mode` |
 | `rfkill_blocked` | adapter soft/hard blocked |
 | `no_adapter` | no controller available |
@@ -207,12 +240,17 @@ For the best results when saving logs yourself, use those same options.
 | `hci_frame_reassembly_failed` | `Frame reassembly failed (-84)`: corrupted HCI transport data |
 | `hci_link_tx_timeout` | `link tx timeout`, `killing stalled connection` |
 | `hci_unexpected_event` | `unexpected event for opcode 0x....` |
-| `usb_transport_error` | `urb ... failed to resubmit`: the adapter's USB link failed |
+| `usb_transport_error` | `urb ... failed to resubmit` or `submission failed`, `usb_autopm_get_interface` / `set USB alt` / `set interface` failures: the adapter's USB link failed |
 | `acl_unknown_handle` | ACL / SCO / ISO data for an unknown connection handle |
 | `profile_connect_failed` | BlueZ `<profile> profile connect failed for <MAC>: <reason>` |
 | `l2cap_data_error` | L2CAP data dropped, no credits, oversized packets |
 | `controller_reset_failed` | a controller reset that failed or timed out (error) |
 | `vendor_command_failed` | vendor commands that failed or timed out (MediaTek `wmt`, Intel `d0 move`, ...) |
+| `page_timeout` | BlueZ `Page Timeout` (`ConnectionAttemptFailed`): the remote device never answered the connection attempt |
+| `vendor_setup_failed` | a setup command of an Intel, Broadcom (`BCM:`), CSR, Marvell or Qualcomm adapter driver failed (reset and firmware-file lines are left to their own rules) |
+| `soc_setup_failed` | a setup command of a Qualcomm (QCA) or MediaTek adapter driver failed (firmware-file lines are left to `firmware_load_failure`) |
+| `hci_malformed_data` | `Malformed ... Event`, `unexpected cc ... length`, `corrupted ACL/SCO packet`: HCI data the kernel could not parse (warning) |
+| `scan_or_advertising_failed` | the kernel could not change scanning or advertising (`failed to disable LE scan`, `Unable to add to allow list`, `start background scanning failed`, ...) (warning) |
 
 The message wording was checked against the kernel's `net/bluetooth` and
 `drivers/bluetooth` and BlueZ source. The tests build their sample lines from the real
@@ -400,6 +438,8 @@ bluetooth-log-analyzer/
 │   ├── __main__.py     # python -m src
 │   ├── analyzer.py     # pipeline + command-line interface
 │   ├── collector.py    # live collection from journalctl / dmesg
+│   ├── compare.py      # compare two analyses (N-1 vs N): new / fixed / worse (no web framework)
+│   ├── compare_cli.py  # python -m src.compare_cli OLD.log NEW.log
 │   ├── config.py       # limits and settings (BTLA_* environment variables)
 │   ├── contract.py     # framework-free parts of the HTTP API contract
 │   ├── detectors.py    # failure rules -> findings
@@ -548,6 +588,8 @@ are synthetic.
 - [x] Accounts foundation: users, roles, admin API, per-user history, usage metrics (opt-in)
 - [x] Rate limiting of sign-in, registration and password reset (basic, in memory)
 - [x] Email delivery for password reset over SMTP (not yet tried against a real provider)
+- [x] Build comparison (regression check): engine, API and command line
+- [ ] Compare tab in the web app (in progress)
 - [ ] Email one-time codes (second factor) and TLS for the web server itself
 - [ ] Intelligent log classification
 - [ ] AI-assisted troubleshooting

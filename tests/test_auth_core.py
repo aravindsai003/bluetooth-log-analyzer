@@ -846,3 +846,16 @@ def test_the_cooldown_is_decided_atomically_by_the_repository(users, clock):
     assert users.create_reset("h2", user.user_id, expires + 59_999, min_gap_ms=60_000) is False
     assert users.create_reset("h3", user.user_id, expires + 60_000, min_gap_ms=60_000) is True
     assert users.create_reset("h4", user.user_id, expires + 60_001) is True  # no gap asked: as before
+
+
+def test_auth_cli_falls_back_to_the_standard_database_when_only_a_store_dir_is_set(tmp_path, monkeypatch, capsys):
+    from src.auth import __main__ as cli
+
+    db = tmp_path / "standard.db"
+    monkeypatch.setattr(cli, "DEFAULT_DB_PATH", str(db))
+    for name in ("BTLA_DB_PATH",):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("BTLA_STORE_DIR", str(tmp_path / "files"))
+
+    assert cli.main(["list"]) == 0
+    assert db.exists()

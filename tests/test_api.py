@@ -279,6 +279,7 @@ def test_openapi_lists_the_contract_endpoints(client):
     assert set(paths) == {
         "/api/health", "/api/analyze", "/api/results", "/api/results/{analysis_id}",
         "/api/results/{analysis_id}/report",
+        "/api/compare", "/api/compare/report",
         "/api/auth/config",  # always there; it says whether accounts are on
     }
     assert set(paths["/api/results"]) == {"get"}
