@@ -116,7 +116,12 @@ DEFAULT_RULES: Tuple[Rule, ...] = (
         "Firmware load failure",
         r"firmware.{0,200}(?:failed|not found|error|timeout|timed out)"
         r"|(?:failed|error).{0,200}firmware|device boot timeout"
-        r"|\bfw\b.{0,100}(?:fail|timeout|timed out|error)|download poll status timeout",
+        r"|\bfw\b.{0,100}(?:fail|timeout|timed out|error)|download poll status timeout"
+        r"|patch is corrupted|invalid size of firmware file"
+        r"|failed to request (?:rampatch|nvm) file|rampatch file version did not match"
+        r"|failed to request file"
+        r"|firmware (?:too small|declares no sections|section count too large|truncated"
+        r"|section \d+ out of bounds)|cbmcu firmware has no phase",
         "The kernel could not load adapter firmware. Install or update "
         "'linux-firmware' and check the file named in the message exists "
         "under /lib/firmware.",
@@ -135,7 +140,10 @@ DEFAULT_RULES: Tuple[Rule, ...] = (
     _rule(
         "pairing_problem",
         "Pairing problem",
-        r"retrying pairing|pairing (?:failed|timed out)|authentication failed",
+        r"retrying pairing|pairing (?:failed|timed out)"
+        r"|authentication ?(?:failed|timeout|rejected)|failed requesting authentication"
+        r"|failed to fall back to legacy smp|refusing legacy fallback"
+        r"|remote and local public keys are identical|unexpected smp pairing confirm",
         "Pairing did not complete. Remove the device from both sides "
         "('bluetoothctl remove <MAC>') and pair again.",
         category="pairing",
@@ -226,7 +234,9 @@ DEFAULT_RULES: Tuple[Rule, ...] = (
     _rule(
         "usb_transport_error",
         "USB transport error",
-        r"urb .{0,40}failed to resubmit",
+        r"urb .{0,40}failed to resubmit|urb \S+ submission failed"
+        r"|failed usb_autopm_get_interface|set usb alt:\(\d+\) failed"
+        r"|failed to set interface \d+, alt \d+",
         "The adapter's USB transport failed, often because the adapter was "
         "unplugged, reset or lost power (a negative number such as -19 is "
         "the error code). Check 'dmesg' for USB disconnects, the port, "
@@ -283,12 +293,95 @@ DEFAULT_RULES: Tuple[Rule, ...] = (
         "Vendor control command failed or timed out",
         r"wmt command (?:timed out|interrupted)|failed to send wmt|failed wmt"
         r"|(?:patch status|section) query timeout|d0 move timeout"
-        r"|lpm transaction timeout",
+        r"|lpm transaction timeout|timeout \(\d+ ms\)\s+on alive interrupt",
         "A vendor-specific command to the controller (for example the "
         "MediaTek 'wmt' commands used while loading its firmware patch) "
         "did not complete. Check that the firmware files exist and are "
         "current, power-cycle the adapter, and review USB, SDIO or PCIe "
         "power management for the device.",
+        category="controller",
+        severity=Severity.ERROR,
+    ),
+    _rule(
+        "page_timeout",
+        "Remote device did not answer (page timeout)",
+        r"page timeout|connectionattemptfailed",
+        "The adapter tried to connect and the other device never replied "
+        "(BlueZ reports this as 'Page Timeout'). The device is usually off, "
+        "out of range, asleep, or already connected to another host. Power "
+        "it on, bring it closer, disconnect it from other hosts and retry.",
+        category="connection",
+        severity=Severity.ERROR,
+    ),
+    _rule(
+        "vendor_setup_failed",
+        "Adapter setup command failed (vendor driver)",
+        # Not for firmware-file or reset lines: firmware_load_failure and
+        # controller_reset_failed report those, so one line is never counted twice.
+        r"^(?!.{0,300}(?:firmware|reset|request file)).{0,300}?(?:\bintel\b.{0,80}\bfailed\b"
+        r"|failed to (?:send|load) intel\b"
+        r"|(?:entering|exiting) manufacturer mode failed"
+        r"|\bbcm\d*:.{0,60}\bfailed\b|\bbcm\d+ command failed"
+        r"|\bcsr: .{0,40}failed\b|\bmarvell\b.{0,40}\bfailed\b"
+        r"|change address command failed)",
+        "A setup command that the driver sends to a Broadcom, CSR, Intel, "
+        "Marvell or Qualcomm adapter while bringing it up failed. The number in "
+        "brackets is the error code (-5 is an I/O error, -110 a timeout). "
+        "The adapter may only be partly initialised: check for a newer "
+        "kernel and 'linux-firmware', power-cycle it, and look at the "
+        "lines just before for the first failure.",
+        category="controller",
+        severity=Severity.ERROR,
+    ),
+    _rule(
+        "hci_malformed_data",
+        "Malformed or corrupted HCI data",
+        r"malformed (?:hci |le )?(?:event|command complete)"
+        r"|unexpected (?:cc|event|subevent) 0x[0-9a-f]+ (?:length|with no status)"
+        r"|received unexpected hci event|last event is not cmd complete"
+        r"|invalid response length for|corrupted (?:acl|sco) packet"
+        r"|(?:acl|sco|iso) packet too small",
+        "The controller (or the transport to it) delivered an HCI event or "
+        "data packet the kernel could not parse. That points to a firmware "
+        "or driver bug, a flaky USB or UART link, or power problems. Update "
+        "the kernel and firmware, try another port or cable, and note the "
+        "event number in the message.",
+        category="hci",
+        severity=Severity.WARNING,
+    ),
+    _rule(
+        "scan_or_advertising_failed",
+        "Scanning or advertising failed",
+        r"failed to (?:disable|reenable) (?:le scan|adv)"
+        r"|unable to (?:disable scanning|add to allow list|remove from allow list"
+        r"|add to resolve list|set privacy mode|disable address resolution"
+        r"|disable ll privacy|enable ll privacy)"
+        r"|(?:disable|stop background|start background) scanning failed"
+        r"|pause advertising failed|inquiry failed: status|failed to cancel inquiry",
+        "The kernel could not change the adapter's scanning or advertising "
+        "state, so discovery or background reconnection may not work. Often "
+        "a controller that is busy, resetting or lacking a feature; restart "
+        "Bluetooth ('systemctl restart bluetooth') and look for a controller "
+        "reset or HCI timeout just before.",
+        category="adapter",
+        severity=Severity.WARNING,
+    ),
+    _rule(
+        "soc_setup_failed",
+        "Qualcomm or MediaTek adapter setup failed",
+        # Qualcomm (QCA) and MediaTek driver wording. Firmware-file lines are left
+        # to firmware_load_failure so one line is never counted twice.
+        r"^(?!.{0,300}(?:firmware|request file|change address)).{0,300}?(?:\bqca\b.{0,60}\b(?:failed|mismatch|wrong packet|error stat)"
+        r"|changing mediatek device address failed"
+        r"|failed to (?:power on data ram|(?:write|read) uhw reg|get (?:device id|fw \w+)"
+        r"|apply iso setting|register coredump|\w+ cbmcu)"
+        r"|cbmcu section query status error|unexpected cbmcu patch status"
+        r"|unsupported hardware variant)",
+        "A setup command that the driver sends to a Qualcomm (QCA) or MediaTek "
+        "adapter while bringing it up failed. The number in brackets is the "
+        "error code (-5 is an I/O error, -110 a timeout). The adapter may only "
+        "be partly initialised: check for a newer kernel and 'linux-firmware', "
+        "power-cycle it, and look at the lines just before for the first failure.",
         category="controller",
         severity=Severity.ERROR,
     ),

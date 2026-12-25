@@ -21,9 +21,13 @@ everywhere) and live. Accounts are optional on the backend (`BTLA_AUTH_MODE=off|
 | diagnostics | Diagnostics | data | `diagnostics.js` | findings and first errors |
 | charts | Statistics | data | `charts.js` | Chart.js canvases (colours read from tokens at draw time) |
 | reports | Reports | data | `reports.js` | Markdown report view + download |
+| compare | Compare | data | `compare.js`, `compare-model.js` | two upload slots, progress, verdict, problems table, areas, severity table, example lines, notes, report download (see below) |
 | login / register / reset | Sign in / Create account / Reset password | guest | `auth.js` | reset is hidden from the menu |
 | account | Account | user | `auth.js` | change password, sign out |
 | admin | Administration | admin | `admin.js` | users table, metrics (counts only) |
+
+**Compare tab (`#/compare`, `js/compare.js`).** Class names ATLAS styles (`css/compare.css`, not written yet; the `<link>` is NOT in `index.html` until the file exists, so no page requests a missing stylesheet): `.cmp .cmp-slot .cmp-slot--baseline .cmp-slot--candidate .cmp-verdict .cmp-verdict--pass .cmp-verdict--fail .cmp-summary .cmp-stat .cmp-stat--new .cmp-stat--fixed .cmp-stat--still .cmp-stat--worse .cmp-stat--better .cmp-stat--same .cmp-table .cmp-badge .cmp-badge--new .cmp-badge--fixed .cmp-badge--worse .cmp-badge--better .cmp-badge--same .cmp-areas .cmp-notes .cmp-example .cmp-empty`, plus `.cmp-slots` (wrapper of the two slots) and `.cmp-progress`. The page also reuses existing classes (`panel`, `dropzone`, `file-info`, `table`, `table-wrap`, `state-box`, `upload-actions`, `badge sev-*`).
+Test hooks to keep: ids `#compare-view #cmp-baseline-file #cmp-candidate-file #cmp-baseline-label #cmp-candidate-label #cmp-redact #cmp-run #cmp-retry #cmp-progress #cmp-error #cmp-verdict #cmp-names #cmp-reasons #cmp-summary #cmp-problems #cmp-areas #cmp-severity #cmp-examples #cmp-notes #cmp-unmatched #cmp-warnings #cmp-report #cmp-download #cmp-mock-note #cmp-baseline-info #cmp-candidate-info #cmp-baseline-uploaded`; attributes `data-verdict=pass|fail`, `data-stat=<key>` (with a `dd` child), `data-rule data-status data-trend` on problem rows, `data-level` on severity rows, `data-step data-state` on progress items. The two scrollable tables are `.table-wrap` regions with `tabindex="0"` (axe requires it); keep that when restyling.
 
 Shell (all in `index.html`, filled by `app.js`): skip link, `#sidebar` (`#nav`), top bar (`#menu-btn`, `#current`, `#health`, `#user-chip`,
 `#signout-header`, `#settings-btn`), `#mode-banner` (role=region "Notices"), `#main` (`data-route` is set to the active route), `dialog#settings`.

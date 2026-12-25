@@ -9,6 +9,10 @@ import { truncationSummary } from './model.js';
 // Report text cache for the current analysis only (id + origin).
 let cache = { key: null, report: null };
 
+// Forget the cached report when the signed-in person changes (defence in depth: the key is
+// analysis id + origin, so another person could not reach it, but nothing should outlive a session).
+export function resetReports() { cache = { key: null, report: null }; }
+
 export const MOCK_BANNER = '> MOCK DATA: recorded sample analysis (real backend output from an earlier run), not your log.\n\n';
 
 /** Filename for a download. Live: exactly what the backend named it. Mock: marked so it cannot be mistaken for a real report. */

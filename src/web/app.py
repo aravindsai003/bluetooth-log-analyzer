@@ -23,19 +23,28 @@ from src.auth.service import (
     EVENT_ANALYSIS_DELETED,
     AuthService,
 )
+from src.compare import comparison_filename, compare_results, render_markdown
 from src.config import ConfigError, Settings, load_configured_rules
 from src.contract import (
     ANALYZE_PATH,
     API_VERSION,
     CODE_INVALID_REQUEST,
+    CODE_NOT_FOUND,
+    COMPARE_PATH,
+    COMPARE_REPORT_PATH,
     ERROR_STATUS,
     HEALTH_PATH,
     LIST_PATH,
+    MESSAGE_COMPARE_INVALID_ID,
+    MESSAGE_COMPARE_MISSING,
+    MESSAGE_COMPARE_NOT_FOUND,
+    MESSAGE_COMPARE_SAME,
     MULTIPART_OVERHEAD_BYTES,
     REPORT_PATH,
     RESULT_PATH,
     PUBLIC_PATHS,
     PaginationError,
+    compare_report_link,
     error_body,
     health_body,
     list_body,
@@ -269,6 +278,103 @@ def create_app(
         if record is None:
             return _error(errors.not_found_response())
         return _json(200, record.result)
+
+    def _load_pair(request: Request, baseline: Optional[str], candidate: Optional[str]):
+        """Load the two analyses to compare: ``(baseline, candidate, None)`` or ``(None, None, error)``.
+
+        Both must belong to the caller. Unknown, expired, deleted and other people's analyses all
+        give the same not-found answer, as everywhere else.
+        """
+        owner = owner_of(request)
+        records = []
+        for field, value in (("baseline", baseline), ("candidate", candidate)):
+            if not value:
+                message = MESSAGE_COMPARE_MISSING.format(field=field)
+            elif not is_valid_analysis_id(value):
+                message = MESSAGE_COMPARE_INVALID_ID.format(field=field)
+            else:
+                records.append(value)
+                continue
+            return None, None, (
+                ERROR_STATUS[CODE_INVALID_REQUEST],
+                error_body(CODE_INVALID_REQUEST, message, {"field": field}),
+            )
+        if baseline == candidate:
+            return None, None, (
+                ERROR_STATUS[CODE_INVALID_REQUEST],
+                error_body(CODE_INVALID_REQUEST, MESSAGE_COMPARE_SAME, {"field": "candidate"}),
+            )
+        found = []
+        for field, analysis_id in zip(("baseline", "candidate"), records):
+            try:
+                record = store.get(analysis_id, **scoped(owner))
+            except Exception as exc:
+                logger.error("Comparison lookup failed: %s", errors.describe_failure(exc))
+                return None, None, errors.internal_error_response()
+            if record is None:
+                return None, None, (
+                    ERROR_STATUS[CODE_NOT_FOUND],
+                    error_body(CODE_NOT_FOUND, MESSAGE_COMPARE_NOT_FOUND.format(field=field),
+                               {"field": field}),
+                )
+            found.append(record)
+        return found[0], found[1], None
+
+    def _build_comparison(base, cand, baseline_label, candidate_label):
+        comparison = compare_results(
+            base.result, cand.result, baseline_label=baseline_label, candidate_label=candidate_label
+        )
+        filename = comparison_filename(base.analysis_id, cand.analysis_id)
+        return comparison, filename
+
+    @app.get(COMPARE_PATH)
+    def get_comparison(
+        request: Request,
+        baseline: Optional[str] = Query(None),
+        candidate: Optional[str] = Query(None),
+        baseline_label: Optional[str] = Query(None),
+        candidate_label: Optional[str] = Query(None),
+    ) -> JSONResponse:
+        base, cand, failure = _load_pair(request, baseline, candidate)
+        if failure is not None:
+            return _error(failure)
+        try:
+            comparison, filename = _build_comparison(base, cand, baseline_label, candidate_label)
+        except Exception as exc:
+            logger.error("Comparison failed: %s", errors.describe_failure(exc))
+            return _error(errors.internal_error_response())
+        comparison["report"] = compare_report_link(
+            base.analysis_id, cand.analysis_id,
+            comparison["baseline"]["label"], comparison["candidate"]["label"],
+        )
+        return _json(200, comparison)
+
+    @app.get(COMPARE_REPORT_PATH)
+    def get_comparison_report(
+        request: Request,
+        baseline: Optional[str] = Query(None),
+        candidate: Optional[str] = Query(None),
+        baseline_label: Optional[str] = Query(None),
+        candidate_label: Optional[str] = Query(None),
+    ) -> Response:
+        base, cand, failure = _load_pair(request, baseline, candidate)
+        if failure is not None:
+            return _error(failure)
+        try:
+            comparison, filename = _build_comparison(base, cand, baseline_label, candidate_label)
+            content = render_markdown(comparison)
+        except Exception as exc:
+            logger.error("Comparison report failed: %s", errors.describe_failure(exc))
+            return _error(errors.internal_error_response())
+        return Response(
+            content=content,
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="{}"'.format(filename),
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.get(REPORT_PATH)
     def get_report(request: Request, analysis_id: str) -> Response:

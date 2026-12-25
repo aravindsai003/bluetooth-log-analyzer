@@ -84,7 +84,7 @@ No parameters. Returns `200`:
 {
   "status": "ok",
   "version": "1.0",
-  "rule_count": 19,
+  "rule_count": 24,
   "limits": {
     "max_upload_bytes": 5242880,
     "max_line_length": 4096,
@@ -764,6 +764,486 @@ Limits of the email path, all by design and all answered with the same `202`:
 
 A one-time-code second factor (email OTP at sign-in) is **not implemented**.
 
+### 3.8 Comparing two builds (regression check)
+
+Compares an older build (**baseline**, "N-1") with a newer build (**candidate**, "N") and says
+which known problems are **new**, which are **fixed**, and which are **still present** (and
+whether they got worse or better). It works on two analyses that already exist, so the flow is:
+upload the baseline log with `POST /api/analyze`, upload the candidate log the same way, then
+call the endpoints below with the two `analysis_id` values. Both analyses also appear in the
+history as normal analyses. Nothing new is stored by a comparison.
+
+| Method and path | Returns |
+|---|---|
+| `GET /api/compare` | `200` JSON, the comparison object below |
+| `GET /api/compare/report` | `200` Markdown download of the same comparison |
+
+Query parameters (the same for both):
+
+| Parameter | Required | Meaning |
+|---|---|---|
+| `baseline` | yes | `analysis_id` of the older build |
+| `candidate` | yes | `analysis_id` of the newer build |
+| `baseline_label` | no | Name to show for the baseline (for example `Build 41`). Default `Baseline (N-1)` |
+| `candidate_label` | no | Name to show for the candidate. Default `Candidate (N)` |
+
+Labels are cleaned by the server: control and invisible characters are removed, MAC addresses
+are masked, white space is collapsed and the text is cut to 60 characters. Show the label from
+the response, not the one you sent.
+
+**Rules**
+
+- Both analyses must belong to the caller. With accounts on, another user's analysis is
+  reported exactly like one that does not exist, and the sign-in rules of section 3.7 apply
+  (`401 unauthorized` without a session).
+- Problems are matched **by detection rule** (`rule`). Only problems that a rule detects are
+  compared. Error lines that no rule matches are only counted (`unmatched_errors`).
+- Counts are matching log lines, so they depend on how long each log is. Use `per_1000` (the
+  count per 1,000 log entries) to compare logs of different length; `warnings` says when the
+  sizes differ a lot.
+- Only `GET` is allowed (`405 method_not_allowed` otherwise).
+
+**Errors**
+
+| HTTP | `code` | When | `details` |
+|---|---|---|---|
+| 400 | `invalid_request` | `baseline` or `candidate` is missing, is not 32 lowercase hex characters, or both are the same analysis | `{"field": "baseline"}` or `{"field": "candidate"}` |
+| 404 | `not_found` | An analysis does not exist, has expired, was deleted, or is not yours | `{"field": "baseline"}` or `{"field": "candidate"}` |
+| 401 | `unauthorized` | Accounts are required and there is no valid session | `{}` |
+| 500 | `internal_error` | Unexpected failure (no internal details) | `{}` |
+
+The report download has the same query parameters and errors.
+
+**Example** (a real comparison of the synthetic `sample_logs/compare_baseline.log` and
+`compare_candidate.log`, labelled `Build 41` and `Build 42`):
+
+<!-- example:compare-response -->
+```json
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-11T05:30:00Z",
+  "baseline": {
+    "analysis_id": "c0ffee01c0ffee01c0ffee01c0ffee01",
+    "label": "Build 41",
+    "source": "compare_baseline.log",
+    "generated_at": "2026-12-11T03:30:00Z",
+    "total_entries": 14,
+    "severity_counts": {
+      "ERROR": 5,
+      "WARNING": 0,
+      "INFO": 9
+    },
+    "finding_count": 5,
+    "time_span": {
+      "first": "3.401201",
+      "last": "30.000003"
+    },
+    "redacted": true
+  },
+  "candidate": {
+    "analysis_id": "c0ffee02c0ffee02c0ffee02c0ffee02",
+    "label": "Build 42",
+    "source": "compare_candidate.log",
+    "generated_at": "2026-12-11T04:30:00Z",
+    "total_entries": 18,
+    "severity_counts": {
+      "ERROR": 9,
+      "WARNING": 1,
+      "INFO": 8
+    },
+    "finding_count": 5,
+    "time_span": {
+      "first": "3.398842",
+      "last": "30.000003"
+    },
+    "redacted": true
+  },
+  "verdict": {
+    "status": "fail",
+    "outcome": "mixed",
+    "reasons": [
+      "New error-level problem: Connection refused or failed (1x)",
+      "Error-level problem got worse: HCI command timeout (from 2x to 5x)"
+    ]
+  },
+  "summary": {
+    "new": 2,
+    "fixed": 2,
+    "still_present": 3,
+    "worse": 1,
+    "better": 1,
+    "same": 1
+  },
+  "problems": [
+    {
+      "rule": "connection_refused",
+      "title": "Connection refused or failed",
+      "category": "connection",
+      "severity": "ERROR",
+      "advice": "The remote device rejected or dropped the connection. Check it is powered, in range, not connected elsewhere, and still paired.",
+      "status": "new",
+      "trend": null,
+      "delta": 1,
+      "baseline": null,
+      "candidate": {
+        "count": 1,
+        "per_1000": 55.56,
+        "first_seen": {
+          "timestamp": "19.554901",
+          "source": null,
+          "message": "bluetoothd[812]: Connection refused (111) for <MAC>"
+        },
+        "last_seen": {
+          "timestamp": "19.554901",
+          "source": null,
+          "message": "bluetoothd[812]: Connection refused (111) for <MAC>"
+        }
+      }
+    },
+    {
+      "rule": "pairing_problem",
+      "title": "Pairing problem",
+      "category": "pairing",
+      "severity": "WARNING",
+      "advice": "Pairing did not complete. Remove the device from both sides ('bluetoothctl remove <MAC>') and pair again.",
+      "status": "new",
+      "trend": null,
+      "delta": 2,
+      "baseline": null,
+      "candidate": {
+        "count": 2,
+        "per_1000": 111.11,
+        "first_seen": {
+          "timestamp": "16.770456",
+          "source": null,
+          "message": "bluetoothd[812]: Pairing failed with device <MAC>"
+        },
+        "last_seen": {
+          "timestamp": "17.205310",
+          "source": null,
+          "message": "bluetoothd[812]: Retrying pairing with device <MAC>"
+        }
+      }
+    },
+    {
+      "rule": "hci_command_timeout",
+      "title": "HCI command timeout",
+      "category": "hci",
+      "severity": "ERROR",
+      "advice": "The controller stopped answering HCI commands. Check the adapter firmware and USB power management (try a different port, 'usbcore.autosuspend=-1'), then reload the driver.",
+      "status": "still_present",
+      "trend": "worse",
+      "delta": 3,
+      "baseline": {
+        "count": 2,
+        "per_1000": 142.86,
+        "first_seen": {
+          "timestamp": "9.730114",
+          "source": "Bluetooth",
+          "message": "hci0: command 0x0c03 tx timeout"
+        },
+        "last_seen": {
+          "timestamp": "18.903366",
+          "source": "Bluetooth",
+          "message": "hci0: command 0x0c03 tx timeout"
+        }
+      },
+      "candidate": {
+        "count": 5,
+        "per_1000": 277.78,
+        "first_seen": {
+          "timestamp": "7.310987",
+          "source": "Bluetooth",
+          "message": "hci0: command 0x0c03 tx timeout"
+        },
+        "last_seen": {
+          "timestamp": "13.100875",
+          "source": "Bluetooth",
+          "message": "hci0: command 0x0c03 tx timeout"
+        }
+      }
+    },
+    {
+      "rule": "controller_reset",
+      "title": "Controller reset or hardware error",
+      "category": "controller",
+      "severity": "WARNING",
+      "advice": "The controller was reset or reported a hardware error. This is often recovery from an earlier failure: look at the entries just before it.",
+      "status": "still_present",
+      "trend": "same",
+      "delta": 0,
+      "baseline": {
+        "count": 1,
+        "per_1000": 71.43,
+        "first_seen": {
+          "timestamp": "21.114520",
+          "source": "Bluetooth",
+          "message": "hci0: Controller reset complete"
+        },
+        "last_seen": {
+          "timestamp": "21.114520",
+          "source": "Bluetooth",
+          "message": "hci0: Controller reset complete"
+        }
+      },
+      "candidate": {
+        "count": 1,
+        "per_1000": 55.56,
+        "first_seen": {
+          "timestamp": "15.640021",
+          "source": "Bluetooth",
+          "message": "hci0: Controller reset complete"
+        },
+        "last_seen": {
+          "timestamp": "15.640021",
+          "source": "Bluetooth",
+          "message": "hci0: Controller reset complete"
+        }
+      }
+    },
+    {
+      "rule": "hci_opcode_failed",
+      "title": "HCI opcode failed",
+      "category": "hci",
+      "severity": "ERROR",
+      "advice": "A specific HCI command was rejected or timed out (-110 means timeout). Note the opcode and compare it with the Bluetooth specification and the vendor firmware notes.",
+      "status": "still_present",
+      "trend": "better",
+      "delta": -1,
+      "baseline": {
+        "count": 2,
+        "per_1000": 142.86,
+        "first_seen": {
+          "timestamp": "9.730490",
+          "source": "Bluetooth",
+          "message": "hci0: Opcode 0x0c03 failed: -110"
+        },
+        "last_seen": {
+          "timestamp": "18.903701",
+          "source": "Bluetooth",
+          "message": "hci0: Opcode 0x0c03 failed: -110"
+        }
+      },
+      "candidate": {
+        "count": 1,
+        "per_1000": 55.56,
+        "first_seen": {
+          "timestamp": "13.101333",
+          "source": "Bluetooth",
+          "message": "hci0: Opcode 0x0c03 failed: -110"
+        },
+        "last_seen": {
+          "timestamp": "13.101333",
+          "source": "Bluetooth",
+          "message": "hci0: Opcode 0x0c03 failed: -110"
+        }
+      }
+    },
+    {
+      "rule": "firmware_load_failure",
+      "title": "Firmware load failure",
+      "category": "firmware",
+      "severity": "ERROR",
+      "advice": "The kernel could not load adapter firmware. Install or update 'linux-firmware' and check the file named in the message exists under /lib/firmware.",
+      "status": "fixed",
+      "trend": null,
+      "delta": -1,
+      "baseline": {
+        "count": 1,
+        "per_1000": 71.43,
+        "first_seen": {
+          "timestamp": "4.118850",
+          "source": "Bluetooth",
+          "message": "hci0: Direct firmware load for intel/ibt-19-0-4.sfi failed with error -2"
+        },
+        "last_seen": {
+          "timestamp": "4.118850",
+          "source": "Bluetooth",
+          "message": "hci0: Direct firmware load for intel/ibt-19-0-4.sfi failed with error -2"
+        }
+      },
+      "candidate": null
+    },
+    {
+      "rule": "acl_unknown_handle",
+      "title": "Data for an unknown connection",
+      "category": "connection",
+      "severity": "WARNING",
+      "advice": "Data arrived for a connection the kernel no longer knows, usually right after a disconnect. One or two are harmless; many suggest an unstable link or controller.",
+      "status": "fixed",
+      "trend": null,
+      "delta": -2,
+      "baseline": {
+        "count": 2,
+        "per_1000": 142.86,
+        "first_seen": {
+          "timestamp": "14.221007",
+          "source": "Bluetooth",
+          "message": "hci0: ACL packet for unknown connection handle 12"
+        },
+        "last_seen": {
+          "timestamp": "24.500012",
+          "source": "Bluetooth",
+          "message": "hci0: SCO packet for unknown connection handle 7"
+        }
+      },
+      "candidate": null
+    }
+  ],
+  "categories": [
+    {
+      "category": "pairing",
+      "new": 1,
+      "fixed": 0,
+      "still_present": 0,
+      "baseline_count": 0,
+      "candidate_count": 2,
+      "outcome": "regressed"
+    },
+    {
+      "category": "connection",
+      "new": 1,
+      "fixed": 1,
+      "still_present": 0,
+      "baseline_count": 2,
+      "candidate_count": 1,
+      "outcome": "mixed"
+    },
+    {
+      "category": "hci",
+      "new": 0,
+      "fixed": 0,
+      "still_present": 2,
+      "baseline_count": 4,
+      "candidate_count": 6,
+      "outcome": "mixed"
+    },
+    {
+      "category": "controller",
+      "new": 0,
+      "fixed": 0,
+      "still_present": 1,
+      "baseline_count": 1,
+      "candidate_count": 1,
+      "outcome": "unchanged"
+    },
+    {
+      "category": "firmware",
+      "new": 0,
+      "fixed": 1,
+      "still_present": 0,
+      "baseline_count": 1,
+      "candidate_count": 0,
+      "outcome": "improved"
+    }
+  ],
+  "severity_counts": {
+    "ERROR": {
+      "baseline": 5,
+      "candidate": 9,
+      "delta": 4
+    },
+    "WARNING": {
+      "baseline": 0,
+      "candidate": 1,
+      "delta": 1
+    },
+    "INFO": {
+      "baseline": 9,
+      "candidate": 8,
+      "delta": -1
+    }
+  },
+  "log_size": {
+    "baseline_entries": 14,
+    "candidate_entries": 18,
+    "ratio": 1.29,
+    "comparable": true
+  },
+  "unmatched_errors": {
+    "baseline": 0,
+    "candidate": 1
+  },
+  "warnings": [
+    {
+      "code": "more_unmatched_errors",
+      "message": "The candidate has more error lines that no known rule matches (0 before, 1 now). Read them in the candidate's log entries: they may be a new problem this tool does not detect yet."
+    }
+  ],
+  "report": {
+    "available": true,
+    "filename": "bluetooth-compare-c0ffee01-c0ffee02.md",
+    "url": "/api/compare/report?baseline=c0ffee01c0ffee01c0ffee01c0ffee01&candidate=c0ffee02c0ffee02c0ffee02c0ffee02&baseline_label=Build+41&candidate_label=Build+42"
+  }
+}
+```
+
+**The comparison object**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | string | Contract version of this object (`"1.0"`) |
+| `generated_at` | string | When the comparison was made (UTC, ISO 8601) |
+| `baseline` / `candidate` | object | The two builds (fields below) |
+| `baseline.analysis_id`, `candidate.analysis_id` | string | The analysis IDs you sent |
+| `label` | string | Cleaned display name of the build |
+| `source` | string | Name of the uploaded log file |
+| `generated_at` (inside a build) | string | When that analysis ran |
+| `total_entries` | integer | Log lines analysed |
+| `severity_counts` | object | Integers for `ERROR`, `WARNING`, `INFO` |
+| `finding_count` | integer | Number of known problems found in that build |
+| `time_span` | object | `first` and `last` log timestamp, as logged (strings or `null`) |
+| `redacted` | boolean | Whether that analysis masked MAC addresses |
+| `verdict.status` | string | `pass` or `fail`. `fail` when an **error-level** problem is new or got worse. Warnings alone never fail |
+| `verdict.outcome` | string | `regressed`, `improved`, `mixed` or `unchanged`: what changed, whatever the policy |
+| `verdict.reasons` | array of strings | Why it failed (empty on pass). Safe to show |
+| `summary` | object | Integers `new`, `fixed`, `still_present`, `worse`, `better`, `same` |
+| `problems` | array | One row per problem found in either build, **regressions first** (new, then worse, then same, better, fixed; errors before warnings) |
+| `categories` | array | One row per Bluetooth area, regressions first (fields below) |
+| `severity_counts` (top level) | object | For each of `ERROR`, `WARNING`, `INFO`: `baseline`, `candidate` and `delta` |
+| `log_size` | object | `baseline_entries`, `candidate_entries`, `ratio` (larger divided by smaller, `null` if a log is empty) and `comparable` (`true` when the ratio is at most 3) |
+| `unmatched_errors` | object | `baseline` and `candidate`: error lines that no rule matched, or `null` when the result does not carry every error line |
+| `warnings` | array | Notes for the reader: `code` and `message` (codes below) |
+| `report` | object | `available`, `filename` and `url` of the Markdown download, relative to the base URL |
+
+A row of `problems`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `rule` | string | Detection rule id (see the rule table in section 4) |
+| `title` | string | Human title |
+| `category` | string | Area, for example `hci`, `firmware`, `pairing` |
+| `severity` | string | `ERROR` or `WARNING` for the built-in rules (`INFO` only for a custom rule). Only `ERROR` can fail the verdict |
+| `advice` | string | Suggested first step |
+| `status` | string | `new` (only in the candidate), `fixed` (only in the baseline) or `still_present` |
+| `trend` | string \| null | `worse`, `better` or `same` for `still_present`; `null` otherwise |
+| `delta` | integer | Candidate count minus baseline count (negative is better) |
+| `baseline` / `candidate` | object \| null | `null` when the problem is not in that build; otherwise `count`, `per_1000` (number or `null`), `first_seen` and `last_seen` |
+| `first_seen` / `last_seen` | object \| null | An example line: `timestamp`, `source`, `message` (MAC addresses masked as in the analysis) |
+
+A row of `categories`: `category`, `new`, `fixed`, `still_present` (integers),
+`baseline_count`, `candidate_count` (matching lines) and `outcome` (as `verdict.outcome`, for
+that area).
+
+`warnings[].code` is one of: `identical_logs` (the two look the same, check the selection),
+`different_log_sizes` (counts are not directly comparable), `candidate_looks_older` (the
+candidate log is entirely older than the baseline, and both have ISO timestamps: check they
+are not swapped), `redaction_differs` (one masks MAC addresses, the other does not) and
+`more_unmatched_errors` (the candidate has more error lines that no rule recognises).
+
+**Report download** (`GET /api/compare/report`): `Content-Type: text/markdown; charset=utf-8`,
+`Content-Disposition: attachment; filename="bluetooth-compare-<8 baseline id chars>-<8 candidate
+id chars>.md"` (the same name is in `report.filename`), `Cache-Control: no-store`.
+
+**Command line** (same engine and limits, no server needed):
+`python -m src.compare_cli OLD.log NEW.log [--format text|json|markdown] [--baseline-label NAME]
+[--candidate-label NAME] [-o FILE] [--fail-on-regression]`. Exit status `0` compared, `1` the
+verdict is `fail` and `--fail-on-regression` was given, `2` a file or option problem.
+
+**Limits of this version:** problems are matched by rule only (no line-by-line comparison of
+messages), so a failure that no rule detects is only visible as an increase in
+`unmatched_errors`. Two comparisons of the same pair are not saved; compare again any time.
+
 ## 4. The analysis result object
 
 Returned by `POST /api/analyze` and `GET /api/results/{analysis_id}`.
@@ -863,6 +1343,11 @@ with a rules file, so treat `rule` and `category` as open sets of strings.
 | `l2cap_data_error` | `connection` | WARNING | L2CAP data dropped or rejected |
 | `controller_reset_failed` | `controller` | ERROR | Controller reset failed |
 | `vendor_command_failed` | `controller` | ERROR | Vendor control command failed or timed out |
+| `page_timeout` | `connection` | ERROR | Remote device did not answer (page timeout) |
+| `vendor_setup_failed` | `controller` | ERROR | Adapter setup command failed (vendor driver) |
+| `hci_malformed_data` | `hci` | WARNING | Malformed or corrupted HCI data |
+| `scan_or_advertising_failed` | `adapter` | WARNING | Scanning or advertising failed |
+| `soc_setup_failed` | `controller` | ERROR | Qualcomm or MediaTek adapter setup failed |
 
 ## 5. Errors
 
@@ -1329,6 +1814,9 @@ Optional settings (environment variables):
 | 1.0 | 2026-12-17 | Compatible, **off by default** (`BTLA_AUTH_MODE=off` changes nothing for existing clients): optional accounts (section 3.7). New endpoints under `/api/auth/` and `/api/admin/` (`GET /api/auth/config` is always available); with `BTLA_AUTH_MODE=required` every other `/api/` endpoint needs `Authorization: Bearer <token>`, and analyses and history become per user. New error codes `unauthorized` (401), `invalid_credentials` (401), `conflict` (409), `invalid_token` (400) and `email_not_configured` (501); `403 forbidden` gains `details.reason` values `admin_required` and `registration_closed`; CORS now allows `PATCH` and the `Authorization` header; new settings `BTLA_AUTH_MODE`, `BTLA_REGISTRATION`, `BTLA_SESSION_TTL_SECONDS`, `BTLA_RESET_TTL_SECONDS`, `BTLA_LOGIN_MAX_FAILURES`, `BTLA_LOGIN_LOCKOUT_SECONDS`. The database schema moves to version 2 (forward-only) |
 | 1.0 | 2026-12-18 | Compatible, accounts only: sign-in, registration and password-reset calls are rate limited per client address (section 3.7). New error code `rate_limited` (429, with `Retry-After`); new settings `BTLA_RATE_LIMIT_ATTEMPTS` and `BTLA_RATE_LIMIT_WINDOW_SECONDS`. `GET /api/auth/config` and `/api/health` are unchanged |
 | 1.0 | 2026-12-19 | Compatible, no response changes: password-reset emails can now be delivered through an SMTP server configured with the new `BTLA_SMTP_*` settings (section 3.7, section 9). Without `BTLA_SMTP_HOST` nothing changes (`501 email_not_configured`). |
+| 1.0 | 2026-12-23 | Compatible, no endpoint or field changed: one new built-in detection rule `page_timeout` (`rule_count` in health is now 20), and the `pairing_problem` rule also matches BlueZ's authentication timeout, rejection and `AuthenticationFailed` wording, so some existing logs report one more finding. Clients must already ignore unknown `rule` names. |
+| 1.0 | 2026-12-23 | Compatible, no endpoint or field changed: three more built-in detection rules (`vendor_setup_failed`, `hci_malformed_data`, `scan_or_advertising_failed`; `rule_count` in health is now 23), and the `firmware_load_failure`, `usb_transport_error`, `pairing_problem` and `vendor_command_failed` rules match more kernel wording, so some existing logs report more findings. Clients must already ignore unknown `rule` names. |
+| 1.0 | 2026-12-23 | Compatible, no endpoint or field changed: one new built-in detection rule `soc_setup_failed` for Qualcomm (QCA) and MediaTek setup failures (`rule_count` in health is now 24), and `firmware_load_failure` also matches MediaTek truncated-firmware and QCA missing-file wording, so some existing logs report more findings. Clients must already ignore unknown `rule` names. |
 
 ## 11. Open items to confirm
 

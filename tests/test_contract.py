@@ -11,9 +11,12 @@ from pathlib import Path
 
 import pytest
 
+from src import compare as compare_module
 from src import config as config_module
 from src.config import Settings
 from src.contract import (
+    COMPARE_PATH,
+    COMPARE_REPORT_PATH,
     ANALYZE_PATH,
     API_VERSION,
     ERROR_STATUS,
@@ -100,7 +103,7 @@ def test_every_error_code_has_a_documented_example():
 
 
 def test_endpoint_paths_are_documented():
-    for path in (HEALTH_PATH, ANALYZE_PATH, RESULT_PATH, REPORT_PATH):
+    for path in (HEALTH_PATH, ANALYZE_PATH, RESULT_PATH, REPORT_PATH, COMPARE_PATH, COMPARE_REPORT_PATH):
         assert f"`{path}`" in DOC or f"`GET {path}`" in DOC or f"`POST {path}`" in DOC, path
 
 
@@ -308,3 +311,67 @@ def test_the_list_body_has_exactly_the_documented_fields_in_order():
     assert entry["total_entries"] == record.result["total_entries"]
     assert entry["redacted"] is True
     json.dumps(body)  # serialisable as is
+
+
+# --- build comparison (section 3.8) -----------------------------------------
+
+def _compare_section():
+    start = DOC.index("### 3.8 Comparing two builds")
+    return DOC[start:DOC.index("## 4. The analysis result object")]
+
+
+def test_every_comparison_field_is_documented():
+    section = _compare_section()
+    comparison = example_objects()["compare-response"]
+
+    for key in comparison:
+        assert f"`{key}`" in section or f"`{key}." in section, f"comparison field {key} is not documented"
+    for key in comparison["baseline"]:
+        assert f"`{key}`" in section, f"build field {key} is not documented"
+    for key in comparison["verdict"]:
+        assert f"`verdict.{key}`" in section, f"verdict field {key} is not documented"
+    for key in comparison["summary"]:
+        assert f"`{key}`" in section
+    for key in comparison["problems"][0]:
+        assert f"| `{key}` |" in section or f"`{key}`" in section, f"problem field {key}"
+    for key in comparison["problems"][0]["candidate"]:
+        assert f"`{key}`" in section
+    for key in comparison["categories"][0]:
+        assert f"`{key}`" in section, f"category field {key}"
+    for key in comparison["log_size"]:
+        assert f"`{key}`" in section
+    for key in comparison["report"]:
+        assert f"`{key}`" in section
+
+
+def test_every_comparison_warning_code_is_documented():
+    section = _compare_section()
+    for code in (
+        compare_module.WARN_IDENTICAL, compare_module.WARN_SIZE, compare_module.WARN_ORDER,
+        compare_module.WARN_REDACTION, compare_module.WARN_UNMATCHED,
+    ):
+        assert f"`{code}`" in section, code
+
+
+def test_documented_comparison_example_is_a_real_comparison_of_the_sample_logs():
+    comparison = example_objects()["compare-response"]
+
+    assert comparison["baseline"]["source"] == "compare_baseline.log"
+    assert comparison["candidate"]["source"] == "compare_candidate.log"
+    assert comparison["report"]["url"].startswith(COMPARE_REPORT_PATH + "?baseline=")
+    assert comparison["report"]["filename"].startswith("bluetooth-compare-")
+    assert comparison["schema_version"] == "1.0"
+
+
+def test_comparison_policy_and_limits_are_documented():
+    section = _compare_section()
+    for text in ("error-level", "never fail", "per_1000", "`invalid_request`", "`not_found`",
+                 "python -m src.compare_cli", "--fail-on-regression"):
+        assert text in section, text
+
+
+def test_compare_example_file_for_the_frontend_is_current():
+    """docs/examples/compare-response.json is what the frontend copies into its demo data."""
+    path = DOC_PATH.parent / "examples" / "compare-response.json"
+
+    assert json.loads(path.read_text(encoding="utf-8")) == example_objects()["compare-response"]

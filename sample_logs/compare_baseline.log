@@ -1,0 +1,14 @@
+[    3.401201] Bluetooth: Core ver 2.22
+[    3.401219] NET: Registered PF_BLUETOOTH protocol family
+[    3.401221] Bluetooth: HCI device and connection manager initialized
+[    3.401230] Bluetooth: HCI socket layer initialized
+[    4.002118] Bluetooth: hci0: Bootloader revision 0.4 build 0 week 30 2018
+[    4.118850] Bluetooth: hci0: Direct firmware load for intel/ibt-19-0-4.sfi failed with error -2
+[    9.730114] Bluetooth: hci0: command 0x0c03 tx timeout
+[    9.730490] Bluetooth: hci0: Opcode 0x0c03 failed: -110
+[   14.221007] Bluetooth: hci0: ACL packet for unknown connection handle 12
+[   18.903366] Bluetooth: hci0: command 0x0c03 tx timeout
+[   18.903701] Bluetooth: hci0: Opcode 0x0c03 failed: -110
+[   21.114520] Bluetooth: hci0: Controller reset complete
+[   24.500012] Bluetooth: hci0: SCO packet for unknown connection handle 7
+[   30.000003] Bluetooth: MGMT ver 1.22
