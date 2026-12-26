@@ -23,6 +23,24 @@ class StorageError(Exception):
     """Raised when a store cannot be opened or used (bad path, damaged database, ...)."""
 
 
+# Which limit a refused save hit (``StorageFullError.scope``).
+SCOPE_USER = "user"      # the person's own quota
+SCOPE_SERVER = "server"  # the global stored-data budget
+SCOPE_DISK = "disk"      # the free-disk reserve, or the disk itself is full
+
+
+class StorageFullError(StorageError):
+    """Raised when a save would pass a storage limit. Nothing was stored and nothing was changed.
+
+    Attributes:
+        scope: ``"user"``, ``"server"`` or ``"disk"`` (see the ``SCOPE_*`` constants).
+    """
+
+    def __init__(self, scope: str, message: str = "") -> None:
+        super().__init__(message or f"storage is full ({scope})")
+        self.scope = scope
+
+
 @dataclass(frozen=True)
 class ListedAnalysis:
     """One row of the history list: a summary of a stored analysis."""

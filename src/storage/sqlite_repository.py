@@ -29,6 +29,7 @@ addresses, so the database can too; see the security notes in the README.
 
 import json
 import os
+import shutil
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -38,6 +39,10 @@ from typing import Any, Callable, Iterator, List, Optional, Union
 from src.service import AnalysisRecord, is_valid_analysis_id
 from src.storage.accounting import stored_bytes as count_stored_bytes
 from src.storage.base import (
+    SCOPE_DISK,
+    SCOPE_SERVER,
+    SCOPE_USER,
+    StorageFullError,
     ListedAnalysis,
     ResultPage,
     StorageError,
@@ -70,6 +75,19 @@ class SqliteAnalysisRepository:
             ``False``: it knows nothing about the server's retention, and with a different one it
             would delete analyses the server still serves. Opening then only applies schema
             upgrades, so it deletes nothing.
+        user_quota_bytes: The most one user's analyses may count (see ``accounting.py`` for what
+            counts). ``None``: no limit. A save that would pass it raises ``StorageFullError``.
+        storage_budget_bytes: The same, for all analyses together (including ones without an
+            owner). ``None``: no limit.
+        min_free_disk_bytes: A save is refused when it would leave less than this much free disk
+            space where the database lives. ``None``: not checked.
+        free_disk_bytes: Returns the free disk space in bytes; replaceable in tests. Default:
+            the free space of the database's folder.
+
+    The three limits are checked inside the same write transaction that stores the analysis,
+    after expired analyses are purged and after a replaced analysis of the same ID is removed, so
+    two uploads at the same moment cannot both pass a check that only one of them fits. A refused
+    save changes nothing (the transaction is rolled back).
 
     Raises:
         ValueError: If ``max_items`` or ``ttl_seconds`` is out of range.
@@ -84,6 +102,10 @@ class SqliteAnalysisRepository:
         ttl_seconds: float = DEFAULT_TTL_SECONDS,
         clock: Callable[[], float] = time.time,
         purge_on_open: bool = True,
+        user_quota_bytes: Optional[int] = None,
+        storage_budget_bytes: Optional[int] = None,
+        min_free_disk_bytes: Optional[int] = None,
+        free_disk_bytes: Optional[Callable[[], int]] = None,
     ) -> None:
         if max_items < 1:
             raise ValueError("max_items must be at least 1")
@@ -103,6 +125,10 @@ class SqliteAnalysisRepository:
         self._ttl_seconds = ttl_seconds
         self._clock = clock
         self._purge_on_open = purge_on_open
+        self._user_quota = user_quota_bytes
+        self._budget = storage_budget_bytes
+        self._min_free = min_free_disk_bytes
+        self._free_disk = free_disk_bytes or self._default_free_disk
         self._prepare_files()
         self._initialise()
 
@@ -156,6 +182,7 @@ class SqliteAnalysisRepository:
                         "DELETE FROM analyses WHERE analysis_id = ? AND owner_id = ?",
                         (record.analysis_id, owner_id),
                     )
+                self._enforce_limits(conn, owner_id, counted)
                 conn.execute(
                     "INSERT INTO analyses (analysis_id, saved_at_ms, created_at, schema_version, "
                     "source_name, redacted, size_bytes, total_entries, error_count, warning_count, "
@@ -355,6 +382,12 @@ class SqliteAnalysisRepository:
             return work(conn)
         except StorageError:
             raise
+        except sqlite3.OperationalError as exc:
+            if _is_disk_full(exc):
+                # The disk filled up under the write. The transaction was rolled back, so what was
+                # stored before is untouched.
+                raise StorageFullError(SCOPE_DISK) from exc
+            raise StorageError(f"could not {action}: {exc}") from exc
         except (sqlite3.Error, UnicodeError, OverflowError) as exc:
             raise StorageError(f"could not {action}: {exc}") from exc
         finally:
@@ -372,6 +405,36 @@ class SqliteAnalysisRepository:
                 conn.execute("ROLLBACK")
             raise
         conn.execute("COMMIT")
+
+    # --- storage limits ------------------------------------------------------
+
+    def _default_free_disk(self) -> int:
+        return shutil.disk_usage(self._path.parent).free
+
+    def _enforce_limits(self, conn: sqlite3.Connection, owner_id: Optional[str], counted: int) -> None:
+        """Refuse the save (StorageFullError) when it would pass a limit.
+
+        Called inside the write transaction, before the new rows are inserted, so the sums see
+        exactly what is stored now. ``counted`` is what the new analysis adds.
+        """
+        if self._user_quota is not None and owner_id is not None:
+            used = conn.execute(
+                "SELECT COALESCE(SUM(stored_bytes), 0) FROM analyses WHERE owner_id = ?", (owner_id,)
+            ).fetchone()[0]
+            if used + counted > self._user_quota:
+                raise StorageFullError(SCOPE_USER)
+        if self._budget is not None:
+            used = conn.execute("SELECT COALESCE(SUM(stored_bytes), 0) FROM analyses").fetchone()[0]
+            if used + counted > self._budget:
+                raise StorageFullError(SCOPE_SERVER)
+        if self._min_free is not None:
+            try:
+                free = self._free_disk()
+            except OSError as exc:
+                # Cannot tell how much room there is: do not write blind.
+                raise StorageError(f"could not check the free disk space: {exc}") from exc
+            if free - counted < self._min_free:
+                raise StorageFullError(SCOPE_DISK)
 
     # --- retention -----------------------------------------------------------
 
@@ -398,6 +461,11 @@ class SqliteAnalysisRepository:
             return
         oldest: List[tuple] = conn.execute(oldest_sql, scope + (surplus,)).fetchall()
         conn.executemany("DELETE FROM analyses WHERE analysis_id = ?", oldest)
+
+
+def _is_disk_full(exc: sqlite3.OperationalError) -> bool:
+    """True for SQLite's "database or disk is full" (SQLITE_FULL, 13)."""
+    return getattr(exc, "sqlite_errorcode", None) == 13 or "disk is full" in str(exc).lower()
 
 
 # Fixed SQL texts. Nothing from a request is ever placed into them: values travel only as bound

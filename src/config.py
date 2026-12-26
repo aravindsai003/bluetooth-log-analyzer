@@ -30,6 +30,11 @@ BTLA_STORE_TTL_SECONDS   3600 / 30d  How long a result stays available (up to 36
 BTLA_DB_PATH             (none)      SQLite database file for saved analyses and
                                      history; survives restarts. ``python -m
                                      src.web`` defaults it to DEFAULT_DB_PATH
+BTLA_USER_QUOTA_BYTES    50MiB       The most one user's stored analyses may count (database only).
+                                     A number of bytes or a size such as ``50MiB``; ``0`` = no limit
+BTLA_STORAGE_BUDGET_BYTES 2GiB       The same for all stored analyses together (database only); ``0`` = off
+BTLA_MIN_FREE_DISK_BYTES 500MiB      An analysis is refused if it would leave less free disk space than
+                                     this where the database lives (database only); ``0`` = off
 BTLA_STORE_DIR           (none)      Folder of JSON files to keep results in
                                      instead (ignored when BTLA_DB_PATH is set)
 BTLA_RULES_FILE          (none)      JSON rules file replacing the built-in rules
@@ -73,6 +78,9 @@ from typing import List, Mapping, Optional, Tuple
 from src.detectors import Rule, load_rules_file
 
 MIB = 1024 * 1024
+DEFAULT_USER_QUOTA_BYTES = 50 * MIB
+DEFAULT_STORAGE_BUDGET_BYTES = 2048 * MIB
+DEFAULT_MIN_FREE_DISK_BYTES = 500 * MIB
 
 # Where ``python -m src.web`` keeps the history database unless told otherwise.
 DEFAULT_DB_PATH = "~/.local/share/bluetooth-log-analyzer/analyses.db"
@@ -126,6 +134,10 @@ class Settings:
     store_ttl_seconds: int = 3600
     store_dir: Optional[str] = None
     db_path: Optional[str] = None
+    # Storage protection (database only). 0 switches a limit off.
+    user_quota_bytes: int = DEFAULT_USER_QUOTA_BYTES
+    storage_budget_bytes: int = DEFAULT_STORAGE_BUDGET_BYTES
+    min_free_disk_bytes: int = DEFAULT_MIN_FREE_DISK_BYTES
     rules_file: Optional[str] = None
     cors_origins: Tuple[str, ...] = DEFAULT_CORS_ORIGINS
     allowed_hosts: Tuple[str, ...] = DEFAULT_ALLOWED_HOSTS
@@ -225,6 +237,12 @@ class Settings:
             ),
             store_dir=store_dir,
             db_path=db_path,
+            user_quota_bytes=_size_setting(
+                source, "BTLA_USER_QUOTA_BYTES", defaults.user_quota_bytes),
+            storage_budget_bytes=_size_setting(
+                source, "BTLA_STORAGE_BUDGET_BYTES", defaults.storage_budget_bytes),
+            min_free_disk_bytes=_size_setting(
+                source, "BTLA_MIN_FREE_DISK_BYTES", defaults.min_free_disk_bytes),
             rules_file=rules_file,
             cors_origins=origins,
             allowed_hosts=hosts,
@@ -331,6 +349,17 @@ def _int_setting(
     if not minimum <= value <= maximum:
         raise ConfigError(f"{name} must be between {minimum} and {maximum}, got {value}")
     return value
+
+
+def _size_setting(source: Mapping[str, str], name: str, default: int) -> int:
+    """Read a size setting: bytes, or a number with a binary unit (``50MiB``). 0 = off."""
+    raw = source.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return parse_byte_size(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name}: {exc}") from None
 
 
 def maintenance_database(env: Optional[Mapping[str, str]] = None) -> Tuple[Optional[str], int]:

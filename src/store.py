@@ -140,6 +140,10 @@ def create_store(settings: Settings) -> ResultStore:
                 settings.db_path,
                 max_items=settings.store_max_items,
                 ttl_seconds=settings.store_ttl_seconds,
+                # 0 switches a limit off.
+                user_quota_bytes=settings.user_quota_bytes or None,
+                storage_budget_bytes=settings.storage_budget_bytes or None,
+                min_free_disk_bytes=settings.min_free_disk_bytes or None,
             )
         except StorageError as exc:
             raise ConfigError(f"BTLA_DB_PATH: {exc}") from exc

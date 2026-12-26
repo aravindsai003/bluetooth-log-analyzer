@@ -9,6 +9,7 @@ from src.contract import (
     CODE_METHOD_NOT_ALLOWED,
     CODE_MISSING_FILE,
     CODE_NOT_FOUND,
+    CODE_STORAGE_FULL,
     ERROR_STATUS,
     MESSAGE_INTERNAL_ERROR,
     MESSAGE_INVALID_REQUEST,
@@ -16,6 +17,7 @@ from src.contract import (
     MESSAGE_MISSING_FILE,
     MESSAGE_NOT_FOUND,
     MESSAGE_ROUTE_NOT_FOUND,
+    MESSAGE_STORAGE_FULL,
     error_body,
 )
 from src.service import UploadError
@@ -62,6 +64,18 @@ def validation_response(errors: Iterable[Dict[str, Any]]) -> Response:
 def not_found_response() -> Response:
     """Response for an unknown, malformed or expired analysis ID."""
     return ERROR_STATUS[CODE_NOT_FOUND], error_body(CODE_NOT_FOUND, MESSAGE_NOT_FOUND)
+
+
+def storage_full_response(scope: str) -> Response:
+    """Response (507) for an analysis that was not saved because a storage limit was reached.
+
+    ``details.scope`` says which one (``user``, ``server`` or ``disk``). No sizes are given: they
+    would reveal how much other people have stored.
+    """
+    scope = scope if scope in MESSAGE_STORAGE_FULL else "server"
+    return ERROR_STATUS[CODE_STORAGE_FULL], error_body(
+        CODE_STORAGE_FULL, MESSAGE_STORAGE_FULL[scope], {"scope": scope}
+    )
 
 
 def internal_error_response() -> Response:
