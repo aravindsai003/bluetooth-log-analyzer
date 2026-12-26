@@ -64,7 +64,7 @@ from src.web.guard import CORS_EXPOSE_HEADERS, RequestGuardMiddleware
 from src.web.limits import BodySizeLimitMiddleware
 from src.web.maildispatch import MailDispatcher
 from src.web.ratelimit import RateLimitMiddleware, SlidingWindowLimiter
-from src.web.site import SiteMiddleware
+from src.web.site import SiteMiddleware, SiteRules
 
 logger = logging.getLogger("btla.web")
 
@@ -109,6 +109,7 @@ def create_app(
     mailer: Optional[Mailer] = None,
     auth_service: Optional[AuthService] = None,
     rate_limiter: Optional[SlidingWindowLimiter] = None,
+    site_rules: Optional[SiteRules] = None,
 ) -> FastAPI:
     """Build the application.
 
@@ -123,6 +124,9 @@ def create_app(
         web_dir: A folder with a built web app (an ``index.html``). When given,
             the same server also serves it at ``/``, so site and API share one
             origin. ``/api/...`` always wins. Default: API only.
+        site_rules: Which paths under ``web_dir`` are public (see ``src.web.site``). Default: every
+            file in the folder. The launcher passes ``PUBLIC_SITE_RULES``, so tests, notes and
+            demo pages in the repository's ``web/`` folder are not served.
         mailer: Delivers password-reset emails (see ``src.auth.mailer``). Without one the
             reset endpoints answer ``501 email_not_configured``. Only used when accounts are on.
         auth_service: A ready-made accounts service (tests); by default one is built on the
@@ -452,7 +456,7 @@ def create_app(
     )
     if web_dir is not None:
         # /api/... goes straight to the API above, other paths to the files.
-        app.add_middleware(SiteMiddleware, web_dir=web_dir)
+        app.add_middleware(SiteMiddleware, web_dir=web_dir, rules=site_rules)
     # Outermost: wrong Host or cross-site writes are refused before anything else runs.
     app.add_middleware(
         RequestGuardMiddleware,
