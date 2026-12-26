@@ -641,3 +641,24 @@ def test_an_admin_can_promote_another_account_and_it_is_documented_that_way(env)
 
     assert response.status_code == 200 and response.json()["user"]["role"] == "admin"
     assert "promote" in Path("docs/api-contract.md").read_text(encoding="utf-8").lower()
+
+
+def test_every_api_route_refuses_anonymous_callers_except_the_documented_public_ones(env):
+    """No route can be added behind the auth gate's back: each one answers 401 without a token."""
+    from src.contract import PUBLIC_PATHS
+
+    app, _, client = env
+    checked = []
+    for route in app.routes:
+        path = getattr(route, "path", "")
+        if not path.startswith("/api") or path in PUBLIC_PATHS:
+            continue
+        concrete = path.replace("{analysis_id}", "0123456789abcdef0123456789abcdef")
+        for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
+            response = client.request(method, concrete)
+            assert response.status_code == 401, (method, path, response.status_code)
+            assert response.json()["error"]["code"] == "unauthorized", (method, path)
+            checked.append((method, path))
+
+    assert ("POST", "/api/analyze") in checked and ("GET", "/api/compare") in checked
+    assert ("DELETE", "/api/results/{analysis_id}") in checked
