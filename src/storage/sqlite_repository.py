@@ -64,6 +64,12 @@ class SqliteAnalysisRepository:
         ttl_seconds: How long an analysis is kept, counted from saving.
         clock: Function returning the current Unix time in seconds; replaceable
             in tests.
+        purge_on_open: Delete expired analyses when the database is opened (default). Only the
+            process that serves this database, with the retention that was configured for it,
+            should do that. A maintenance program (such as ``python -m src.auth``) must pass
+            ``False``: it knows nothing about the server's retention, and with a different one it
+            would delete analyses the server still serves. Opening then only applies schema
+            upgrades, so it deletes nothing.
 
     Raises:
         ValueError: If ``max_items`` or ``ttl_seconds`` is out of range.
@@ -77,6 +83,7 @@ class SqliteAnalysisRepository:
         max_items: int = DEFAULT_MAX_ITEMS,
         ttl_seconds: float = DEFAULT_TTL_SECONDS,
         clock: Callable[[], float] = time.time,
+        purge_on_open: bool = True,
     ) -> None:
         if max_items < 1:
             raise ValueError("max_items must be at least 1")
@@ -95,6 +102,7 @@ class SqliteAnalysisRepository:
         self._ttl_ms = int(ttl_seconds * 1000)
         self._ttl_seconds = ttl_seconds
         self._clock = clock
+        self._purge_on_open = purge_on_open
         self._prepare_files()
         self._initialise()
 
@@ -323,8 +331,9 @@ class SqliteAnalysisRepository:
         def work(conn: sqlite3.Connection) -> None:
             conn.execute("PRAGMA journal_mode = WAL")  # persistent; readers do not block the writer
             apply_migrations(conn, format_utc(self._clock()))
-            with self._write(conn):
-                self._purge_expired(conn, self._now_ms())
+            if self._purge_on_open:
+                with self._write(conn):
+                    self._purge_expired(conn, self._now_ms())
 
         try:
             self._run("open the database", work)

@@ -54,7 +54,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         settings = Settings.from_env(default_db_path=DEFAULT_DB_PATH)
         path = args.db or settings.db_path or DEFAULT_DB_PATH
-        analyses = SqliteAnalysisRepository(path)
+        # This program is not the server: it must never delete analyses. Opening the repository
+        # purges expired ones with the retention it is given, and this program cannot know the
+        # server's (it may run without the service's environment), so purging is off. The settings
+        # are passed so the counts `list` shows use the same retention as the server when the
+        # environment is the same.
+        analyses = SqliteAnalysisRepository(
+            path, max_items=settings.store_max_items, ttl_seconds=settings.store_ttl_seconds,
+            purge_on_open=False,
+        )
         users = SqliteUserRepository(analyses)
         service = AuthService(
             users, session_ttl_seconds=settings.session_ttl_seconds,

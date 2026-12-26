@@ -84,6 +84,17 @@ Also set at the proxy:
 * **Do not expose** `/docs`, `/redoc` and `/openapi.json` publicly if you do not want the API listed
   (they answer 200 on the app); `/docs` loads scripts from a public CDN.
 
+### Static files
+
+`python -m src.web` serves only the files the page loads (the list is `PUBLIC_SITE_PATTERNS` in
+`src/web/site.py`); the rest of the repository's `web/` folder (tests, notes, the component-kit demo,
+the fixture generator) gets a `404`. Before this was added, all of it was served; if you ran an older
+version on a shared host, assume those files were readable by anyone who could reach it. They hold no
+secrets or user data, but they describe the application's internals.
+
+If your proxy serves `web/` itself instead of passing those paths to the app, it bypasses this list:
+copy only `index.html`, `css/*.css`, `js/`, `vendor/` and `mock/` to the folder it serves.
+
 ## 4. Starting it
 
 Example systemd unit, checked with `systemd-analyze verify` (the only complaint was that the
@@ -160,6 +171,11 @@ database created by root is not readable by the service.
   one: a row written by an older copy has no `stored_bytes` (it reads `0`) until
   `python -m src.storage recount` repairs it. Run `python -m src.storage report` first if you want to
   see the database before upgrading: it opens the file read-only and works on version 2.
+* **Command-line tools never delete analyses.** Only the running server applies retention. Before
+  this was fixed, `python -m src.auth` (every command, even `list`) opened the database with the
+  default 30-day retention and deleted older analyses; on a server configured for longer that removed
+  analyses the server still served. If you ran it that way on an older version, analyses older than 30
+  days may be missing. It now opens the database without purging, whatever its environment is.
 * **Turning accounts on for an existing database.** Analyses made before accounts existed have no
   owner, so nobody sees them in History. Give them to an account with
   `python -m src.auth --db PATH adopt-old-analyses EMAIL` (tested: `0` became `1 analyses` for the
