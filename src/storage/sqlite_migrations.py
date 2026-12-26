@@ -40,6 +40,17 @@ Tables (version 2, accounts; see ``src/auth``):
     The user an analysis belongs to. ``NULL`` marks an analysis made before
     accounts existed, or with accounts switched off; accounts never see those.
     Deleting a user deletes their analyses.
+
+Version 3 (storage accounting):
+
+``analyses.stored_bytes`` (new column)
+    What the analysis counts against a storage quota: its stored text plus a fixed allowance for
+    row and index overhead (see ``src/storage/accounting.py``). It is not the size of the upload.
+    The migration fills it in for every existing row with one ``UPDATE``, which rewrites each row
+    once: the write-ahead log grows by about the size of the ``analyses`` table while it runs,
+    and the transaction is all-or-nothing. Nothing is deleted. A row with ``0`` was written by a
+    program that did not know the column (every real value includes the allowance, so is at least
+    2048); ``python -m src.storage recount`` repairs such rows.
 """
 
 import sqlite3
@@ -153,6 +164,39 @@ MIGRATIONS: Tuple[Migration, ...] = (
             "CREATE INDEX idx_usage_at ON usage_events (at_ms, kind)",
             "ALTER TABLE analyses ADD COLUMN owner_id TEXT REFERENCES users (user_id) ON DELETE CASCADE",
             "CREATE INDEX idx_analyses_owner ON analyses (owner_id, saved_at_ms DESC)",
+        ),
+    ),
+    Migration(
+        3,
+        "stored_bytes: what each analysis counts against a quota",
+        (
+            "ALTER TABLE analyses ADD COLUMN stored_bytes INTEGER NOT NULL DEFAULT 0",
+            # This text is frozen with the migration, so it spells the allowances out (2048 per
+            # analysis, 128 per finding) instead of importing them: a later change to those
+            # numbers must not change what this migration did. tests/test_storage_accounting.py
+            # checks that it still equals src.storage.accounting.stored_bytes().
+            """
+            UPDATE analyses SET stored_bytes = (
+                2048
+                + COALESCE(length(CAST(result_json AS BLOB)), 0)
+                + COALESCE(length(CAST(report_markdown AS BLOB)), 0)
+                + COALESCE(length(CAST(report_filename AS BLOB)), 0)
+                + COALESCE(length(CAST(source_name AS BLOB)), 0)
+                + COALESCE((
+                    SELECT SUM(
+                        128
+                        + COALESCE(length(CAST(f.rule AS BLOB)), 0)
+                        + COALESCE(length(CAST(f.title AS BLOB)), 0)
+                        + COALESCE(length(CAST(f.category AS BLOB)), 0)
+                        + COALESCE(length(CAST(f.severity AS BLOB)), 0)
+                        + COALESCE(length(CAST(f.advice AS BLOB)), 0)
+                        + COALESCE(length(CAST(f.first_seen AS BLOB)), 0)
+                        + COALESCE(length(CAST(f.last_seen AS BLOB)), 0)
+                    )
+                    FROM findings f WHERE f.analysis_id = analyses.analysis_id
+                ), 0)
+            )
+            """,
         ),
     ),
 )
