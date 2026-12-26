@@ -3454,6 +3454,76 @@ def run_live(browser, api, tmp):
     d.close()
 
 
+# =============================================================================== KEYBOARD (automated Tab walk; not a person using a keyboard)
+
+FOCUS_PROBE = """() => {
+  const e = document.activeElement;
+  if (!e || e === document.body) return null;
+  const vis = (el) => { const c = getComputedStyle(el); return (c.outlineStyle !== 'none' && parseFloat(c.outlineWidth) > 0 && c.outlineColor !== 'rgba(0, 0, 0, 0)') || (c.boxShadow && c.boxShadow !== 'none'); };
+  let ok = vis(e);
+  if (!ok && getComputedStyle(e).opacity === '0' && e.nextElementSibling) ok = vis(e.nextElementSibling);   // a visually hidden file input shows focus on its drop zone
+  const name = (e.getAttribute('aria-label') || e.innerText || e.value || e.title || '').trim();
+  const labelled = !!name || !!(e.labels && e.labels.length) || !!e.getAttribute('aria-labelledby');
+  return { tag: e.tagName.toLowerCase() + (e.id ? '#' + e.id : ''), name: name.slice(0, 30), ok, labelled };
+}"""
+
+
+def run_keyboard_focus(browser):
+    """Press Tab through every page in both themes: each stop must show a visible focus indicator and a name for assistive technology."""
+    S = "KEYBOARD"
+    for theme in ("dark", "light"):
+        cx = browser.new_context(viewport={"width": 1280, "height": 900})
+        cx.add_init_script(f"localStorage.setItem('bla.theme', '{theme}')")
+        pg = cx.new_page()
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(f"{APP}/?mode=mock")
+        pg.wait_for_selector("html[data-ready=true]")
+        pg.evaluate("location.hash = '#/upload'")
+        pg.wait_for_selector("#file-input", state="attached")
+        pg.set_input_files("#file-input", files=[{"name": "s.log", "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+        pg.click("#analyze-btn")
+        pg.wait_for_selector("#upload-success")
+        pg.evaluate("location.hash = '#/compare'")
+        pg.wait_for_selector("#compare-view")
+        pg.set_input_files("#cmp-baseline-file", files=[{"name": "b.log", "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+        pg.set_input_files("#cmp-candidate-file", files=[{"name": "c.log", "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+        pg.click("#cmp-run")
+        pg.wait_for_selector("#cmp-verdict")
+        stops_total = 0
+        for route in ("dashboard", "upload", "history", "results", "diagnostics", "charts", "reports", "compare"):
+            pg.evaluate(f"location.hash = '#/{route}'")
+            pg.wait_for_selector(f"[data-route={route}].is-active")
+            pg.wait_for_function("() => !document.querySelector('#main .state-loading')")
+            pg.wait_for_timeout(400)  # let the page finish drawing before the first Tab
+            pg.mouse.move(0, 0)
+            pg.evaluate("document.activeElement && document.activeElement.blur(); window.scrollTo(0, 0)")
+            seen, hidden, unnamed = set(), [], []
+            for _ in range(120):
+                pg.keyboard.press("Tab")
+                info = pg.evaluate(FOCUS_PROBE)
+                if info is None:
+                    break
+                key = info["tag"] + info["name"]
+                if key in seen:
+                    break  # the Tab order came round again
+                seen.add(key)
+                if not info["ok"]:
+                    hidden.append(info["tag"])
+                if not info["labelled"]:
+                    unnamed.append(info["tag"])
+            stops_total += len(seen)
+            if route == "charts":
+                # Statistics has nothing to Tab to: its charts are canvases. Each must be announced as an image with a text label.
+                canvases = pg.evaluate("() => [...document.querySelectorAll('#main canvas')].map((c) => ({ role: c.getAttribute('role'), label: (c.getAttribute('aria-label') || '').trim() }))")
+                check(S, f"[{theme}] charts: no Tab stops by design; every chart canvas has role=img and a text label", len(seen) == 0 and len(canvases) >= 2 and all(c["role"] == "img" and c["label"] for c in canvases), str(canvases))
+                continue
+            check(S, f"[{theme}] {route}: {len(seen)} Tab stops, every one shows a visible focus indicator", len(seen) >= 1 and not hidden, f"no indicator on: {hidden}")
+            check(S, f"[{theme}] {route}: every Tab stop has an accessible name or label", not unnamed, f"unnamed: {unnamed}")
+        check(S, f"[{theme}] no script errors during the Tab walk", not errors, str(errors[:2]))
+        cx.close()
+
+
 # =============================================================================== COMPARE (contract section 3.8)
 
 
@@ -3781,6 +3851,7 @@ def main():
                 run_mock(browser, tmp)
                 run_mock_history(browser, tmp)
                 run_mock_compare(browser, tmp)  # the Compare tab with the recorded example
+                run_keyboard_focus(browser)  # Tab walk over every page, both themes
                 run_mobile_nav(browser)
                 run_a11y_nav(browser)
                 run_results_focus(browser)
