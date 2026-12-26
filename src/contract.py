@@ -35,6 +35,7 @@ CODE_CONFLICT = "conflict"
 CODE_INVALID_TOKEN = "invalid_token"
 CODE_EMAIL_NOT_CONFIGURED = "email_not_configured"
 CODE_RATE_LIMITED = "rate_limited"
+CODE_STORAGE_FULL = "storage_full"
 
 # Error code -> HTTP status.
 ERROR_STATUS: Dict[str, int] = {
@@ -55,6 +56,7 @@ ERROR_STATUS: Dict[str, int] = {
     CODE_INVALID_TOKEN: 400,
     CODE_EMAIL_NOT_CONFIGURED: 501,
     CODE_RATE_LIMITED: 429,
+    CODE_STORAGE_FULL: 507,
 }
 
 # Accounts (only mounted when BTLA_AUTH_MODE=required, except the public config endpoint).
@@ -98,6 +100,12 @@ MESSAGE_EMAIL_NOT_CONFIGURED = "Password reset by email is not set up on this se
 MESSAGE_FORBIDDEN_ADMIN = "This action needs an administrator account."
 MESSAGE_FORBIDDEN_REGISTRATION = "Registration is closed. Ask an administrator for an account."
 MESSAGE_RATE_LIMITED = "Too many attempts. Please wait a moment and try again."
+MESSAGE_STORAGE_FULL = {
+    "user": "Your stored analyses use your whole storage allowance. Delete some analyses and try again.",
+    "server": "The server's analysis storage is full. Try again later, or ask the administrator.",
+    "disk": "The server is low on disk space, so this analysis was not saved. "
+            "Try again later, or ask the administrator.",
+}
 MESSAGE_BUSY = "The server is analysing other uploads right now. Please try again in a few seconds."
 # Fixed texts: they never repeat what the client sent (no header values are echoed back).
 MESSAGE_FORBIDDEN_HOST = (

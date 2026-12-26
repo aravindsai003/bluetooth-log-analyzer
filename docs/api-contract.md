@@ -1379,6 +1379,7 @@ Every error uses this envelope and an appropriate HTTP status:
 | 429 | `rate_limited` | Too many sign-in, registration or password-reset calls from this client address in the current window (section 3.7). Carries `Retry-After` | `{}` |
 | 500 | `internal_error` | Unexpected backend failure, including the session store being unreadable while accounts are on (details are logged, not returned) | `{}` |
 | 408 | `request_timeout` | `POST /api/analyze` only: the upload's body was too slow. Either no data arrived for `BTLA_UPLOAD_IDLE_TIMEOUT_SECONDS` (default 30), or receiving the whole body took longer than `BTLA_UPLOAD_TOTAL_TIMEOUT_SECONDS` (default 300). Nothing was analysed or stored; upload again, on a faster connection if it keeps happening | `reason` (`idle` or `total`), `timeout_seconds` (the limit that was exceeded) |
+| 507 | `storage_full` | `POST /api/analyze` only, when the database is used: saving this analysis would pass your own storage quota (`details.scope` `user`), the server's total stored-data budget (`server`), or leave the server below its free-disk reserve, or the disk is full (`disk`). **Nothing was stored and nothing already stored was changed.** Delete older analyses (`user`) or retry later / tell the administrator (`server`, `disk`). The message carries no sizes. Limits: `BTLA_USER_QUOTA_BYTES`, `BTLA_STORAGE_BUDGET_BYTES`, `BTLA_MIN_FREE_DISK_BYTES` | `scope` |
 | 503 | `busy` | `POST /api/analyze` only: as many uploads as `BTLA_MAX_CONCURRENT_UPLOADS` are already being handled. Nothing was read or stored; retry after the `Retry-After` header (seconds) | `max_concurrent_uploads` |
 
 Examples:
@@ -1551,6 +1552,19 @@ Examples:
     "code": "rate_limited",
     "message": "Too many attempts. Please wait a moment and try again.",
     "details": {}
+  }
+}
+```
+
+<!-- example:error-storage-full -->
+```json
+{
+  "error": {
+    "code": "storage_full",
+    "message": "Your stored analyses use your whole storage allowance. Delete some analyses and try again.",
+    "details": {
+      "scope": "user"
+    }
   }
 }
 ```
@@ -1768,6 +1782,9 @@ Optional settings (environment variables):
 | `BTLA_MAX_CONCURRENT_UPLOADS` | `4` | Uploads handled at the same time (1 to 64); one more is refused with `503 busy` before its body is read |
 | `BTLA_MAX_RESULT_ENTRIES` | `2000` | Log entries returned per result (1 to 50000) |
 | `BTLA_DB_PATH` | none (`python -m src.web`: `~/.local/share/bluetooth-log-analyzer/analyses.db`) | SQLite database file for saved analyses and history |
+| `BTLA_USER_QUOTA_BYTES` | `50MiB` | Database only. The most one user's stored analyses may count (a number of bytes, or a size such as `50MiB`; `0` = no limit). What counts is the stored text plus a fixed allowance per analysis and finding, not the size of the upload. A save past it is refused with `507 storage_full` (`details.scope` `user`) |
+| `BTLA_STORAGE_BUDGET_BYTES` | `2GiB` | Database only. The same for all stored analyses together; `0` = off. Refused with `507 storage_full` (`server`) |
+| `BTLA_MIN_FREE_DISK_BYTES` | `500MiB` | Database only. An analysis is refused (`507`, `disk`) if it would leave less free disk space than this where the database lives; `0` = off |
 | `BTLA_STORE_MAX_ITEMS` | `100`; `1000` with a database | Analyses kept; the oldest are removed first |
 | `BTLA_STORE_TTL_SECONDS` | `3600`; 30 days with a database | Analysis lifetime, up to 366 days |
 | `BTLA_STORE_DIR` | none | Folder of JSON files to keep analyses in instead of a database (ignored when `BTLA_DB_PATH` is set) |
@@ -1817,6 +1834,7 @@ Optional settings (environment variables):
 | 1.0 | 2026-12-23 | Compatible, no endpoint or field changed: one new built-in detection rule `page_timeout` (`rule_count` in health is now 20), and the `pairing_problem` rule also matches BlueZ's authentication timeout, rejection and `AuthenticationFailed` wording, so some existing logs report one more finding. Clients must already ignore unknown `rule` names. |
 | 1.0 | 2026-12-23 | Compatible, no endpoint or field changed: three more built-in detection rules (`vendor_setup_failed`, `hci_malformed_data`, `scan_or_advertising_failed`; `rule_count` in health is now 23), and the `firmware_load_failure`, `usb_transport_error`, `pairing_problem` and `vendor_command_failed` rules match more kernel wording, so some existing logs report more findings. Clients must already ignore unknown `rule` names. |
 | 1.0 | 2026-12-23 | Compatible, no endpoint or field changed: one new built-in detection rule `soc_setup_failed` for Qualcomm (QCA) and MediaTek setup failures (`rule_count` in health is now 24), and `firmware_load_failure` also matches MediaTek truncated-firmware and QCA missing-file wording, so some existing logs report more findings. Clients must already ignore unknown `rule` names. |
+| 1.0 | 2026-12-27 | Compatible, additions only, database storage only: new error `507 storage_full` (`details.scope` `user`, `server` or `disk`) from `POST /api/analyze` when saving would pass a storage limit; new settings `BTLA_USER_QUOTA_BYTES` (default 50 MiB), `BTLA_STORAGE_BUDGET_BYTES` (2 GiB) and `BTLA_MIN_FREE_DISK_BYTES` (500 MiB), each switched off by `0`. A refused upload stores nothing and changes nothing. Clients must be ready for a 507 on upload |
 
 ## 11. Open items to confirm
 

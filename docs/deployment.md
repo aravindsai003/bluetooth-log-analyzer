@@ -176,6 +176,16 @@ database created by root is not readable by the service.
   default 30-day retention and deleted older analyses; on a server configured for longer that removed
   analyses the server still served. If you ran it that way on an older version, analyses older than 30
   days may be missing. It now opens the database without purging, whatever its environment is.
+* **Storage limits (database only).** Three limits protect the disk, each switched off by `0`:
+  `BTLA_USER_QUOTA_BYTES` (default 50 MiB per user), `BTLA_STORAGE_BUDGET_BYTES` (default 2 GiB for
+  all stored analyses) and `BTLA_MIN_FREE_DISK_BYTES` (default 500 MiB that must stay free where the
+  database lives). A save that would pass one is refused with `507 storage_full` (`details.scope`
+  `user`, `server` or `disk`); nothing is stored and nothing stored before changes. The quota and
+  budget count stored text plus a fixed allowance, not the size of the upload or of the file, and they
+  do not count the write-ahead log, so keep the reserve above the database's growth. Expired
+  analyses are removed first, so they never count. Rows written by an older program count `0` until
+  `python -m src.storage recount` is run. `python -m src.storage report` shows the sizes. These
+  limits apply to the database only, not to `BTLA_STORE_DIR` or memory storage.
 * **Turning accounts on for an existing database.** Analyses made before accounts existed have no
   owner, so nobody sees them in History. Give them to an account with
   `python -m src.auth --db PATH adopt-old-analyses EMAIL` (tested: `0` became `1 analyses` for the
