@@ -3639,6 +3639,7 @@ def main():
     parser.add_argument("--skip-mock", action="store_true", help="do not run the [MOCK] section")
     parser.add_argument("--skip-live", action="store_true", help="do not run the [LIVE-BACKEND] section")
     parser.add_argument("--only-cross-session", action="store_true", help="run only the [LIVE-CROSS-SESSION] group (needs BTLA_AUTH_REPO); for quick iteration")
+    parser.add_argument("--strict", action="store_true", help="fail when any group was NOT RUN (used by CI so lost coverage is never silent)")
     parser.add_argument("--only-compare", action="store_true", help="run only the Compare groups ([MOCK-COMPARE] and [LIVE-COMPARE]); for quick iteration")
     args = parser.parse_args()
 
@@ -3751,7 +3752,9 @@ def main():
     print(f"TOTAL: {len(results) - len(failed)} passed, {len(failed)} failed, {len(deviations)} known deviation(s), {len(layout_deviations)} known frontend deviation(s)")
     for section, name, _, detail in failed:
         print(f"  FAILED [{section}] {name} {detail}")
-    sys.exit(1 if failed else 0)
+    if args.strict and skipped:
+        print("STRICT: failing because the groups listed under NOT RUN did not run")
+    sys.exit(1 if failed or (args.strict and skipped) else 0)
 
 
 if __name__ == "__main__":

@@ -102,18 +102,17 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install playwright
           python -m playwright install --with-deps chromium
-      - name: Browser tests (mock data, then the real backend)
+          # axe-core is test tooling only (not an app dependency); the version is pinned so a new release cannot change results.
+          npm install --prefix "$RUNNER_TEMP/axe" axe-core@4.14.1
+      - name: Browser tests (mock data, the real backend, accounts, sessions, reset mail, rate limits, accessibility)
         env:
-          # the test runner serves web/ on this origin
-          BTLA_CORS_ORIGINS: http://127.0.0.1:8765
-        run: |
-          python -m uvicorn src.web.main:app --port 8000 &
-          SERVER=$!
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8000/api/health && break; sleep 1; done
-          python web/tests/e2e/run_e2e.py --live-url http://127.0.0.1:8000
-          STATUS=$?
-          kill $SERVER
-          exit $STATUS
+          # The runner starts every backend it needs itself (its own ports and temporary stores), so nothing outside this
+          # job is involved: password reset goes to a local test mail server, never to a real provider.
+          BLA_REPO: ${{ github.workspace }}
+          BTLA_AUTH_REPO: ${{ github.workspace }}
+          BLA_AXE_JS: ${{ runner.temp }}/axe/node_modules/axe-core/axe.min.js
+        # --strict: a group that could not run (missing backend, missing axe-core) fails the job instead of being skipped quietly.
+        run: python web/tests/e2e/run_e2e.py --strict
       - name: Real-browser check of the Host/Origin refusals
         run: |
           python -m pip install pytest
