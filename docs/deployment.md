@@ -162,6 +162,11 @@ database created by root is not readable by the service.
   accounts) is changed in a way an older version cannot read, and the change is not reversible except
   by restoring the backup. Stop the old copy before starting the new one: two versions on one file is
   not supported.
+* **Command-line tools never delete analyses.** Only the running server applies retention. Before
+  this was fixed, `python -m src.auth` (every command, even `list`) opened the database with the
+  default 30-day retention and deleted older analyses; on a server configured for longer that removed
+  analyses the server still served. If you ran it that way on an older version, analyses older than 30
+  days may be missing. It now opens the database without purging, whatever its environment is.
 * **Turning accounts on for an existing database.** Analyses made before accounts existed have no
   owner, so nobody sees them in History. Give them to an account with
   `python -m src.auth --db PATH adopt-old-analyses EMAIL` (tested: `0` became `1 analyses` for the
