@@ -375,3 +375,18 @@ def test_compare_example_file_for_the_frontend_is_current():
     path = DOC_PATH.parent / "examples" / "compare-response.json"
 
     assert json.loads(path.read_text(encoding="utf-8")) == example_objects()["compare-response"]
+
+
+def test_the_contract_doc_is_exactly_what_the_template_builds():
+    """Edit docs/api-contract.template.md and run tools/build_contract_doc.py, never the doc itself."""
+    import importlib.util
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location("build_contract_doc", root / "tools" / "build_contract_doc.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    built = module.build_text()
+
+    assert (root / "docs" / "api-contract.md").read_text(encoding="utf-8") == built
