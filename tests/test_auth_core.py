@@ -601,7 +601,7 @@ def test_the_migration_keeps_existing_rows_and_adds_the_new_tables(tmp_path):
     conn.close()
 
     assert {"users", "sessions", "password_resets", "usage_events"} <= tables
-    assert versions == [1, 2]
+    assert versions == [1, 2, 3]
     assert SqliteAnalysisRepository(path).get(aid(1)).report_markdown == "# kept"  # reopen is safe
 
 
