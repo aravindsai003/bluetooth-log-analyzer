@@ -53,6 +53,7 @@ from src.contract import (
 )
 from src.detectors import DEFAULT_RULES, Rule
 from src.service import UploadError, analyze_upload, is_valid_analysis_id
+from src.storage.base import StorageFullError
 from src.storage.sqlite_repository import SqliteAnalysisRepository
 from src.storage.sqlite_users import SqliteUserRepository
 from src.store import ResultStore, create_store
@@ -238,6 +239,8 @@ def create_app(
                 auth.record_usage(EVENT_ANALYSIS_CREATED, owner, len(data))
         except UploadError as exc:
             return _error(errors.upload_error_response(exc))
+        except StorageFullError as exc:
+            return _error(errors.storage_full_response(exc.scope))
         except Exception as exc:
             logger.error("Analysis failed: %s", errors.describe_failure(exc))
             return _error(errors.internal_error_response())
