@@ -3394,9 +3394,9 @@ def run_mock_compare(browser, tmp):
           and pg.locator("#cmp-reasons li").all_inner_texts() == example["verdict"]["reasons"])
     check(S, "the labels shown are the response's, not the typed one", "Build 41" in pg.locator("#cmp-names").inner_text() and "Build 42" in pg.locator("#cmp-names").inner_text() and "TYPED-LABEL" not in pg.locator("#compare-view").inner_text())
     check(S, "result is marked MOCK DATA", "MOCK DATA" in v.inner_text())
-    counts = {k: int(pg.locator(f'[data-stat="{k}"] dd').inner_text()) for k in example["summary"]}
+    counts = {k: int(pg.locator(f'[data-stat="{k}"] .cmp-stat-value').inner_text()) for k in example["summary"]}
     check(S, "summary counts equal the example's (2 new, 2 fixed, 3 still present, 1 worse, 1 better, 1 same)", counts == example["summary"], str(counts))
-    check(S, "summary uses the contract class names", all(pg.locator(sel).count() == 1 for sel in (".cmp-stat--new", ".cmp-stat--fixed", ".cmp-stat--still", ".cmp-stat--worse", ".cmp-stat--better", ".cmp-stat--same")) and pg.locator("dl.cmp-summary").count() == 1)
+    check(S, "summary uses the contract class names", all(pg.locator(sel).count() == 1 for sel in (".cmp-stat--new", ".cmp-stat--fixed", ".cmp-stat--still", ".cmp-stat--worse", ".cmp-stat--better", ".cmp-stat--same")) and pg.locator("table.cmp-summary").count() == 1)
     rows = pg.locator("#cmp-problems tbody tr")
     check(S, "problems table: every problem, in exactly the order the API gave (regressions first)", rows.evaluate_all("(r) => r.map((x) => x.dataset.rule)") == [x["rule"] for x in example["problems"]])
     first = rows.first
@@ -3526,7 +3526,7 @@ def run_live_compare(browser, api, tmp):
     check(S, "both uploads carry the same redact value (true)", len(redact_sent) == 2 and all(re.search(rb'name="redact"\r?\n\r?\ntrue', b if isinstance(b, bytes) else b.encode()) for b in redact_sent), str([b[:60] for b in redact_sent]))
     v = pg.locator("#cmp-verdict")
     check(S, "verdict is fail, shown as LIVE", v.get_attribute("data-verdict") == "fail" and "LIVE" in v.inner_text() and "MOCK" not in v.inner_text())
-    counts = {k: int(pg.locator(f'[data-stat="{k}"] dd').inner_text()) for k in ("new", "fixed", "still_present")}
+    counts = {k: int(pg.locator(f'[data-stat="{k}"] .cmp-stat-value').inner_text()) for k in ("new", "fixed", "still_present")}
     check(S, "summary: new 2, fixed 2, still present 3", counts == {"new": 2, "fixed": 2, "still_present": 3}, str(counts))
     first = pg.locator("#cmp-problems tbody tr").first
     check(S, "first problem is connection_refused, new", first.get_attribute("data-rule") == "connection_refused" and first.get_attribute("data-status") == "new")
