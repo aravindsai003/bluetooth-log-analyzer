@@ -172,6 +172,9 @@ main:focus { outline: none; }
 .table thead th { position: sticky; top: 0; background: var(--surface-2); font-size: .8rem; color: var(--text-dim); white-space: nowrap; }
 .table tbody tr:last-child td { border-bottom: 0; }
 .table tbody tr:hover { background: var(--row-hover); }
+/* NEXUS audit fix: the row hover tint lightens the row, which dropped the error badge text to 4.32:1 in the dark theme (WCAG AA needs 4.5:1).
+   A 10% badge tint on a hovered row gives 4.66:1 there; no other colour or token changes. Guarded by hover_contrast() in web/tests/e2e/run_e2e.py. */
+.table tbody tr:hover .sev-error { background: color-mix(in srgb, var(--error) 10%, transparent); }
 .table tbody td { border-bottom-color: var(--border-subtle); }
 .table thead th { font-weight: 500; }
 /* Severity gutter on log rows. The badge in the row carries the severity as text; the gutter is a scanning aid. */

@@ -1520,6 +1520,8 @@ def run_live_auth(browser, tmp):
         err = pg.locator("#login-form-error").inner_text()
         check(S, "wrong credentials: one generic message, announced (role=alert), focus on it, password not echoed", "Sign-in failed" in err and "wrong-password-123" not in err and pg.get_attribute("#login-form-error", "role") == "alert" and pg.evaluate("() => document.activeElement.id") == "login-form-error", err)
         check(S, "the password field keeps no error styling leak and the form is usable again", pg.locator("#login-form-submit").is_enabled())
+        notice = pg.evaluate("() => { const cs = getComputedStyle(document.getElementById('login-form-error')); const m = (c) => { const x = /\\/\\s*([0-9.]+)\\s*\\)/.exec(c); return x ? parseFloat(x[1]) : 1; };\n          return { border: cs.borderTopColor, borderAlpha: m(cs.borderTopColor), bg: cs.backgroundColor, bgAlpha: m(cs.backgroundColor) }; }")
+        check(S, "auth.css no longer overrides the notice border: the error notice uses ATLAS's translucent error border and tint (style.css), not a solid --error line", notice["borderAlpha"] < 1 and 0 < notice["bgAlpha"] < 1, str(notice))
 
         # register
         pg.click("text=Create an account")
@@ -1673,6 +1675,8 @@ def run_live_auth(browser, tmp):
         text = pa.locator("#admin-users").inner_text()
         check(S, "admin: lists the accounts from the real backend", rows.count() == 7 and "dave@example.test" in text and "alice@example.test" in text and "bob@example.test" in text and ADMIN in text, text[:200])
         check(S, "admin: metrics show counts only", pa.locator("#admin-metrics").is_visible() and "Counts only" in pa.locator("#admin-metrics").inner_text())
+        ra = pa.evaluate("() => { const e = document.querySelector('#admin-users .row-actions'); const cs = getComputedStyle(e); return { gap: cs.columnGap, display: cs.display, wrap: cs.flexWrap, align: cs.alignItems }; }")
+        check(S, "admin: .row-actions has the single definition from style.css (gap .4rem = 6.4px, centred, wrapping), not auth.css's old .35rem override", ra == {"gap": "6.4px", "display": "flex", "wrap": "wrap", "align": "center"}, str(ra))
         own = pa.locator(f'#admin-users tr:has-text("{ADMIN}")')
         check(S, "admin: its own row cannot be disabled, demoted or deleted from here", all(own.locator(f"[data-action={a}]").is_disabled() for a in ("role", "active", "delete")))
         bob = pa.locator('#admin-users tr:has-text("bob@example.test")')
@@ -1726,6 +1730,52 @@ def run_live_auth(browser, tmp):
         pb.wait_for_function("() => location.hash !== '#/admin'")
         check(S, "after demotion the page no longer offers or opens Administration", hash_now() is not None and pb.evaluate("location.hash") == "#/dashboard")
         ctx5.close(); ctx6.close()
+
+        # ---- demoted while the Administration page is open: the next admin action is refused and nothing changes
+        ctx7 = browser.new_context(viewport={"width": 1280, "height": 900}); pa2 = ctx7.new_page(); pa2.set_default_timeout(20000)
+        pa2.goto(f"{APP}/?mode=live&api={api}#/login"); pa2.wait_for_selector("#login-form")
+        pa2.fill("#email", ADMIN); pa2.fill("#password", ADMIN_PW); pa2.click("#login-form-submit"); pa2.wait_for_selector("#user-chip")
+        pa2.evaluate("location.hash = '#/admin'"); pa2.wait_for_selector("#admin-users")
+        pa2.locator('#admin-users tr:has-text("bob@example.test") [data-action=role]').click(); pa2.wait_for_selector("#admin-notice")  # bob becomes admin
+        ctx8 = browser.new_context(viewport={"width": 1280, "height": 900}); pbb = ctx8.new_page(); pbb.set_default_timeout(20000)
+        pbb.goto(f"{APP}/?mode=live&api={api}#/login"); pbb.wait_for_selector("#login-form")
+        pbb.fill("#email", "bob@example.test"); pbb.fill("#password", PW); pbb.click("#login-form-submit"); pbb.wait_for_selector("#user-chip")
+        pbb.wait_for_function("() => [...document.querySelectorAll('#nav a')].some((a) => a.textContent === 'Administration')")
+        pbb.evaluate("location.hash = '#/admin'"); pbb.wait_for_selector("#admin-users")
+        pa2.locator('#admin-users tr:has-text("bob@example.test") [data-action=role]').click()  # the administrator demotes bob while bob's Administration page is open
+        pa2.wait_for_function("() => document.querySelector('#admin-notice') && /now a user/.test(document.querySelector('#admin-notice').textContent)")
+        others = [t for t in pbb.locator("#admin-users tbody tr").all() if "bob@example.test" not in t.inner_text() and t.locator("[data-action=active]").count() and t.locator("[data-action=active]").is_enabled()]
+        target_email = re.search(r"[\w.+-]+@[\w.-]+", others[0].inner_text()).group(0)
+        row_before = pa2.locator(f'#admin-users tr:has-text("{target_email}")').inner_text()
+        others[0].locator("[data-action=active]").click()
+        pbb.wait_for_timeout(1500)
+        after_text = pbb.locator("#admin-notice, #admin-error, .state-error, [role=alert]").all_inner_texts()
+        seen_hash = pbb.evaluate("location.hash")
+        nav_admin = pbb.locator("#nav a", has_text="Administration").count()
+        main_text = pbb.locator("#main").inner_text()
+        pa2.reload(); pa2.wait_for_selector("#admin-users")
+        row_after = pa2.locator(f'#admin-users tr:has-text("{target_email}")').inner_text()
+        check(S, "demoted while the Administration page is open: the next admin action is refused by the backend and the person is told (error or back to the dashboard), not shown success",
+              (any(("refused" in t.lower() or "not allowed" in t.lower() or "administrator" in t.lower() or "forbidden" in t.lower()) for t in after_text) or seen_hash != "#/admin") and "enabled" not in main_text.lower().replace("disabled", ""), f"hash={seen_hash} alerts={after_text!s:.150}")
+        check(S, "...and the other account was not changed by the refused action (checked from the administrator's tab)", row_before == row_after, f"{row_before!r} -> {row_after!r}")
+        check(S, "demoted while the page is open: the person stays signed in, the page is not blank, and Administration is no longer offered once the role is re-read", pbb.locator("#user-chip").count() == 1 and main_text.strip() != "", f"nav admin={nav_admin} hash={seen_hash}")
+        ctx7.close(); ctx8.close()
+
+        # ---- a duplicated tab (same token) after the other tab signed out: ends gracefully, shows nothing, keeps no token
+        ctx9 = browser.new_context(viewport={"width": 1280, "height": 900}); pt1 = ctx9.new_page(); pt1.set_default_timeout(20000)
+        pt1.goto(f"{APP}/?mode=live&api={api}#/login"); pt1.wait_for_selector("#login-form")
+        pt1.fill("#email", "bob@example.test"); pt1.fill("#password", PW); pt1.click("#login-form-submit"); pt1.wait_for_selector("#user-chip")
+        stored = pt1.evaluate("() => sessionStorage.getItem('bla.session')")
+        pt2 = ctx9.new_page(); pt2.set_default_timeout(20000)
+        pt2.add_init_script("(() => { try { if (!sessionStorage.getItem('bla.session')) sessionStorage.setItem('bla.session', %s); } catch (e) {} })()" % json.dumps(stored))
+        pt2.goto(f"{APP}/?mode=live&api={api}#/dashboard"); pt2.wait_for_selector("#user-chip")
+        check(S, "a duplicated tab starts signed in with the same session", pt2.locator("#user-chip").count() == 1)
+        pt1.click("#signout-header"); pt1.wait_for_selector("#login-form")
+        pt2.evaluate("location.hash = '#/history'")
+        pt2.wait_for_selector("#login-form", timeout=15000)
+        check(S, "after the other tab signed out, the duplicated tab's next request ends its session: sign-in form with the 'sign-in ended' notice, no analysis list", "sign-in ended" in pt2.locator("#main").inner_text().lower() and pt2.locator("#history-table").count() == 0, pt2.locator("#main").inner_text()[:120])
+        check(S, "...and that tab keeps no token in its session storage", pt2.evaluate("() => sessionStorage.getItem('bla.session')") is None)
+        ctx9.close()
         check(S, "no page errors", not errors, "; ".join(errors))
         ctx.close()
 
@@ -2059,10 +2109,66 @@ def run_live_cross_session(browser, tmp):
         px.evaluate("location.hash = '#/reports'")
         px.wait_for_selector("#download-report")
         check(S, "F. after sign-out and sign-in the report is fetched again, not shown from the earlier session's memory", len(report_calls) == 2, str(report_calls))
+        # ---- H. a person changes while a Compare is in flight (late comparison answer; late upload answer) -----------------
+        compare_logs_h = (SAMPLES / "compare_baseline.log", SAMPLES / "compare_candidate.log")
+        if all(f.is_file() for f in compare_logs_h) and call("GET", "/api/compare", api_login("alice-x@example.test"))[0] not in (404, 405):
+            def compare_page(label=None):
+                px.evaluate("location.hash = '#/compare'")
+                px.wait_for_selector("#compare-view")
+                px.set_input_files("#cmp-baseline-file", str(compare_logs_h[0]))
+                px.set_input_files("#cmp-candidate-file", str(compare_logs_h[1]))
+                if label:
+                    px.fill("#cmp-baseline-label", label)
+
+            # H1. the comparison itself is answered after the person changed
+            if px.locator("#signout-header").count():
+                sign_out()
+            sign_in("alice-x@example.test")
+            compare_page("ALICE-HELD-LABEL")
+            hold("h_cmp", "/api/compare?", "after")
+            px.click("#cmp-run")
+            reached("h_cmp")       # the backend has answered Alice's comparison but the page has not read it yet
+            sign_out()
+            sign_in("bob-x@example.test")
+            watch("ALICE-HELD-LABEL")
+            px.evaluate("location.hash = '#/compare'")
+            px.wait_for_selector("#compare-view")
+            release("h_cmp")
+            finished("h_cmp")
+            px.wait_for_timeout(500)
+            body_h = px.locator("body").inner_text()
+            check(S, "H1. Compare answered after the person changed: the earlier person's verdict, labels and problems never appear for the next person", not ever_seen() and px.locator("#cmp-verdict").count() == 0 and "ALICE-HELD-LABEL" not in body_h, body_h[:120])
+            check(S, "H1. ...and the next person's Compare page is still empty and usable (no files, no uploaded marks)", px.locator("#cmp-baseline-info, #cmp-candidate-info, #cmp-baseline-uploaded").count() == 0 and px.locator("#cmp-run").is_enabled())
+            sign_out()
+
+            # H2. an upload that belongs to the Compare is answered after the person changed
+            sign_in("alice-x@example.test")
+            compare_page()
+            hold("h_up", "/api/analyze", "after", "POST")
+            px.click("#cmp-run")
+            reached("h_up")
+            sign_out()
+            sign_in("bob-x@example.test")
+            px.evaluate("location.hash = '#/compare'")
+            px.wait_for_selector("#compare-view")
+            release("h_up")
+            finished("h_up")
+            px.wait_for_timeout(800)
+            check(S, "H2. an upload answered after the person changed adopts nothing: no 'Uploaded' mark, no result, no error from the earlier person's run", px.locator("#cmp-baseline-uploaded, #cmp-candidate-uploaded, #cmp-verdict, #cmp-error").count() == 0 and px.locator("#cmp-progress").count() == 0, px.locator("#main").inner_text()[:120])
+            px.set_input_files("#cmp-baseline-file", str(compare_logs_h[0]))
+            px.set_input_files("#cmp-candidate-file", str(compare_logs_h[1]))
+            px.click("#cmp-run")
+            px.wait_for_selector("#cmp-verdict")
+            check(S, "H2. ...and the next person can run their own comparison normally afterwards", px.locator("#cmp-verdict").get_attribute("data-verdict") in ("pass", "fail"))
+            sign_out()
+        else:
+            skipped.append(f"{S}: H. Compare-in-flight session tests not run (the sample logs or GET /api/compare are missing)")
+
         # ---- G. Compare: one person's two logs and result never reach the next person in the same tab ------------------
         compare_logs = (SAMPLES / "compare_baseline.log", SAMPLES / "compare_candidate.log")
         if all(f.is_file() for f in compare_logs) and call("GET", "/api/compare", api_login("alice-x@example.test"))[0] not in (404, 405):
-            sign_out()
+            if px.locator("#signout-header").count():
+                sign_out()
             sign_in("alice-x@example.test")
             px.evaluate("location.hash = '#/compare'")
             px.wait_for_selector("#compare-view")
@@ -2264,11 +2370,8 @@ def hover_contrast(S, pg, theme, axe_src):
     res = pg.evaluate("async (src) => { if (!window.axe) { (0, eval)(src); } return await axe.run(document, {runOnly: ['color-contrast']}); }", axe_src)
     bad = [(n["target"], n["any"][0]["data"].get("contrastRatio")) for v in res["violations"] for n in v["nodes"]]
     label = "error badge in a hovered log row: text contrast"
-    if bad and theme == "dark":
-        layout_deviations.append(f"[{S}] {label} is {bad[0][1]}:1, below 4.5:1 (dark theme: --row-hover tint over the 15% --error badge tint; ATLAS tokens/colours, not changed here). {bad[:2]}")
-        print(f"  KNOWN ACCESSIBILITY DEVIATION  [{S}] {label}: {bad[0][1]}:1")
-    else:
-        check(S, f"{label} (AA 4.5:1)", not bad, str(bad[:2]))
+    # A hard check in BOTH themes: the dark-theme 4.33:1 defect used to be recorded as a 'known deviation'; it is fixed, so it must fail if it returns.
+    check(S, f"{label} (AA 4.5:1, {theme} theme)", not bad, str(bad[:2]))
     pg.mouse.move(0, 0)
 
 
@@ -2467,6 +2570,8 @@ def walk_mock(S, pg, size, axe_src):
         if route == "charts":
             pg.wait_for_selector("canvas")
         scan(f"{route} (with an analysis)")
+        if route == "results" and axe_src:
+            hover_contrast(S, pg, "dark" if "-dark-" in S else "light", axe_src)
     # the Compare tab: empty, a refused file, both files chosen, and the finished comparison (hostile-looking long file name included)
     pg.evaluate("location.hash = '#/compare'")
     pg.wait_for_selector("[data-route=compare].is-active")
@@ -2600,11 +2705,11 @@ def run_a11y_auth(browser, tmp):
 
 def run_error_statuses(browser):
     """How the page copes when the backend refuses or fails: 507 storage_full, 500, 429, an HTML error page, and a refused
-    registration / sign-in. SIMULATED with an explicit mock contract: the 507 `storage_full` response below is NOT in
-    docs/api-contract.md yet (TITAN's planned storage protection). These tests pin what the frontend does with ANY unrecognised
+    registration / sign-in. SIMULATED: the 507 `storage_full` bodies below follow docs/api-contract.md (code `storage_full`, `details.scope` user|server|disk; the
+    user-scope text is the contract's example, the other two texts are made up). The real backend is exercised by run_live_storage. These tests also pin what the frontend does with ANY unrecognised
     error (nothing invented, the backend's own message shown, no state damaged, retry safe); they do not consume a contract."""
     S = "ERROR-STATUS [simulated]"
-    simulated.append("error statuses: a faked backend on 127.0.0.1:9998 answers 507 storage_full (NOT in the contract yet), 500, 429 and an HTML error page; the page's handling is tested, not the real backend")
+    simulated.append("error statuses: a faked backend on 127.0.0.1:9998 answers 507 storage_full (contract shape; texts for scopes server and disk are made up), 500, 429 and an HTML error page; the page's handling is tested, not the real backend")
     FAKE = "http://127.0.0.1:9998"
     cors = {"access-control-allow-origin": APP, "access-control-allow-methods": "GET, POST, DELETE, OPTIONS", "access-control-allow-headers": "Content-Type, Accept, Authorization", "access-control-expose-headers": "Retry-After"}
     js = {**cors, "content-type": "application/json"}
@@ -2691,18 +2796,18 @@ def run_error_statuses(browser):
         pg.evaluate("location.hash = '#/upload'")
         pg.wait_for_selector("#file-input", state="attached")
 
-    refused("507 storage_full", refuse(507, "storage_full", "The server has no free space for new analyses. Delete old analyses or ask an administrator.", {"reason": "server_disk"}),
+    refused("507 storage_full", refuse(507, "storage_full", "The server has no free space for new analyses. Delete old analyses or ask an administrator.", {"scope": "disk"}),
             "Backend returned an error", "The server has no free space for new analyses", "HTTP 507 · storage_full")
     # retry sends the very same file again and succeeds once the backend accepts
     choose("second.log", "Bluetooth: hci0: 507 storage_full-line\n")
     sent.clear()
-    plan.append(refuse(507, "storage_full", "The server has no free space for new analyses.", {}))
+    plan.append(refuse(507, "storage_full", "The server has no free space for new analyses.", {"scope": "server"}))
     pg.click("#analyze-btn")
     pg.wait_for_selector(".state-error")
     pg.get_by_role("button", name="Try again").click()
     pg.wait_for_selector("#upload-success")
     check(S, "507 then Try again: the same file was sent twice (no re-selecting) and the second attempt succeeded", len(sent) == 2 and all(b'filename="second.log"' in b for b in sent) and pg.locator(".state-error").count() == 0, str(len(sent)))
-    refused("507 user quota", refuse(507, "quota_exceeded", "You have reached your storage limit. Delete an analysis to free space.", {}), "Backend returned an error", "You have reached your storage limit", "HTTP 507 · quota_exceeded")
+    refused("507 user quota", refuse(507, "storage_full", "Your stored analyses use your whole storage allowance. Delete some analyses and try again.", {"scope": "user"}), "Backend returned an error", "Your stored analyses use your whole storage allowance", "HTTP 507 · storage_full")
     refused("500 internal_error", refuse(500, "internal_error", "Something went wrong on the server."), "The backend hit an internal error", "Something went wrong on the server")
     refused("429 rate_limited", refuse(429, "rate_limited", "Too many requests. Try again later.", {}, {"retry-after": "7"}), "Too many attempts", "Too many requests", "about 7 seconds")
     refused("507 with an HTML error page", {"status": 507, "headers": {**cors, "content-type": "text/html"}, "body": HTML_BODY}, "Backend returned an error", "Backend returned HTTP 507", "HTTP 507", ("BODYMARKER", "window.__pwned"))
@@ -2722,7 +2827,7 @@ def run_error_statuses(browser):
     check(S, "sign-in 429: the form is usable again and nobody is signed in", pg.locator("#login-form-submit").is_enabled() and pg.locator("#user-chip").count() == 0)
     pg.evaluate("location.hash = '#/register'")
     pg.wait_for_selector("#register-form")
-    plan.append(refuse(507, "storage_full", "The server cannot create new accounts right now (no free space).", {}))
+    plan.append(refuse(507, "storage_full", "The server cannot create new accounts right now (no free space).", {"scope": "disk"}))
     pg.fill("#email", "new@example.test")
     pg.fill("#password", "a-long-enough-password-1")
     pg.fill("#confirm", "a-long-enough-password-1")
@@ -2735,8 +2840,61 @@ def run_error_statuses(browser):
     cx.close()
 
 
+def run_live_storage(browser, tmp):
+    """The 507 storage_full refusal from the REAL backend (docs/api-contract.md): a database backend started with a tiny per-user quota refuses
+    the very first upload. Checks what the person sees and that nothing was stored. Needs a checkout with the quota setting (BTLA_AUTH_REPO)."""
+    S = "LIVE-STORAGE"
+    repo = os.environ.get("BTLA_AUTH_REPO")
+    cfg = Path(repo) / "src" / "config.py" if repo else None
+    if not repo or not (Path(repo) / "src" / "auth").is_dir() or "BTLA_USER_QUOTA_BYTES" not in (cfg.read_text() if cfg and cfg.is_file() else ""):
+        skipped.append(f"{S}: BTLA_AUTH_REPO is not set to a checkout with accounts and storage limits (BTLA_USER_QUOTA_BYTES in src/config.py); nothing in this group ran")
+        return
+    port = 8026
+    api = f"http://127.0.0.1:{port}"
+    env = dict(os.environ, BTLA_AUTH_MODE="required", BTLA_DB_PATH=str(Path(tmp) / "storage.db"), BTLA_REGISTRATION="closed", BTLA_CORS_ORIGINS=APP, BTLA_USER_QUOTA_BYTES="1")
+    ADMIN, ADMIN_PW = "admin@example.test", "Sup3rSecretPass!1"
+    made = subprocess.run([sys.executable, "-m", "src.auth", "--password-stdin", "create-admin", ADMIN], cwd=repo, env=env, input=ADMIN_PW + "\n", text=True, capture_output=True)
+    if made.returncode != 0:
+        skipped.append(f"{S}: could not create the administrator ({made.stderr.strip()[:120]}); nothing in this group ran")
+        return
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "src.web.main:app", "--port", str(port), "--log-level", "warning"], cwd=repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        if not wait_http(f"{api}/api/health"):
+            skipped.append(f"{S}: the storage backend (port {port}) did not start; nothing in this group ran")
+            return
+        cx = browser.new_context()
+        pg = cx.new_page()
+        pg.set_default_timeout(20000)
+        pg.goto(f"{APP}/?mode=live&api={api}#/login")
+        pg.wait_for_selector("#login-form")
+        pg.fill("#email", ADMIN); pg.fill("#password", ADMIN_PW); pg.click("#login-form-submit"); pg.wait_for_selector("#user-chip")
+        pg.evaluate("location.hash = '#/upload'")
+        pg.wait_for_selector("#file-input", state="attached")
+        pg.set_input_files("#file-input", files=[{"name": "quota.log", "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+        pg.wait_for_selector("#file-info")
+        pg.click("#analyze-btn")
+        pg.wait_for_selector(".state-error")
+        box = pg.locator(".state-error").inner_text()
+        check(S, "the real 507 is shown with the backend's own words (the contract's message) and the 'HTTP 507 \u00b7 storage_full' detail", "storage allowance" in box and "HTTP 507" in box and "storage_full" in box, box.replace("\n", " | ")[:220])
+        check(S, "no success banner, the chosen file is still selected and Analyse is usable again (retry or choose another)", pg.locator("#upload-success").count() == 0 and "quota.log" in pg.locator("#file-info").inner_text() and pg.locator("#analyze-btn").is_enabled())
+        pg.evaluate("location.hash = '#/history'")
+        pg.wait_for_selector("#history .state-empty, #history-table")
+        check(S, "nothing was stored: History has no analyses after the refused upload", pg.locator("#history-table tbody tr").count() == 0, str(pg.locator("#history-table tbody tr").count()))
+        pg.evaluate("location.hash = '#/results'")
+        pg.wait_for_selector("#main .state-empty, #main .state-error, #entries-table")
+        check(S, "Log entries shows no analysis (nothing was adopted from the refused upload)", pg.locator("#entries-table").count() == 0)
+        check(S, "the person is still signed in and the token is not in the page text", pg.locator("#user-chip").count() == 1 and "Bearer" not in pg.locator("body").inner_text())
+        cx.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+
+
 def run_live_rate_limit(browser, tmp):
-    """Sign-in rate limit on a REAL accounts backend started with the default allowance (10 calls) and a 3-second
+    """Sign-in rate limit on a REAL accounts backend started with the default allowance (10 calls) and a 6-second
     window, so the test waits seconds. Needs a checkout whose backend has the limiter (BTLA_AUTH_REPO)."""
     S = "LIVE-RATE-LIMIT"
     repo = os.environ.get("BTLA_AUTH_REPO")
@@ -2749,9 +2907,13 @@ def run_live_rate_limit(browser, tmp):
         return
     import http.client
     port = 8022
+    # The backend limiter is a SLIDING window (src/web/ratelimit.py): a call counted at t0 stops counting at t0 + window, and refused calls are not
+    # counted. Every phase below must therefore finish inside the window, or the early calls age out and a call the test expects to be
+    # refused is legitimately allowed (the old 3 s window plus a browser start made this test fail on a loaded machine). 6 s leaves slack.
+    WINDOW = 6
     api = f"http://127.0.0.1:{port}"
     db = Path(tmp) / "rate-limit.db"
-    env = dict(os.environ, BTLA_AUTH_MODE="required", BTLA_DB_PATH=str(db), BTLA_REGISTRATION="open", BTLA_CORS_ORIGINS=APP, BTLA_RATE_LIMIT_WINDOW_SECONDS="3")
+    env = dict(os.environ, BTLA_AUTH_MODE="required", BTLA_DB_PATH=str(db), BTLA_REGISTRATION="open", BTLA_CORS_ORIGINS=APP, BTLA_RATE_LIMIT_WINDOW_SECONDS=str(WINDOW))
     env.pop("BTLA_RATE_LIMIT_ATTEMPTS", None)  # the default allowance (10)
     ADMIN, ADMIN_PW = "admin@example.test", "Sup3rSecretPass!1"
     made = subprocess.run([sys.executable, "-m", "src.auth", "--password-stdin", "create-admin", ADMIN], cwd=repo, env=env, input=ADMIN_PW + "\n", text=True, capture_output=True)
@@ -2778,25 +2940,27 @@ def run_live_rate_limit(browser, tmp):
         if not wait_http(f"{api}/api/health"):
             skipped.append(f"{S}: the rate-limit backend (port {port}) did not start; nothing in this group ran")
             return
-        started = time.time()
-        first = [login("nobody@example.test", "Wrong-Passw0rd-xyz1")[0] for _ in range(10)]
-        took = time.time() - started
-        if took > 2.0:
-            skipped.append(f"{S}: the first 10 calls took {took:.1f}s, too close to the 3 s window to judge; nothing in this group ran")
-            return
-        check(S, "calls 1 to 10 are answered normally (401 for a wrong password)", first == [401] * 10, str(first))
-
-        # call 11, made by a script in a page on an allowed origin: it must be able to read Retry-After
+        # Start the browser page BEFORE the first call, so nothing slow (browser start, page load) sits between the counted calls.
         ctx = browser.new_context()
         pg = ctx.new_page()
         pg.set_default_timeout(20000)
         pg.goto(f"{APP}/?mode=mock")
         pg.wait_for_selector("html[data-ready=true]")
+        started = time.monotonic()
+        first = [login("nobody@example.test", "Wrong-Passw0rd-xyz1")[0] for _ in range(10)]
+        took = time.monotonic() - started
+        if took > WINDOW / 3:
+            ctx.close()
+            skipped.append(f"{S}: the first 10 calls took {took:.1f}s, too close to the {WINDOW} s window to judge; nothing in this group ran")
+            return
+        check(S, "calls 1 to 10 are answered normally (401 for a wrong password)", first == [401] * 10, str(first))
+
+        # call 11, made by a script in a page on an allowed origin: it must be able to read Retry-After
         seen = pg.evaluate("""async (api) => { const r = await fetch(api + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'nobody@example.test', password: 'Wrong-Passw0rd-xyz1' }) });
           return { status: r.status, retryAfter: r.headers.get('Retry-After'), body: await r.json() }; }""", api)
         ra = seen["retryAfter"]
         check(S, "call 11 is 429 with error.code rate_limited", seen["status"] == 429 and seen["body"]["error"]["code"] == "rate_limited", str(seen)[:200])
-        check(S, "a script on an allowed origin can read Retry-After, a whole number of seconds from 1 to 3 (window 3 s)", ra is not None and re.fullmatch(r"[0-9]+", ra) is not None and 1 <= int(ra) <= 3, str(ra))
+        check(S, "a script on an allowed origin can read Retry-After, a whole number of seconds from 1 to the window (6 s)", ra is not None and re.fullmatch(r"[0-9]+", ra) is not None and 1 <= int(ra) <= WINDOW, str(ra))
         ctx.close()
         s2, h2, d2 = login("nobody@example.test", "Wrong-Passw0rd-xyz1")
         expose = h2.get("access-control-expose-headers", "").lower()
@@ -2804,6 +2968,9 @@ def run_live_rate_limit(browser, tmp):
         first_ra = int(h2["retry-after"])
 
         time.sleep(1.2)
+        if time.monotonic() - started > WINDOW - 1.0:  # the first calls are about to age out of the window: this check could not tell a defect from slowness
+            skipped.append(f"{S}: {time.monotonic() - started:.1f}s passed since the first call, too close to the {WINDOW} s window to judge the refused-calls check; the rest of the group did not run")
+            return
         later = [login("nobody@example.test", "Wrong-Passw0rd-xyz1") for _ in range(5)]
         ras = [int(h["retry-after"]) for st, h, _ in later if st == 429 and "retry-after" in h]
         check(S, "5 more refused calls a few seconds later are all 429, and Retry-After did not go up (it counts down)", len(ras) == 5 and max(ras) <= first_ra and ras[-1] <= first_ra, f"first {first_ra}, later {ras}, statuses {[st for st, _, _ in later]}")
@@ -3352,6 +3519,76 @@ def run_live(browser, api, tmp):
     d.close()
 
 
+# =============================================================================== KEYBOARD (automated Tab walk; not a person using a keyboard)
+
+FOCUS_PROBE = """() => {
+  const e = document.activeElement;
+  if (!e || e === document.body) return null;
+  const vis = (el) => { const c = getComputedStyle(el); return (c.outlineStyle !== 'none' && parseFloat(c.outlineWidth) > 0 && c.outlineColor !== 'rgba(0, 0, 0, 0)') || (c.boxShadow && c.boxShadow !== 'none'); };
+  let ok = vis(e);
+  if (!ok && getComputedStyle(e).opacity === '0' && e.nextElementSibling) ok = vis(e.nextElementSibling);   // a visually hidden file input shows focus on its drop zone
+  const name = (e.getAttribute('aria-label') || e.innerText || e.value || e.title || '').trim();
+  const labelled = !!name || !!(e.labels && e.labels.length) || !!e.getAttribute('aria-labelledby');
+  return { tag: e.tagName.toLowerCase() + (e.id ? '#' + e.id : ''), name: name.slice(0, 30), ok, labelled };
+}"""
+
+
+def run_keyboard_focus(browser):
+    """Press Tab through every page in both themes: each stop must show a visible focus indicator and a name for assistive technology."""
+    S = "KEYBOARD"
+    for theme in ("dark", "light"):
+        cx = browser.new_context(viewport={"width": 1280, "height": 900})
+        cx.add_init_script(f"localStorage.setItem('bla.theme', '{theme}')")
+        pg = cx.new_page()
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(f"{APP}/?mode=mock")
+        pg.wait_for_selector("html[data-ready=true]")
+        pg.evaluate("location.hash = '#/upload'")
+        pg.wait_for_selector("#file-input", state="attached")
+        pg.set_input_files("#file-input", files=[{"name": "s.log", "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+        pg.click("#analyze-btn")
+        pg.wait_for_selector("#upload-success")
+        pg.evaluate("location.hash = '#/compare'")
+        pg.wait_for_selector("#compare-view")
+        pg.set_input_files("#cmp-baseline-file", files=[{"name": "b.log", "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+        pg.set_input_files("#cmp-candidate-file", files=[{"name": "c.log", "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+        pg.click("#cmp-run")
+        pg.wait_for_selector("#cmp-verdict")
+        stops_total = 0
+        for route in ("dashboard", "upload", "history", "results", "diagnostics", "charts", "reports", "compare"):
+            pg.evaluate(f"location.hash = '#/{route}'")
+            pg.wait_for_selector(f"[data-route={route}].is-active")
+            pg.wait_for_function("() => !document.querySelector('#main .state-loading')")
+            pg.wait_for_timeout(400)  # let the page finish drawing before the first Tab
+            pg.mouse.move(0, 0)
+            pg.evaluate("document.activeElement && document.activeElement.blur(); window.scrollTo(0, 0)")
+            seen, hidden, unnamed = set(), [], []
+            for _ in range(120):
+                pg.keyboard.press("Tab")
+                info = pg.evaluate(FOCUS_PROBE)
+                if info is None:
+                    break
+                key = info["tag"] + info["name"]
+                if key in seen:
+                    break  # the Tab order came round again
+                seen.add(key)
+                if not info["ok"]:
+                    hidden.append(info["tag"])
+                if not info["labelled"]:
+                    unnamed.append(info["tag"])
+            stops_total += len(seen)
+            if route == "charts":
+                # Statistics has nothing to Tab to: its charts are canvases. Each must be announced as an image with a text label.
+                canvases = pg.evaluate("() => [...document.querySelectorAll('#main canvas')].map((c) => ({ role: c.getAttribute('role'), label: (c.getAttribute('aria-label') || '').trim() }))")
+                check(S, f"[{theme}] charts: no Tab stops by design; every chart canvas has role=img and a text label", len(seen) == 0 and len(canvases) >= 2 and all(c["role"] == "img" and c["label"] for c in canvases), str(canvases))
+                continue
+            check(S, f"[{theme}] {route}: {len(seen)} Tab stops, every one shows a visible focus indicator", len(seen) >= 1 and not hidden, f"no indicator on: {hidden}")
+            check(S, f"[{theme}] {route}: every Tab stop has an accessible name or label", not unnamed, f"unnamed: {unnamed}")
+        check(S, f"[{theme}] no script errors during the Tab walk", not errors, str(errors[:2]))
+        cx.close()
+
+
 # =============================================================================== COMPARE (contract section 3.8)
 
 
@@ -3639,6 +3876,7 @@ def main():
     parser.add_argument("--skip-mock", action="store_true", help="do not run the [MOCK] section")
     parser.add_argument("--skip-live", action="store_true", help="do not run the [LIVE-BACKEND] section")
     parser.add_argument("--only-cross-session", action="store_true", help="run only the [LIVE-CROSS-SESSION] group (needs BTLA_AUTH_REPO); for quick iteration")
+    parser.add_argument("--strict", action="store_true", help="fail when any group was NOT RUN (used by CI so lost coverage is never silent)")
     parser.add_argument("--only-compare", action="store_true", help="run only the Compare groups ([MOCK-COMPARE] and [LIVE-COMPARE]); for quick iteration")
     args = parser.parse_args()
 
@@ -3678,6 +3916,7 @@ def main():
                 run_mock(browser, tmp)
                 run_mock_history(browser, tmp)
                 run_mock_compare(browser, tmp)  # the Compare tab with the recorded example
+                run_keyboard_focus(browser)  # Tab walk over every page, both themes
                 run_mobile_nav(browser)
                 run_a11y_nav(browser)
                 run_results_focus(browser)
@@ -3718,6 +3957,7 @@ def main():
                     run_a11y_auth(browser, tmp)  # axe + overflow on the sign-in, account and admin pages
                     run_live_reset_mail(browser, tmp)  # password reset through a real SMTP conversation with a local sink
                     run_live_rate_limit(browser, tmp)  # own backend with the default sign-in allowance
+                    run_live_storage(browser, tmp)  # own backend with a tiny per-user quota: the real 507 storage_full
             browser.close()
     finally:
         for proc in procs:
@@ -3751,7 +3991,9 @@ def main():
     print(f"TOTAL: {len(results) - len(failed)} passed, {len(failed)} failed, {len(deviations)} known deviation(s), {len(layout_deviations)} known frontend deviation(s)")
     for section, name, _, detail in failed:
         print(f"  FAILED [{section}] {name} {detail}")
-    sys.exit(1 if failed else 0)
+    if args.strict and skipped:
+        print("STRICT: failing because the groups listed under NOT RUN did not run")
+    sys.exit(1 if failed or (args.strict and skipped) else 0)
 
 
 if __name__ == "__main__":
