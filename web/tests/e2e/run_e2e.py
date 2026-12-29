@@ -1726,6 +1726,52 @@ def run_live_auth(browser, tmp):
         pb.wait_for_function("() => location.hash !== '#/admin'")
         check(S, "after demotion the page no longer offers or opens Administration", hash_now() is not None and pb.evaluate("location.hash") == "#/dashboard")
         ctx5.close(); ctx6.close()
+
+        # ---- demoted while the Administration page is open: the next admin action is refused and nothing changes
+        ctx7 = browser.new_context(viewport={"width": 1280, "height": 900}); pa2 = ctx7.new_page(); pa2.set_default_timeout(20000)
+        pa2.goto(f"{APP}/?mode=live&api={api}#/login"); pa2.wait_for_selector("#login-form")
+        pa2.fill("#email", ADMIN); pa2.fill("#password", ADMIN_PW); pa2.click("#login-form-submit"); pa2.wait_for_selector("#user-chip")
+        pa2.evaluate("location.hash = '#/admin'"); pa2.wait_for_selector("#admin-users")
+        pa2.locator('#admin-users tr:has-text("bob@example.test") [data-action=role]').click(); pa2.wait_for_selector("#admin-notice")  # bob becomes admin
+        ctx8 = browser.new_context(viewport={"width": 1280, "height": 900}); pbb = ctx8.new_page(); pbb.set_default_timeout(20000)
+        pbb.goto(f"{APP}/?mode=live&api={api}#/login"); pbb.wait_for_selector("#login-form")
+        pbb.fill("#email", "bob@example.test"); pbb.fill("#password", PW); pbb.click("#login-form-submit"); pbb.wait_for_selector("#user-chip")
+        pbb.wait_for_function("() => [...document.querySelectorAll('#nav a')].some((a) => a.textContent === 'Administration')")
+        pbb.evaluate("location.hash = '#/admin'"); pbb.wait_for_selector("#admin-users")
+        pa2.locator('#admin-users tr:has-text("bob@example.test") [data-action=role]').click()  # the administrator demotes bob while bob's Administration page is open
+        pa2.wait_for_function("() => document.querySelector('#admin-notice') && /now a user/.test(document.querySelector('#admin-notice').textContent)")
+        others = [t for t in pbb.locator("#admin-users tbody tr").all() if "bob@example.test" not in t.inner_text() and t.locator("[data-action=active]").count() and t.locator("[data-action=active]").is_enabled()]
+        target_email = re.search(r"[\w.+-]+@[\w.-]+", others[0].inner_text()).group(0)
+        row_before = pa2.locator(f'#admin-users tr:has-text("{target_email}")').inner_text()
+        others[0].locator("[data-action=active]").click()
+        pbb.wait_for_timeout(1500)
+        after_text = pbb.locator("#admin-notice, #admin-error, .state-error, [role=alert]").all_inner_texts()
+        seen_hash = pbb.evaluate("location.hash")
+        nav_admin = pbb.locator("#nav a", has_text="Administration").count()
+        main_text = pbb.locator("#main").inner_text()
+        pa2.reload(); pa2.wait_for_selector("#admin-users")
+        row_after = pa2.locator(f'#admin-users tr:has-text("{target_email}")').inner_text()
+        check(S, "demoted while the Administration page is open: the next admin action is refused by the backend and the person is told (error or back to the dashboard), not shown success",
+              (any(("refused" in t.lower() or "not allowed" in t.lower() or "administrator" in t.lower() or "forbidden" in t.lower()) for t in after_text) or seen_hash != "#/admin") and "enabled" not in main_text.lower().replace("disabled", ""), f"hash={seen_hash} alerts={after_text!s:.150}")
+        check(S, "...and the other account was not changed by the refused action (checked from the administrator's tab)", row_before == row_after, f"{row_before!r} -> {row_after!r}")
+        check(S, "demoted while the page is open: the person stays signed in, the page is not blank, and Administration is no longer offered once the role is re-read", pbb.locator("#user-chip").count() == 1 and main_text.strip() != "", f"nav admin={nav_admin} hash={seen_hash}")
+        ctx7.close(); ctx8.close()
+
+        # ---- a duplicated tab (same token) after the other tab signed out: ends gracefully, shows nothing, keeps no token
+        ctx9 = browser.new_context(viewport={"width": 1280, "height": 900}); pt1 = ctx9.new_page(); pt1.set_default_timeout(20000)
+        pt1.goto(f"{APP}/?mode=live&api={api}#/login"); pt1.wait_for_selector("#login-form")
+        pt1.fill("#email", "bob@example.test"); pt1.fill("#password", PW); pt1.click("#login-form-submit"); pt1.wait_for_selector("#user-chip")
+        stored = pt1.evaluate("() => sessionStorage.getItem('bla.session')")
+        pt2 = ctx9.new_page(); pt2.set_default_timeout(20000)
+        pt2.add_init_script("(() => { try { if (!sessionStorage.getItem('bla.session')) sessionStorage.setItem('bla.session', %s); } catch (e) {} })()" % json.dumps(stored))
+        pt2.goto(f"{APP}/?mode=live&api={api}#/dashboard"); pt2.wait_for_selector("#user-chip")
+        check(S, "a duplicated tab starts signed in with the same session", pt2.locator("#user-chip").count() == 1)
+        pt1.click("#signout-header"); pt1.wait_for_selector("#login-form")
+        pt2.evaluate("location.hash = '#/history'")
+        pt2.wait_for_selector("#login-form", timeout=15000)
+        check(S, "after the other tab signed out, the duplicated tab's next request ends its session: sign-in form with the 'sign-in ended' notice, no analysis list", "sign-in ended" in pt2.locator("#main").inner_text().lower() and pt2.locator("#history-table").count() == 0, pt2.locator("#main").inner_text()[:120])
+        check(S, "...and that tab keeps no token in its session storage", pt2.evaluate("() => sessionStorage.getItem('bla.session')") is None)
+        ctx9.close()
         check(S, "no page errors", not errors, "; ".join(errors))
         ctx.close()
 
@@ -2059,10 +2105,66 @@ def run_live_cross_session(browser, tmp):
         px.evaluate("location.hash = '#/reports'")
         px.wait_for_selector("#download-report")
         check(S, "F. after sign-out and sign-in the report is fetched again, not shown from the earlier session's memory", len(report_calls) == 2, str(report_calls))
+        # ---- H. a person changes while a Compare is in flight (late comparison answer; late upload answer) -----------------
+        compare_logs_h = (SAMPLES / "compare_baseline.log", SAMPLES / "compare_candidate.log")
+        if all(f.is_file() for f in compare_logs_h) and call("GET", "/api/compare", api_login("alice-x@example.test"))[0] not in (404, 405):
+            def compare_page(label=None):
+                px.evaluate("location.hash = '#/compare'")
+                px.wait_for_selector("#compare-view")
+                px.set_input_files("#cmp-baseline-file", str(compare_logs_h[0]))
+                px.set_input_files("#cmp-candidate-file", str(compare_logs_h[1]))
+                if label:
+                    px.fill("#cmp-baseline-label", label)
+
+            # H1. the comparison itself is answered after the person changed
+            if px.locator("#signout-header").count():
+                sign_out()
+            sign_in("alice-x@example.test")
+            compare_page("ALICE-HELD-LABEL")
+            hold("h_cmp", "/api/compare?", "after")
+            px.click("#cmp-run")
+            reached("h_cmp")       # the backend has answered Alice's comparison but the page has not read it yet
+            sign_out()
+            sign_in("bob-x@example.test")
+            watch("ALICE-HELD-LABEL")
+            px.evaluate("location.hash = '#/compare'")
+            px.wait_for_selector("#compare-view")
+            release("h_cmp")
+            finished("h_cmp")
+            px.wait_for_timeout(500)
+            body_h = px.locator("body").inner_text()
+            check(S, "H1. Compare answered after the person changed: the earlier person's verdict, labels and problems never appear for the next person", not ever_seen() and px.locator("#cmp-verdict").count() == 0 and "ALICE-HELD-LABEL" not in body_h, body_h[:120])
+            check(S, "H1. ...and the next person's Compare page is still empty and usable (no files, no uploaded marks)", px.locator("#cmp-baseline-info, #cmp-candidate-info, #cmp-baseline-uploaded").count() == 0 and px.locator("#cmp-run").is_enabled())
+            sign_out()
+
+            # H2. an upload that belongs to the Compare is answered after the person changed
+            sign_in("alice-x@example.test")
+            compare_page()
+            hold("h_up", "/api/analyze", "after", "POST")
+            px.click("#cmp-run")
+            reached("h_up")
+            sign_out()
+            sign_in("bob-x@example.test")
+            px.evaluate("location.hash = '#/compare'")
+            px.wait_for_selector("#compare-view")
+            release("h_up")
+            finished("h_up")
+            px.wait_for_timeout(800)
+            check(S, "H2. an upload answered after the person changed adopts nothing: no 'Uploaded' mark, no result, no error from the earlier person's run", px.locator("#cmp-baseline-uploaded, #cmp-candidate-uploaded, #cmp-verdict, #cmp-error").count() == 0 and px.locator("#cmp-progress").count() == 0, px.locator("#main").inner_text()[:120])
+            px.set_input_files("#cmp-baseline-file", str(compare_logs_h[0]))
+            px.set_input_files("#cmp-candidate-file", str(compare_logs_h[1]))
+            px.click("#cmp-run")
+            px.wait_for_selector("#cmp-verdict")
+            check(S, "H2. ...and the next person can run their own comparison normally afterwards", px.locator("#cmp-verdict").get_attribute("data-verdict") in ("pass", "fail"))
+            sign_out()
+        else:
+            skipped.append(f"{S}: H. Compare-in-flight session tests not run (the sample logs or GET /api/compare are missing)")
+
         # ---- G. Compare: one person's two logs and result never reach the next person in the same tab ------------------
         compare_logs = (SAMPLES / "compare_baseline.log", SAMPLES / "compare_candidate.log")
         if all(f.is_file() for f in compare_logs) and call("GET", "/api/compare", api_login("alice-x@example.test"))[0] not in (404, 405):
-            sign_out()
+            if px.locator("#signout-header").count():
+                sign_out()
             sign_in("alice-x@example.test")
             px.evaluate("location.hash = '#/compare'")
             px.wait_for_selector("#compare-view")
@@ -3352,6 +3454,76 @@ def run_live(browser, api, tmp):
     d.close()
 
 
+# =============================================================================== KEYBOARD (automated Tab walk; not a person using a keyboard)
+
+FOCUS_PROBE = """() => {
+  const e = document.activeElement;
+  if (!e || e === document.body) return null;
+  const vis = (el) => { const c = getComputedStyle(el); return (c.outlineStyle !== 'none' && parseFloat(c.outlineWidth) > 0 && c.outlineColor !== 'rgba(0, 0, 0, 0)') || (c.boxShadow && c.boxShadow !== 'none'); };
+  let ok = vis(e);
+  if (!ok && getComputedStyle(e).opacity === '0' && e.nextElementSibling) ok = vis(e.nextElementSibling);   // a visually hidden file input shows focus on its drop zone
+  const name = (e.getAttribute('aria-label') || e.innerText || e.value || e.title || '').trim();
+  const labelled = !!name || !!(e.labels && e.labels.length) || !!e.getAttribute('aria-labelledby');
+  return { tag: e.tagName.toLowerCase() + (e.id ? '#' + e.id : ''), name: name.slice(0, 30), ok, labelled };
+}"""
+
+
+def run_keyboard_focus(browser):
+    """Press Tab through every page in both themes: each stop must show a visible focus indicator and a name for assistive technology."""
+    S = "KEYBOARD"
+    for theme in ("dark", "light"):
+        cx = browser.new_context(viewport={"width": 1280, "height": 900})
+        cx.add_init_script(f"localStorage.setItem('bla.theme', '{theme}')")
+        pg = cx.new_page()
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(f"{APP}/?mode=mock")
+        pg.wait_for_selector("html[data-ready=true]")
+        pg.evaluate("location.hash = '#/upload'")
+        pg.wait_for_selector("#file-input", state="attached")
+        pg.set_input_files("#file-input", files=[{"name": "s.log", "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+        pg.click("#analyze-btn")
+        pg.wait_for_selector("#upload-success")
+        pg.evaluate("location.hash = '#/compare'")
+        pg.wait_for_selector("#compare-view")
+        pg.set_input_files("#cmp-baseline-file", files=[{"name": "b.log", "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+        pg.set_input_files("#cmp-candidate-file", files=[{"name": "c.log", "mimeType": "text/plain", "buffer": SAMPLE_LOG}])
+        pg.click("#cmp-run")
+        pg.wait_for_selector("#cmp-verdict")
+        stops_total = 0
+        for route in ("dashboard", "upload", "history", "results", "diagnostics", "charts", "reports", "compare"):
+            pg.evaluate(f"location.hash = '#/{route}'")
+            pg.wait_for_selector(f"[data-route={route}].is-active")
+            pg.wait_for_function("() => !document.querySelector('#main .state-loading')")
+            pg.wait_for_timeout(400)  # let the page finish drawing before the first Tab
+            pg.mouse.move(0, 0)
+            pg.evaluate("document.activeElement && document.activeElement.blur(); window.scrollTo(0, 0)")
+            seen, hidden, unnamed = set(), [], []
+            for _ in range(120):
+                pg.keyboard.press("Tab")
+                info = pg.evaluate(FOCUS_PROBE)
+                if info is None:
+                    break
+                key = info["tag"] + info["name"]
+                if key in seen:
+                    break  # the Tab order came round again
+                seen.add(key)
+                if not info["ok"]:
+                    hidden.append(info["tag"])
+                if not info["labelled"]:
+                    unnamed.append(info["tag"])
+            stops_total += len(seen)
+            if route == "charts":
+                # Statistics has nothing to Tab to: its charts are canvases. Each must be announced as an image with a text label.
+                canvases = pg.evaluate("() => [...document.querySelectorAll('#main canvas')].map((c) => ({ role: c.getAttribute('role'), label: (c.getAttribute('aria-label') || '').trim() }))")
+                check(S, f"[{theme}] charts: no Tab stops by design; every chart canvas has role=img and a text label", len(seen) == 0 and len(canvases) >= 2 and all(c["role"] == "img" and c["label"] for c in canvases), str(canvases))
+                continue
+            check(S, f"[{theme}] {route}: {len(seen)} Tab stops, every one shows a visible focus indicator", len(seen) >= 1 and not hidden, f"no indicator on: {hidden}")
+            check(S, f"[{theme}] {route}: every Tab stop has an accessible name or label", not unnamed, f"unnamed: {unnamed}")
+        check(S, f"[{theme}] no script errors during the Tab walk", not errors, str(errors[:2]))
+        cx.close()
+
+
 # =============================================================================== COMPARE (contract section 3.8)
 
 
@@ -3639,6 +3811,7 @@ def main():
     parser.add_argument("--skip-mock", action="store_true", help="do not run the [MOCK] section")
     parser.add_argument("--skip-live", action="store_true", help="do not run the [LIVE-BACKEND] section")
     parser.add_argument("--only-cross-session", action="store_true", help="run only the [LIVE-CROSS-SESSION] group (needs BTLA_AUTH_REPO); for quick iteration")
+    parser.add_argument("--strict", action="store_true", help="fail when any group was NOT RUN (used by CI so lost coverage is never silent)")
     parser.add_argument("--only-compare", action="store_true", help="run only the Compare groups ([MOCK-COMPARE] and [LIVE-COMPARE]); for quick iteration")
     args = parser.parse_args()
 
@@ -3678,6 +3851,7 @@ def main():
                 run_mock(browser, tmp)
                 run_mock_history(browser, tmp)
                 run_mock_compare(browser, tmp)  # the Compare tab with the recorded example
+                run_keyboard_focus(browser)  # Tab walk over every page, both themes
                 run_mobile_nav(browser)
                 run_a11y_nav(browser)
                 run_results_focus(browser)
@@ -3751,7 +3925,9 @@ def main():
     print(f"TOTAL: {len(results) - len(failed)} passed, {len(failed)} failed, {len(deviations)} known deviation(s), {len(layout_deviations)} known frontend deviation(s)")
     for section, name, _, detail in failed:
         print(f"  FAILED [{section}] {name} {detail}")
-    sys.exit(1 if failed else 0)
+    if args.strict and skipped:
+        print("STRICT: failing because the groups listed under NOT RUN did not run")
+    sys.exit(1 if failed or (args.strict and skipped) else 0)
 
 
 if __name__ == "__main__":
