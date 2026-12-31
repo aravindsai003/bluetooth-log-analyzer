@@ -294,22 +294,38 @@ function resultView(view, origin) {
     view.verdict.reasons.length ? h('ul', { id: 'cmp-reasons' }, view.verdict.reasons.map((reason) => h('li', { text: reason }))) : h('p', { id: 'cmp-reasons', text: pass ? 'No new problems and nothing got worse.' : 'No reasons were given.' }),
   );
 
-  const stat = (key, cls, label, value) => h('div', { class: `cmp-stat cmp-stat--${cls}`, dataset: { stat: key } }, h('dt', { text: label }), h('dd', { text: String(value) }));
+  // One row per count: what it is, how many, and what it means. Labels are fixed text; counts are numbers.
+  const stat = (key, cls, label, value, meaning) =>
+    h(
+      'tr',
+      { class: `cmp-stat cmp-stat--${cls}`, dataset: { stat: key } },
+      h('th', { scope: 'row', text: label }),
+      h('td', { class: 'cmp-stat-value', text: String(value) }),
+      h('td', { class: 'muted', text: meaning }),
+    );
+  const group = (title, ...rows) => h('tbody', {}, h('tr', { class: 'cmp-stat-group' }, h('th', { scope: 'colgroup', colspan: '3', text: title })), ...rows);
   const summary = h(
     'section',
     { class: 'panel', id: 'cmp-summary-panel', 'aria-labelledby': 'cmp-summary-title' },
     h('h2', { id: 'cmp-summary-title', text: 'Summary' }),
     h(
-      'dl',
-      { class: 'cmp-summary', id: 'cmp-summary' },
-      stat('new', 'new', 'New', view.summary.new),
-      stat('fixed', 'fixed', 'Fixed', view.summary.fixed),
-      stat('still_present', 'still', 'Still present', view.summary.still_present),
-      stat('worse', 'worse', 'Worse', view.summary.worse),
-      stat('better', 'better', 'Better', view.summary.better),
-      stat('same', 'same', 'Same', view.summary.same),
+      'table',
+      { class: 'table cmp-table cmp-summary', id: 'cmp-summary' },
+      h('caption', { class: 'visually-hidden', text: 'How many problems are new, fixed, still present, worse, better or the same' }),
+      h('thead', {}, h('tr', {}, ['Result', 'Problems', 'What it means'].map((c) => h('th', { scope: 'col', text: c })))),
+      group(
+        'Problems in either build',
+        stat('new', 'new', 'New', view.summary.new, 'Only in the newer build'),
+        stat('fixed', 'fixed', 'Fixed', view.summary.fixed, 'Only in the older build'),
+        stat('still_present', 'still', 'Still present', view.summary.still_present, 'In both builds'),
+      ),
+      group(
+        'Problems in both builds',
+        stat('worse', 'worse', 'Worse', view.summary.worse, 'Happens more often in the newer build'),
+        stat('better', 'better', 'Better', view.summary.better, 'Happens less often in the newer build'),
+        stat('same', 'same', 'Same', view.summary.same, 'Happens as often as before'),
+      ),
     ),
-    h('p', { class: 'muted small', text: 'Worse, better and same count the problems that are in both builds.' }),
   );
 
   const problems = h(
