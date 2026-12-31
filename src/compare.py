@@ -48,6 +48,9 @@ WARN_SIZE = "different_log_sizes"
 WARN_ORDER = "candidate_looks_older"
 WARN_REDACTION = "redaction_differs"
 WARN_UNMATCHED = "more_unmatched_errors"
+WARN_KERNEL_UNKNOWN = "kernel_version_unknown"
+WARN_KERNEL_SAME = "same_kernel_version"
+WARN_KERNEL_OLDER = "candidate_kernel_older"
 
 SEVERITIES = ("ERROR", "WARNING", "INFO")
 
@@ -116,6 +119,22 @@ def _parse_time(value: Any) -> Optional[datetime]:
     return parsed.astimezone(timezone.utc)
 
 
+_KERNEL_SAFE = re.compile(r"^[A-Za-z0-9._+~:-]{1,80}$")
+_KERNEL_NUMBERS = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?")
+
+
+def _kernel_of(result: Mapping[str, Any]) -> Optional[str]:
+    """The kernel version of an analysis, or None when it has none (or an odd value)."""
+    value = result.get("kernel_version")
+    return value if isinstance(value, str) and _KERNEL_SAFE.match(value) else None
+
+
+def _kernel_numbers(version: Optional[str]):
+    """``6.11.4-300.fc41`` -> (6, 11, 4). Only the leading numbers are ordered, never the rest."""
+    found = _KERNEL_NUMBERS.match(version or "")
+    return tuple(int(part or 0) for part in found.groups()) if found else None
+
+
 def _side(result: Mapping[str, Any], label: str) -> Dict[str, Any]:
     span = result.get("time_span") if isinstance(result.get("time_span"), Mapping) else {}
     return {
@@ -127,6 +146,7 @@ def _side(result: Mapping[str, Any], label: str) -> Dict[str, Any]:
         "severity_counts": _severity_counts(result),
         "finding_count": len(result.get("findings") or []),
         "time_span": {"first": span.get("first"), "last": span.get("last")},
+        "kernel_version": _kernel_of(result),
         "redacted": bool(result.get("redacted")),
     }
 
@@ -323,6 +343,35 @@ def _time_range(result: Mapping[str, Any], side: Mapping[str, Any]):
     return (min(stamps), max(stamps)) if stamps else None
 
 
+def _kernel_notes(before: Optional[str], after: Optional[str]) -> List[Dict[str, str]]:
+    """Warnings from the kernel versions of the two logs (see WARN_KERNEL_*)."""
+    if before is None or after is None:
+        missing = ("both logs" if before is None and after is None
+                   else "the baseline log" if before is None else "the candidate log")
+        return [{
+            "code": WARN_KERNEL_UNKNOWN,
+            "message": (
+                f"The kernel version was not found in {missing} (it is printed at the start of "
+                "boot, and dmesg loses it when its buffer wraps), so the order of the builds "
+                "cannot be confirmed from it. Use journalctl -k -b for the full boot."
+            ),
+        }]
+    if before == after:
+        return [{
+            "code": WARN_KERNEL_SAME,
+            "message": (f"Both logs report kernel {before}. They may come from the same build, "
+                        "or from builds that differ only outside the kernel."),
+        }]
+    old, new = _kernel_numbers(before), _kernel_numbers(after)
+    if old is not None and new is not None and new < old:
+        return [{
+            "code": WARN_KERNEL_OLDER,
+            "message": (f"The candidate's kernel ({after}) is older than the baseline's ({before}). "
+                        "Check that the two are not swapped."),
+        }]
+    return []
+
+
 def _warnings(
     baseline: Mapping[str, Any],
     candidate: Mapping[str, Any],
@@ -359,6 +408,7 @@ def _warnings(
             "message": "The candidate log is entirely older than the baseline log. "
                        "Check that the two are not swapped.",
         })
+    notes.extend(_kernel_notes(baseline["kernel_version"], candidate["kernel_version"]))
     if baseline["redacted"] != candidate["redacted"]:
         notes.append({
             "code": WARN_REDACTION,
@@ -515,6 +565,8 @@ def render_markdown(comparison: Mapping[str, Any]) -> str:
     lines += ["", "| | Baseline | Candidate |", "|---|---|---|"]
     lines.append(f"| Build | {_code(base['label'])} | {_code(cand['label'])} |")
     lines.append(f"| Log file | {_code(base['source'] or '-')} | {_code(cand['source'] or '-')} |")
+    lines.append(f"| Kernel | {_code(base.get('kernel_version') or 'not found')} | "
+                 f"{_code(cand.get('kernel_version') or 'not found')} |")
     lines.append(f"| Entries | {base['total_entries']} | {cand['total_entries']} |")
     for severity in SEVERITIES:
         row = comparison["severity_counts"][severity]

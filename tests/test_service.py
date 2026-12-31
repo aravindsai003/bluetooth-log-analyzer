@@ -504,3 +504,45 @@ def test_sources_that_only_differ_by_address_are_added_not_overwritten():
     result = _analyze(_log(*lines)).result
 
     assert sum(result["sources"].values()) == result["total_entries"] == 2
+
+
+# --- kernel version ------------------------------------------------------------------------------
+
+def _kernel(text):
+    return analyze_upload(text.encode(), "k.log", Settings()).result["kernel_version"]
+
+
+def test_the_kernel_version_comes_from_the_boot_banner_in_every_log_style():
+    banner = "Linux version 6.12.1-200.fc41.x86_64 (mockbuild@host) (gcc 14.2.1) #1 SMP"
+
+    assert _kernel(f"[    0.000000] {banner}\n") == "6.12.1-200.fc41.x86_64"
+    assert _kernel(f"Dec 29 10:00:01 fedora kernel: [    0.000000] {banner}\n") == "6.12.1-200.fc41.x86_64"
+    assert _kernel(f"Dec 29 10:00:01 fedora kernel: {banner}\n") == "6.12.1-200.fc41.x86_64"
+    assert _kernel(f"kern  :info  : [    0.000000] {banner}\n") == "6.12.1-200.fc41.x86_64"
+    assert _kernel(f'{{"MESSAGE":"{banner}","PRIORITY":"6","SYSLOG_IDENTIFIER":"kernel"}}\n') == "6.12.1-200.fc41.x86_64"
+
+
+def test_the_kernel_version_does_not_depend_on_how_many_entries_are_kept():
+    log = "[    0.000000] Linux version 6.12.1-200.fc41.x86_64 (m@h)\n" + "[    1.0] Bluetooth: hci0: ok\n" * 50
+
+    result = analyze_upload(log.encode(), "k.log", Settings(max_result_entries=5)).result
+
+    assert result["entries_truncated"] and result["kernel_version"] == "6.12.1-200.fc41.x86_64"
+
+
+@pytest.mark.parametrize("text", [
+    "[    1.0] Bluetooth: hci0: ok\n",
+    "[    1.0] Bluetooth: the line says Linux version 6.1.0 later in the text\n",
+    "[    1.0] Linux version \n",
+])
+def test_no_banner_means_no_kernel_version(text):
+    assert _kernel(text) is None
+
+
+def test_the_kernel_version_keeps_only_the_version_word():
+    result = analyze_upload(
+        b"[    0.000000] Linux version 6.12.1-200.fc41.x86_64 (user@buildhost.example) (gcc) #1\n",
+        "k.log", Settings()).result
+
+    assert result["kernel_version"] == "6.12.1-200.fc41.x86_64"
+    assert "user@buildhost" not in str(result["kernel_version"])

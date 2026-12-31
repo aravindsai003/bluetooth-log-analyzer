@@ -25,10 +25,12 @@ function side(raw, problems, where) {
   return { count: raw.count, per1000: numberOrNull(raw.per_1000), firstSeen: seen(raw.first_seen), lastSeen: seen(raw.last_seen) };
 }
 
+const KERNEL_RE = /^[A-Za-z0-9._+~:-]{1,80}$/; // the backend keeps only the version word
+
 function build(raw, problems, where) {
   if (!isObject(raw) || typeof raw.label !== 'string') {
     problems.push(`${where} is missing`);
-    return { analysisId: null, label: where, source: '', totalEntries: null, severity: {}, findingCount: null, redacted: null };
+    return { analysisId: null, label: where, source: '', totalEntries: null, severity: {}, findingCount: null, redacted: null, kernelVersion: null };
   }
   return {
     analysisId: ID_RE.test(text(raw.analysis_id)) ? raw.analysis_id : null,
@@ -38,6 +40,7 @@ function build(raw, problems, where) {
     severity: isObject(raw.severity_counts) ? raw.severity_counts : {},
     findingCount: numberOrNull(raw.finding_count),
     redacted: typeof raw.redacted === 'boolean' ? raw.redacted : null,
+    kernelVersion: typeof raw.kernel_version === 'string' && KERNEL_RE.test(raw.kernel_version) ? raw.kernel_version : null,
   };
 }
 

@@ -6,17 +6,18 @@
     "label": "Build 41",
     "source": "compare_baseline.log",
     "generated_at": "2026-12-11T03:30:00Z",
-    "total_entries": 14,
+    "total_entries": 15,
     "severity_counts": {
       "ERROR": 5,
       "WARNING": 0,
-      "INFO": 9
+      "INFO": 10
     },
     "finding_count": 5,
     "time_span": {
-      "first": "3.401201",
+      "first": "0.000000",
       "last": "30.000003"
     },
+    "kernel_version": "6.11.4-300.fc41.x86_64",
     "redacted": true
   },
   "candidate": {
@@ -24,17 +25,18 @@
     "label": "Build 42",
     "source": "compare_candidate.log",
     "generated_at": "2026-12-11T04:30:00Z",
-    "total_entries": 18,
+    "total_entries": 19,
     "severity_counts": {
       "ERROR": 9,
       "WARNING": 1,
-      "INFO": 8
+      "INFO": 9
     },
     "finding_count": 5,
     "time_span": {
-      "first": "3.398842",
+      "first": "0.000000",
       "last": "30.000003"
     },
+    "kernel_version": "6.12.1-200.fc41.x86_64",
     "redacted": true
   },
   "verdict": {
@@ -66,7 +68,7 @@
       "baseline": null,
       "candidate": {
         "count": 1,
-        "per_1000": 55.56,
+        "per_1000": 52.63,
         "first_seen": {
           "timestamp": "19.554901",
           "source": null,
@@ -91,7 +93,7 @@
       "baseline": null,
       "candidate": {
         "count": 2,
-        "per_1000": 111.11,
+        "per_1000": 105.26,
         "first_seen": {
           "timestamp": "16.770456",
           "source": null,
@@ -115,7 +117,7 @@
       "delta": 3,
       "baseline": {
         "count": 2,
-        "per_1000": 142.86,
+        "per_1000": 133.33,
         "first_seen": {
           "timestamp": "9.730114",
           "source": "Bluetooth",
@@ -129,7 +131,7 @@
       },
       "candidate": {
         "count": 5,
-        "per_1000": 277.78,
+        "per_1000": 263.16,
         "first_seen": {
           "timestamp": "7.310987",
           "source": "Bluetooth",
@@ -153,7 +155,7 @@
       "delta": 0,
       "baseline": {
         "count": 1,
-        "per_1000": 71.43,
+        "per_1000": 66.67,
         "first_seen": {
           "timestamp": "21.114520",
           "source": "Bluetooth",
@@ -167,7 +169,7 @@
       },
       "candidate": {
         "count": 1,
-        "per_1000": 55.56,
+        "per_1000": 52.63,
         "first_seen": {
           "timestamp": "15.640021",
           "source": "Bluetooth",
@@ -191,7 +193,7 @@
       "delta": -1,
       "baseline": {
         "count": 2,
-        "per_1000": 142.86,
+        "per_1000": 133.33,
         "first_seen": {
           "timestamp": "9.730490",
           "source": "Bluetooth",
@@ -205,7 +207,7 @@
       },
       "candidate": {
         "count": 1,
-        "per_1000": 55.56,
+        "per_1000": 52.63,
         "first_seen": {
           "timestamp": "13.101333",
           "source": "Bluetooth",
@@ -229,7 +231,7 @@
       "delta": -1,
       "baseline": {
         "count": 1,
-        "per_1000": 71.43,
+        "per_1000": 66.67,
         "first_seen": {
           "timestamp": "4.118850",
           "source": "Bluetooth",
@@ -254,7 +256,7 @@
       "delta": -2,
       "baseline": {
         "count": 2,
-        "per_1000": 142.86,
+        "per_1000": 133.33,
         "first_seen": {
           "timestamp": "14.221007",
           "source": "Bluetooth",
@@ -328,15 +330,15 @@
       "delta": 1
     },
     "INFO": {
-      "baseline": 9,
-      "candidate": 8,
+      "baseline": 10,
+      "candidate": 9,
       "delta": -1
     }
   },
   "log_size": {
-    "baseline_entries": 14,
-    "candidate_entries": 18,
-    "ratio": 1.29,
+    "baseline_entries": 15,
+    "candidate_entries": 19,
+    "ratio": 1.27,
     "comparable": true
   },
   "unmatched_errors": {

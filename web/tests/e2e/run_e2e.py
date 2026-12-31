@@ -3631,6 +3631,7 @@ def run_mock_compare(browser, tmp):
           and pg.locator("#cmp-reasons li").all_inner_texts() == example["verdict"]["reasons"])
     check(S, "the labels shown are the response's, not the typed one", "Build 41" in pg.locator("#cmp-names").inner_text() and "Build 42" in pg.locator("#cmp-names").inner_text() and "TYPED-LABEL" not in pg.locator("#compare-view").inner_text())
     check(S, "result is marked MOCK DATA", "MOCK DATA" in v.inner_text())
+    check(S, "both builds' kernel versions are shown, older then newer", pg.locator("#cmp-kernels").inner_text() == "Kernel: " + example["baseline"]["kernel_version"] + " → " + example["candidate"]["kernel_version"])
     counts = {k: int(pg.locator(f'[data-stat="{k}"] dd').inner_text()) for k in example["summary"]}
     check(S, "summary counts equal the example's (2 new, 2 fixed, 3 still present, 1 worse, 1 better, 1 same)", counts == example["summary"], str(counts))
     check(S, "summary uses the contract class names", all(pg.locator(sel).count() == 1 for sel in (".cmp-stat--new", ".cmp-stat--fixed", ".cmp-stat--still", ".cmp-stat--worse", ".cmp-stat--better", ".cmp-stat--same")) and pg.locator("dl.cmp-summary").count() == 1)
@@ -3638,7 +3639,7 @@ def run_mock_compare(browser, tmp):
     check(S, "problems table: every problem, in exactly the order the API gave (regressions first)", rows.evaluate_all("(r) => r.map((x) => x.dataset.rule)") == [x["rule"] for x in example["problems"]])
     first = rows.first
     check(S, "first problem is connection_refused, marked New, not present in the baseline", first.get_attribute("data-rule") == "connection_refused" and first.get_attribute("data-status") == "new" and "New" in first.inner_text() and "not present" in first.inner_text() and first.locator(".cmp-badge--new").count() == 1)
-    check(S, "per-1,000 rates are shown beside the counts", "5 (277.78 per 1,000)" in pg.locator("#cmp-problems").inner_text() and "2 (142.86 per 1,000)" in pg.locator("#cmp-problems").inner_text())
+    check(S, "per-1,000 rates are shown beside the counts", "5 (263.16 per 1,000)" in pg.locator("#cmp-problems").inner_text() and "2 (133.33 per 1,000)" in pg.locator("#cmp-problems").inner_text())
     check(S, "trend badges: worse, better, same and fixed each appear on the right rows", pg.locator('tr[data-rule=hci_command_timeout] .cmp-badge--worse').count() == 1 and pg.locator('tr[data-rule=hci_opcode_failed] .cmp-badge--better').count() == 1
           and pg.locator('tr[data-rule=controller_reset] .cmp-badge--same').count() == 1 and pg.locator('tr[data-rule=firmware_load_failure] .cmp-badge--fixed').count() == 1)
     check(S, "example lines are shown for new and worse problems only (3), as plain text", pg.locator("#cmp-examples .cmp-example").count() == 3 and "Connection refused (111) for <MAC>" in pg.locator("#cmp-examples").inner_text() and pg.locator("#cmp-examples img, #cmp-examples script").count() == 0)

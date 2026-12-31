@@ -11,7 +11,8 @@ Generated: 2026-12-11T05:30:00Z | format 1.0
 |---|---|---|
 | Build | `Build 41` | `Build 42` |
 | Log file | `compare_baseline.log` | `compare_candidate.log` |
-| Entries | 14 | 18 |
+| Kernel | `6.11.4-300.fc41.x86_64` | `6.12.1-200.fc41.x86_64` |
+| Entries | 15 | 19 |
 | Error lines | 5 | 9 |
 | Warning lines | 0 | 1 |
 | Info lines | 9 | 8 |
