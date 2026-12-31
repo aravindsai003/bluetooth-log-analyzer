@@ -2909,8 +2909,8 @@ def run_live_rate_limit(browser, tmp):
     port = 8022
     # The backend limiter is a SLIDING window (src/web/ratelimit.py): a call counted at t0 stops counting at t0 + window, and refused calls are not
     # counted. Every phase below must therefore finish inside the window, or the early calls age out and a call the test expects to be
-    # refused is legitimately allowed (the old 3 s window plus a browser start made this test fail on a loaded machine). 6 s leaves slack.
-    WINDOW = 6
+    # refused is legitimately allowed (the old 3 s window plus a browser start made this test fail on a loaded machine). 12 s leaves slack even when a loaded machine needs 3 s for the first 10 sign-in attempts (password hashing).
+    WINDOW = 12
     api = f"http://127.0.0.1:{port}"
     db = Path(tmp) / "rate-limit.db"
     env = dict(os.environ, BTLA_AUTH_MODE="required", BTLA_DB_PATH=str(db), BTLA_REGISTRATION="open", BTLA_CORS_ORIGINS=APP, BTLA_RATE_LIMIT_WINDOW_SECONDS=str(WINDOW))
@@ -2960,7 +2960,7 @@ def run_live_rate_limit(browser, tmp):
           return { status: r.status, retryAfter: r.headers.get('Retry-After'), body: await r.json() }; }""", api)
         ra = seen["retryAfter"]
         check(S, "call 11 is 429 with error.code rate_limited", seen["status"] == 429 and seen["body"]["error"]["code"] == "rate_limited", str(seen)[:200])
-        check(S, "a script on an allowed origin can read Retry-After, a whole number of seconds from 1 to the window (6 s)", ra is not None and re.fullmatch(r"[0-9]+", ra) is not None and 1 <= int(ra) <= WINDOW, str(ra))
+        check(S, "a script on an allowed origin can read Retry-After, a whole number of seconds from 1 to the window (12 s)", ra is not None and re.fullmatch(r"[0-9]+", ra) is not None and 1 <= int(ra) <= WINDOW, str(ra))
         ctx.close()
         s2, h2, d2 = login("nobody@example.test", "Wrong-Passw0rd-xyz1")
         expose = h2.get("access-control-expose-headers", "").lower()
