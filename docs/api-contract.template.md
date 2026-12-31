@@ -428,6 +428,7 @@ The report download has the same query parameters and errors.
 | `severity_counts` | object | Integers for `ERROR`, `WARNING`, `INFO` |
 | `finding_count` | integer | Number of known problems found in that build |
 | `time_span` | object | `first` and `last` log timestamp, as logged (strings or `null`) |
+| `kernel_version` | string \| null | The kernel version from that log's boot banner (`Linux version 6.12.1-200.fc41.x86_64 ...`), or `null` when the log has no banner. Only the version word; never the build host or user |
 | `redacted` | boolean | Whether that analysis masked MAC addresses |
 | `verdict.status` | string | `pass` or `fail`. `fail` when an **error-level** problem is new or got worse. Warnings alone never fail |
 | `verdict.outcome` | string | `regressed`, `improved`, `mixed` or `unchanged`: what changed, whatever the policy |
@@ -464,7 +465,8 @@ that area).
 `different_log_sizes` (counts are not directly comparable), `candidate_looks_older` (the
 candidate log is entirely older than the baseline, and both have ISO timestamps: check they
 are not swapped), `redaction_differs` (one masks MAC addresses, the other does not) and
-`more_unmatched_errors` (the candidate has more error lines that no rule recognises).
+`more_unmatched_errors` (the candidate has more error lines that no rule recognises),
+`kernel_version_unknown` (at least one log has no kernel banner, so the order of the builds cannot be confirmed from it), `same_kernel_version` (both logs report the same kernel; they may be the same build) and `candidate_kernel_older` (the candidate's kernel number is lower than the baseline's, compared as numbers such as 6.10.2 over 6.9.5: check they are not swapped). Kernel warnings never change the verdict.
 
 **Report download** (`GET /api/compare/report`): `Content-Type: text/markdown; charset=utf-8`,
 `Content-Disposition: attachment; filename="bluetooth-compare-<8 baseline id chars>-<8 candidate
@@ -496,6 +498,7 @@ Returned by `POST /api/analyze` and `GET /api/results/{analysis_id}`.
 | `total_entries` | integer | Non-blank lines analysed |
 | `severity_counts` | object | Integers for **all three** keys `ERROR`, `WARNING`, `INFO` |
 | `time_span.first` / `.last` | string \| null | First and last log timestamp found (as logged) |
+| `kernel_version` | string \| null | Kernel version from the boot banner (`Linux version X ...`; optionally after a `[ uptime]` prefix), or `null` when the log has none (dmesg loses it when its buffer wraps; `journalctl -k -b` keeps it). Only the version word is kept. Analyses stored before this field existed read as `null` |
 | `sources` | object | Entry count per source (for example `Bluetooth`, `bluetoothd`); `(unknown)` if none |
 | `finding_count` | integer | Length of `findings` |
 | `top_problems` | array | Most repeated ERROR/WARNING messages, see below |
@@ -887,6 +890,7 @@ Optional settings (environment variables):
 | 1.0 | 2026-12-23 | Compatible, no endpoint or field changed: three more built-in detection rules (`vendor_setup_failed`, `hci_malformed_data`, `scan_or_advertising_failed`; `rule_count` in health is now 23), and the `firmware_load_failure`, `usb_transport_error`, `pairing_problem` and `vendor_command_failed` rules match more kernel wording, so some existing logs report more findings. Clients must already ignore unknown `rule` names. |
 | 1.0 | 2026-12-23 | Compatible, no endpoint or field changed: one new built-in detection rule `soc_setup_failed` for Qualcomm (QCA) and MediaTek setup failures (`rule_count` in health is now 24), and `firmware_load_failure` also matches MediaTek truncated-firmware and QCA missing-file wording, so some existing logs report more findings. Clients must already ignore unknown `rule` names. |
 | 1.0 | 2026-12-27 | Compatible, additions only, database storage only: new error `507 storage_full` (`details.scope` `user`, `server` or `disk`) from `POST /api/analyze` when saving would pass a storage limit; new settings `BTLA_USER_QUOTA_BYTES` (default 50 MiB), `BTLA_STORAGE_BUDGET_BYTES` (2 GiB) and `BTLA_MIN_FREE_DISK_BYTES` (500 MiB), each switched off by `0`. A refused upload stores nothing and changes nothing. Clients must be ready for a 507 on upload |
+| 1.0 | 2026-12-31 | Compatible, additions only: analysis results and the two sides of a comparison gain `kernel_version` (string or `null`); `warnings[].code` gains `kernel_version_unknown`, `same_kernel_version` and `candidate_kernel_older`; the Markdown report gains a Kernel row. Clients must ignore unknown warning codes and treat a missing `kernel_version` as `null` |
 
 ## 11. Open items to confirm
 

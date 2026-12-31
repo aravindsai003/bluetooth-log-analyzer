@@ -29,7 +29,7 @@ test('the recorded example (docs/examples/compare-response.json) is accepted, pr
   assert.equal(r.view.verdict.status, 'fail');
   assert.deepEqual(r.view.summary, EXAMPLE.summary);
   assert.equal(r.view.problems[0].baseline, null);
-  assert.equal(r.view.problems[0].candidate.per1000, 55.56);
+  assert.equal(r.view.problems[0].candidate.per1000, EXAMPLE.problems[0].candidate.per_1000);
 });
 
 test('the mock copy is byte-identical to the contract example', () => {
@@ -174,4 +174,18 @@ test('getCompareReport (live): follows report.url, takes the file name from Cont
   await api.getCompareReport(hostile);
   assert.ok(seen[1].startsWith('http://127.0.0.1:9000/api/compare/report?'), seen[1]);
   assert.ok(!seen[1].includes('evil'));
+});
+
+test('the kernel version of each build is carried to the page; a missing or odd value becomes null', () => {
+  const ok = model.validateComparison(EXAMPLE);
+  assert.equal(ok.view.baseline.kernelVersion, EXAMPLE.baseline.kernel_version);
+  assert.equal(ok.view.candidate.kernelVersion, EXAMPLE.candidate.kernel_version);
+
+  const without = structuredClone(EXAMPLE);
+  delete without.baseline.kernel_version;
+  without.candidate.kernel_version = '6.1 <img src=x onerror=alert(1)>';
+  const r = model.validateComparison(without);
+  assert.equal(r.ok, true);
+  assert.equal(r.view.baseline.kernelVersion, null);
+  assert.equal(r.view.candidate.kernelVersion, null);
 });

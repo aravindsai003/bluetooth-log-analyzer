@@ -268,6 +268,22 @@ def _warnings(
     return warnings
 
 
+_KERNEL_LINE = re.compile(r"^(?:\[\s*\d{1,10}\.\d{1,6}\]\s+)?Linux version ([A-Za-z0-9._+~:-]{1,80})")
+
+
+def _kernel_version(entries) -> Optional[str]:
+    """The kernel version from the boot banner (``Linux version 6.11.4-300.fc41.x86_64 ...``).
+
+    Only the version word is kept, never the rest of the line (it names the build host and user).
+    ``None`` when the log has no banner: dmesg loses it once its buffer wraps.
+    """
+    for entry in entries:
+        found = _KERNEL_LINE.match(entry.message.lstrip())
+        if found:
+            return found.group(1)
+    return None
+
+
 def analyze_upload(
     data: bytes,
     filename: Optional[str] = None,
@@ -335,6 +351,7 @@ def analyze_upload(
             "first": summary.first_timestamp,
             "last": summary.last_timestamp,
         },
+        "kernel_version": _kernel_version(entries),
         "severity_counts": {sev.value: n for sev, n in summary.by_severity.items()},
         "sources": sources,
         "finding_count": len(analysis.findings),

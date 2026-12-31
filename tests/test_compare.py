@@ -169,6 +169,8 @@ def test_sample_logs_give_the_documented_comparison():
     assert c["verdict"]["status"] == "fail" and c["verdict"]["outcome"] == "mixed"
     assert c["unmatched_errors"] == {"baseline": 0, "candidate": 1}
     assert [w["code"] for w in c["warnings"]] == ["more_unmatched_errors"]
+    assert (c["baseline"]["kernel_version"], c["candidate"]["kernel_version"]) == (
+        "6.11.4-300.fc41.x86_64", "6.12.1-200.fc41.x86_64")
 
 
 # --- areas, severity table, sizes, warnings ----------------------------------------------------
@@ -193,7 +195,7 @@ def test_severity_table_has_deltas():
 
 def test_identical_logs_warn():
     c = compare(TIMEOUT + INFO, TIMEOUT + INFO)
-    assert [w["code"] for w in c["warnings"]] == ["identical_logs"]
+    assert [w["code"] for w in c["warnings"]] == ["identical_logs", "kernel_version_unknown"]
 
 
 def test_different_sizes_warn_and_are_not_comparable():
@@ -464,3 +466,97 @@ def test_read_limited_reads_one_byte_more_than_the_limit_and_no_more(tmp_path):
     path.write_bytes(b"a" * 5000)
     assert len(compare_cli._read_limited(str(path), 100)) == 101
     assert len(compare_cli._read_limited(str(path), 10_000)) == 5000
+
+
+# --- kernel version ----------------------------------------------------------------------------
+
+def banner(version):
+    return f"[    0.000000] Linux version {version} (mockbuild@host) (gcc 14.2.1) #1 SMP\n"
+
+
+def warning_codes(comparison):
+    return [w["code"] for w in comparison["warnings"]]
+
+
+def test_each_side_shows_the_kernel_version_from_its_boot_banner():
+    c = compare(banner("6.11.4-300.fc41.x86_64") + TIMEOUT, banner("6.12.1-200.fc41.x86_64") + TIMEOUT)
+
+    assert c["baseline"]["kernel_version"] == "6.11.4-300.fc41.x86_64"
+    assert c["candidate"]["kernel_version"] == "6.12.1-200.fc41.x86_64"
+    assert not {"kernel_version_unknown", "same_kernel_version", "candidate_kernel_older"} & set(warning_codes(c))
+
+
+def test_the_banner_is_found_in_journalctl_and_syslog_lines_too():
+    journal = "Dec 29 10:00:01 fedora kernel: Linux version 6.12.1-200.fc41.x86_64 (mockbuild@host)\n"
+    assert compare(journal + TIMEOUT, journal + TIMEOUT)["baseline"]["kernel_version"] == "6.12.1-200.fc41.x86_64"
+
+
+def test_only_the_version_word_is_kept_never_the_build_host_or_user():
+    c = compare(banner("6.11.4-300.fc41.x86_64") + TIMEOUT, TIMEOUT)
+
+    assert "mockbuild" not in str(c) and "gcc" not in str(c)
+
+
+def test_a_log_without_a_banner_has_no_kernel_version_and_says_so():
+    c = compare(TIMEOUT, banner("6.12.1-200.fc41.x86_64") + TIMEOUT)
+
+    assert c["baseline"]["kernel_version"] is None
+    note = next(w for w in c["warnings"] if w["code"] == "kernel_version_unknown")
+    assert "baseline log" in note["message"] and "journalctl -k -b" in note["message"]
+    assert "both logs" in next(w for w in compare(TIMEOUT, TIMEOUT)["warnings"]
+                               if w["code"] == "kernel_version_unknown")["message"]
+
+
+def test_the_same_kernel_in_both_logs_is_pointed_out_without_calling_it_the_same_build():
+    c = compare(banner("6.12.1-200.fc41.x86_64") + TIMEOUT, banner("6.12.1-200.fc41.x86_64") + TIMEOUT * 2)
+
+    note = next(w for w in c["warnings"] if w["code"] == "same_kernel_version")
+    assert "6.12.1-200.fc41.x86_64" in note["message"] and "may come from the same build" in note["message"]
+
+
+def test_a_candidate_with_an_older_kernel_warns_about_a_swap():
+    c = compare(banner("6.12.1-200.fc41.x86_64") + TIMEOUT, banner("6.11.4-300.fc41.x86_64") + TIMEOUT)
+
+    assert "candidate_kernel_older" in warning_codes(c)
+
+
+def test_kernel_numbers_are_compared_as_numbers_not_as_text():
+    # As text "6.9.5" > "6.10.2"; as numbers 6.10.2 is newer.
+    ok = compare(banner("6.9.5-100.fc40.x86_64") + TIMEOUT, banner("6.10.2-100.fc40.x86_64") + TIMEOUT)
+    swapped = compare(banner("6.10.2-100.fc40.x86_64") + TIMEOUT, banner("6.9.5-100.fc40.x86_64") + TIMEOUT)
+
+    assert "candidate_kernel_older" not in warning_codes(ok)
+    assert "candidate_kernel_older" in warning_codes(swapped)
+
+
+def test_a_different_build_of_an_equal_kernel_number_is_not_called_older():
+    c = compare(banner("6.12.1-200.fc41.x86_64") + TIMEOUT, banner("6.12.1-100.fc41.x86_64") + TIMEOUT)
+
+    assert not {"candidate_kernel_older", "same_kernel_version"} & set(warning_codes(c))
+
+
+def test_kernel_warnings_never_change_the_verdict():
+    clean = banner("6.12.1-200.fc41.x86_64") + INFO
+    c = compare(clean, clean)
+
+    assert c["verdict"]["status"] == "pass"
+
+
+def test_an_analysis_without_the_field_or_with_a_strange_value_has_no_kernel_version():
+    from src.compare import compare_results
+
+    result = analyse(TIMEOUT)
+    result.pop("kernel_version")
+    odd = dict(analyse(TIMEOUT), kernel_version="6.1 <script>alert(1)</script>")
+
+    c = compare_results(result, odd)
+
+    assert c["baseline"]["kernel_version"] is None and c["candidate"]["kernel_version"] is None
+
+
+def test_the_markdown_report_shows_both_kernel_versions():
+    c = compare(banner("6.11.4-300.fc41.x86_64") + TIMEOUT, TIMEOUT)
+
+    report = render_markdown(c)
+
+    assert "| Kernel | `6.11.4-300.fc41.x86_64` | `not found` |" in report

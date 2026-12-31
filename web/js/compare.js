@@ -289,6 +289,7 @@ function resultView(view, origin) {
     { class: `panel cmp-verdict cmp-verdict--${pass ? 'pass' : 'fail'}`, id: 'cmp-verdict', tabindex: '-1', role: 'status', dataset: { verdict: view.verdict.status } },
     h('h2', { text: `Verdict: ${pass ? 'Pass' : 'Fail'}${view.verdict.outcome ? ` (${view.verdict.outcome})` : ''}` }),
     h('p', { class: 'muted', id: 'cmp-names', text: names }),
+    h('p', { class: 'muted', id: 'cmp-kernels', text: `Kernel: ${view.baseline.kernelVersion ?? 'not found in the log'} → ${view.candidate.kernelVersion ?? 'not found in the log'}` }),
     originBadge(origin),
     view.verdict.reasons.length ? h('ul', { id: 'cmp-reasons' }, view.verdict.reasons.map((reason) => h('li', { text: reason }))) : h('p', { id: 'cmp-reasons', text: pass ? 'No new problems and nothing got worse.' : 'No reasons were given.' }),
   );

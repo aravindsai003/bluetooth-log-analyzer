@@ -1,3 +1,4 @@
+[    0.000000] Linux version 6.11.4-300.fc41.x86_64 (mockbuild@buildhost) (gcc (GCC) 14.2.1) #1 SMP PREEMPT_DYNAMIC
 [    3.401201] Bluetooth: Core ver 2.22
 [    3.401219] NET: Registered PF_BLUETOOTH protocol family
 [    3.401221] Bluetooth: HCI device and connection manager initialized
